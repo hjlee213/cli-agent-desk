@@ -64,7 +64,11 @@ _REMINDER_RE = re.compile(r"<(system-reminder|local-command-caveat)>.*?</\1>", r
 _COMMAND_NAME_RE = re.compile(r"<command-name>(.*?)</command-name>", re.DOTALL)
 _COMMAND_ARGS_RE = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 _COMMAND_MESSAGE_RE = re.compile(r"<command-message>.*?</command-message>", re.DOTALL)
-_WRAPPER_TAG_RE = re.compile(r"</?(?:command-args|local-command-stdout)>")
+# Shell-mode output is dropped, since it is not something the user typed: a bash-input line keeps its command.
+_BASH_OUTPUT_RE = re.compile(r"<bash-(?:stdout|stderr)>.*?</bash-(?:stdout|stderr)>", re.DOTALL)
+_BASH_INPUT_RE = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
+# Tags whose text is kept. ``pasted_content`` may carry an attribute on its closing tag too.
+_WRAPPER_TAG_RE = re.compile(r"</?(?:command-args|local-command-stdout|pasted_content)\b[^>]*>")
 
 
 def claude_root() -> Path:
@@ -81,6 +85,8 @@ def clean_user_text(raw: str) -> str:
         command = name.group(1).strip().lstrip("/")
         text = f"/{command} {args.group(1).strip() if args else ''}" if command else ""
     text = _COMMAND_MESSAGE_RE.sub("", text)
+    text = _BASH_OUTPUT_RE.sub("", text)  # a shell command shows as "! cmd" (bash-input) without its output
+    text = _BASH_INPUT_RE.sub(r"! \1", text)
     text = _WRAPPER_TAG_RE.sub("", text)
     return " ".join(text.split())
 

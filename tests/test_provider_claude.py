@@ -215,6 +215,31 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         self.assertEqual(clean_user_text("<local-command-stdout></local-command-stdout>"), "")
         self.assertEqual(self.provider.clean_user_text("  plain  "), "plain")
 
+    def test_pasted_content_keeps_its_text_even_with_an_attribute_on_the_closing_tag(self) -> None:
+        raw = '<pasted_content id="d0f5">first line\nsecond line</pasted_content id="d0f5">'
+        self.assertEqual(clean_user_text(raw), "first line second line")
+        self.assertEqual(clean_user_text('explain <pasted_content id="a1">x</pasted_content id="a1"> please'),
+                         "explain x please")
+
+    def test_bash_input_shows_as_a_bang_prompt(self) -> None:
+        self.assertEqual(clean_user_text("<bash-input>git status</bash-input>"), "! git status")
+        self.assertEqual(clean_user_text("<bash-input>  ls   -la </bash-input>"), "! ls -la")
+
+    def test_bash_output_is_dropped(self) -> None:
+        self.assertEqual(clean_user_text("<bash-stdout>a.txt\nb.txt</bash-stdout><bash-stderr></bash-stderr>"), "")
+        self.assertEqual(clean_user_text("<bash-input>ls</bash-input>\n<bash-stdout>a.txt</bash-stdout>"), "! ls")
+
+    def test_wrapped_bash_and_paste_text_drives_the_listing_title(self) -> None:
+        write_session(self.root, [
+            user_line('<bash-input>make test</bash-input>', sid=SID),
+            user_line('<bash-stdout>ok</bash-stdout>', sid=SID, ts="2026-11-30T01:00:01.000Z"),
+        ], sid=SID)
+        write_session(self.root, [user_line('<pasted_content id="d0f5">review this</pasted_content id="d0f5">', sid=SID2)],
+                      sid=SID2)
+        by_id = {c.conversation_id: c for c in self.provider.list_conversations()}
+        self.assertEqual(by_id[SID].title, "! make test")
+        self.assertEqual(by_id[SID2].preview, "review this")
+
 
 class ListingTests(ProviderTestCase):
     def test_title_precedence(self) -> None:
