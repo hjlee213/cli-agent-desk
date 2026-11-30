@@ -1,0 +1,8 @@
+{
+  "provider": "claude",
+  "source": "fixture",
+  "updated_at": 1800000000,
+  "model": "claude-sonnet-5-5",
+  "five_hour": {"used_pct": 8, "resets_at": 1800010000},
+  "seven_day": {"used_pct": 26, "resets_at": 1800500000}
+}

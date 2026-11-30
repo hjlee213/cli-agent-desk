@@ -10,11 +10,13 @@ from collections.abc import Callable
 
 from .agy import AgyProvider
 from .base import Provider
+from .claude import ClaudeProvider
 
 DEFAULT_PROVIDER = "agy"
 
 _FACTORIES: dict[str, Callable[[], Provider]] = {
     "agy": AgyProvider,
+    "claude": ClaudeProvider,
 }
 
 
