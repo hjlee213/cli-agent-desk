@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .._storage import cache_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
-from .base import TmuxNames
+from .base import TmuxNames, UiLabels
 
 if TYPE_CHECKING:
     from ..active_state import ActiveState
@@ -33,6 +33,14 @@ AGY_TMUX = TmuxNames(
     new_title="new agy session",
     composer_buffer="agy-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
     option_prefix="agy",
+)
+
+AGY_LABELS = UiLabels(
+    provider="agy",
+    quota_title="Quota (agy.json)",
+    run_status="Run status",
+    cache_read="Cache read",
+    switch_hint="^G→agy",
 )
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"

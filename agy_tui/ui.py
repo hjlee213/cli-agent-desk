@@ -26,6 +26,11 @@ from .data import (
     filter_conversations,
     workspace_label,
 )
+from .providers.agy import AGY_LABELS
+from .providers.base import UiLabels
+
+# Wording that names the agent on screen. Swap this object to relabel the panels for another provider.
+LABELS: UiLabels = AGY_LABELS
 
 BOLD = "1"
 DIM = "2"
@@ -694,13 +699,13 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
 
 def _new_session_rows(state: ViewState, width: int, rule_codes: str) -> list[Row]:
     target = target_workspace(state)
-    rows = [_text("New agy session", _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
+    rows = [_text(LABELS.new_session_title, _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
     rows += [_text(line) for line in wrap_width(f"Workspace: {target}", width)]
     rows.append(_text(""))
     rows += [
         _text(line, DIM)
         for line in wrap_width(
-            "Press Enter to start new agy session here, or o to open in new window.",
+            LABELS.new_session_hint,
             width,
         )
     ]
@@ -802,7 +807,7 @@ def _quota_rows(quota: QuotaInfo | None, now: datetime) -> list[Row]:
         color = GREEN if pct >= 50 else YELLOW if pct >= 20 else RED
         return _line([(f"{label} ", ""), (f"{pct:.1f}%", color)])
 
-    rows = [_text("Quota (agy.json)", BOLD)]
+    rows = [_text(LABELS.quota_title, BOLD)]
     for row in (
         remaining("5h rem:", quota.five_hour_remaining_pct),
         remaining("Weekly rem:", quota.weekly_remaining_pct),
@@ -841,16 +846,16 @@ def _right_panel(
         stats = state.transcript[1] if state.transcript else None
         body.append(_line([("Model: ", ""), ((stats.model if stats and stats.model else "unknown"), BOLD)]))
         if item.is_running:
-            body.append(_line([("Run status: ", ""), ("RUNNING", GREEN)]))
+            body.append(_line([(f"{LABELS.run_status}: ", ""), ("RUNNING", GREEN)]))
         else:
-            body.append(_line([("Run status: ", ""), ("IDLE", DIM)]))
+            body.append(_line([(f"{LABELS.run_status}: ", ""), ("IDLE", DIM)]))
         body.append(_text(""))
         if stats is not None and stats.has_data:
             body += _usage_rows(stats, width)
             body.append(_text(""))
             labelled = [
                 ("Input tokens", format_tokens(stats.input_tokens)),
-                ("Cache read", format_tokens(stats.cache_read_tokens)),
+                (LABELS.cache_read, format_tokens(stats.cache_read_tokens)),
                 ("Output tokens", format_tokens(stats.output_tokens)),
                 ("Context total", format_tokens(stats.context_tokens)),
             ]

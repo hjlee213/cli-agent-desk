@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail
 from .tmux_launcher import COMPOSER_BUFFER_NAME, SESSION_NAME, Tmux, TmuxError
-from .ui import BOLD, CYAN, DIM, GREEN, RED, char_width, display_width, emit, fit_line, truncate_width
+from .ui import BOLD, CYAN, DIM, GREEN, RED, LABELS, char_width, display_width, emit, fit_line, truncate_width
 
 PASTE_START = "\x1b[200~"
 PASTE_END = "\x1b[201~"
@@ -31,8 +31,8 @@ PREFIX = "❯ "
 CONTINUATION_PREFIX = "  "
 PLACEHOLDER = "Type prompt… (Enter send · Alt+Enter/Ctrl+J newline)"
 HEADER_TITLE = "Composer"
-HEADER_HINT = "F5 Hide · ^G→agy"
-FOOTER_HINTS = "Enter Send  ^J/M-Enter Line  ↑/↓ Hist  ^U Clear  ^G→agy  F5 Hide"
+HEADER_HINT = f"F5 Hide · {LABELS.switch_hint}"
+FOOTER_HINTS = f"Enter Send  ^J/M-Enter Line  ↑/↓ Hist  ^U Clear  {LABELS.switch_hint}  F5 Hide"
 SENT_NOTICE = "Sent ✓"
 HEADER_CODES = f"{BOLD};{CYAN}"
 
