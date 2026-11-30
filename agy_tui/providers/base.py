@@ -45,7 +45,7 @@ class UiLabels:
         return f"Press Enter to start new {self.provider} session here, or o to open in new window."
 
 
-# Not wired yet: the TUI still calls the agy functions directly. Introduced so each provider can be checked against one shape.
+# The TUI reaches every provider through this shape. ``running_ids`` and ``transcript_stamp`` are not called by the app yet.
 # ``Conversation`` is the existing record under the survey's name. It differs from the proposed dataclass: it has
 # ``project_id`` and ``status`` and derives ``running`` from ``status`` (``is_running``), instead of storing a ``running`` field.
 Conversation = ConversationSummary
