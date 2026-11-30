@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.data import ALL_WORKSPACES, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage  # noqa: E402
+from agy_tui.data import ALL_WORKSPACES, ContextStats, QuotaInfo, TranscriptMessage  # noqa: E402
 from agy_tui.ui import (  # noqa: E402
     ViewState,
     compute_geometry,
@@ -20,30 +20,17 @@ from agy_tui.ui import (  # noqa: E402
     render_screen,
     strip_ansi,
 )
+from helpers import RUNNING, conv  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def conv(cid: str, title: str, ws: str, running: bool = False) -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=cid,
-        title=title,
-        preview="",
-        step_count=4,
-        last_modified_time=NOW - timedelta(minutes=2),
-        workspace_path=ws,
-        project_id="",
-        status="CASCADE_RUN_STATUS_RUNNING" if running else "CASCADE_RUN_STATUS_IDLE",
-        parent_conversation_id="",
-    )
-
-
 def state(**overrides) -> ViewState:
     conversations = [
-        conv("aaaa1111", "Building Agy TUI Launcher", "/w/one", running=True),
-        conv("bbbb2222", "한글 제목이 아주 길어서 잘려야 하는 제목", "/w/two"),
-        conv("cccc3333", "CJK 漢字テスト", "/w/three"),
+        conv("aaaa1111", "/w/one", title="Building Agy TUI Launcher", status=RUNNING),
+        conv("bbbb2222", "/w/two", title="한글 제목이 아주 길어서 잘려야 하는 제목"),
+        conv("cccc3333", "/w/three", title="CJK 漢字テスト"),
     ]
     stats = ContextStats(
         conversation_id="aaaa1111",
@@ -197,13 +184,13 @@ class PaneRendererTests(unittest.TestCase):
     def test_right_pane_fits_exact_geometry(self) -> None:
         for cols, rows in self.SIZES:
             with self.subTest(cols=cols, rows=rows):
-                pinned = state(pinned=conv("aaaa1111", "Pinned 한글 제목", "/w/one", running=True))
+                pinned = state(pinned=conv("aaaa1111", "/w/one", title="Pinned 한글 제목", status=RUNNING))
                 frame = render_pane("right", pinned, cols, rows)
                 assert_fits(self, frame, cols, rows)
                 self.assertEqual(len(frame.split("\n")), rows)
 
     def test_right_pane_shows_pinned_stats_and_waiting_note(self) -> None:
-        pinned = state(pinned=conv("aaaa1111", "Pinned", "/w/one"))
+        pinned = state(pinned=conv("aaaa1111", "/w/one", title="Pinned"))
         plain = strip_ansi(render_pane("right", pinned, 28, 24))
         self.assertIn("Context usage", plain)
         self.assertIn("Refresh in 7s [r]", plain)
@@ -214,7 +201,7 @@ class PaneRendererTests(unittest.TestCase):
         self.assertNotIn("auto-refresh", strip_ansi(render_pane("left", state(), 32, 30)))
 
     def test_pane_sgr_codes_are_standard(self) -> None:
-        frame = render_pane("right", state(pinned=conv("x", "t", "/w")), 28, 24)
+        frame = render_pane("right", state(pinned=conv("x", "/w", title="t")), 28, 24)
         for code in ANSI_SGR.findall(frame):
             for value in (int(p) for p in code[2:-1].split(";") if p):
                 self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)

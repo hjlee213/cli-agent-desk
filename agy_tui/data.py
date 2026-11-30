@@ -12,15 +12,19 @@ import os
 import re
 import sqlite3
 import urllib.parse
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ._storage import cache_dir
+
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DATA_DIR / "conversation_summaries.db"
 BRAIN_DIR = AGY_DATA_DIR / "brain"
-AI_USAGE_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "ai-usage" / "agy.json"
+AI_USAGE_CACHE = cache_dir() / "ai-usage" / "agy.json"
 PROJECT_ROOT = Path.home() / "Project"
+TERMUX_PREFIX = Path("/data/data/com.termux/files/usr")
 
 ALL_WORKSPACES = "ALL"
 DEFAULT_WINDOW = 1_000_000
@@ -145,6 +149,22 @@ def existing_dir(path: str) -> str:
     return path if path and Path(path).is_dir() else str(Path.home())
 
 
+def is_termux(env: Mapping[str, str] | None = None, prefix: Path = TERMUX_PREFIX) -> bool:
+    """True when running inside Termux (even if TERMUX_VERSION was dropped under X11/tmux)."""
+    source = os.environ if env is None else env
+    if source.get("TERMUX_VERSION") or source.get("PREFIX") == str(prefix):
+        return True
+    return prefix.is_dir()
+
+
+def agy_env(base: Mapping[str, str] | None = None, *, termux: bool | None = None) -> dict[str, str]:
+    """Environment for spawning ``agy``: ensure ``TERMUX_VERSION`` only on Termux."""
+    env = dict(os.environ if base is None else base)
+    if is_termux(env) if termux is None else termux:
+        env.setdefault("TERMUX_VERSION", "1")
+    return env
+
+
 def workspace_label(path: str) -> str:
     if path == ALL_WORKSPACES:
         return ALL_WORKSPACES
@@ -180,7 +200,7 @@ def load_conversations(
     """Return non-killed conversations, newest first, opened read-only."""
     if not Path(db_path).is_file():
         return []
-    children = "" if include_children else " AND parent_conversation_id = ''"
+    children = "" if include_children else " AND (parent_conversation_id IS NULL OR parent_conversation_id = '')"
     conn = None
     try:
         conn = sqlite3.connect(_sqlite_ro_uri(Path(db_path)), uri=True, timeout=1.0)
@@ -217,22 +237,32 @@ def load_conversations(
 def discover_workspaces(
     conversations: list[ConversationSummary],
     project_root: Path = PROJECT_ROOT,
+    added: Sequence[str] = (),
+    hidden: Collection[str] = (),
 ) -> list[str]:
-    """Return ``ALL`` first, then unique workspaces by recency, then ~/Project subdirectories."""
+    """Return ``ALL`` first, then unique workspaces by recency, then user-added folders, then ~/Project subdirectories.
+
+    Paths in ``hidden`` are left out of every group; ``ALL`` itself is never hidden.
+    """
+    hidden_set = {path for path in hidden if path and path != ALL_WORKSPACES}
     result = [ALL_WORKSPACES]
     seen = {ALL_WORKSPACES}
+
+    def consider(path: str) -> None:
+        if path and path not in seen and path not in hidden_set:
+            seen.add(path)
+            result.append(path)
+
     for conv in conversations:
-        if conv.workspace_path and conv.workspace_path not in seen:
-            seen.add(conv.workspace_path)
-            result.append(conv.workspace_path)
+        consider(conv.workspace_path)
+    for path in added:
+        consider(path)
     try:
         if project_root.is_dir():
             for child in sorted(project_root.iterdir()):
-                path = str(child)
-                if child.name.startswith(".") or path in seen or not child.is_dir():
+                if child.name.startswith(".") or not child.is_dir():
                     continue
-                seen.add(path)
-                result.append(path)
+                consider(str(child))
     except OSError:
         pass
     return result
@@ -292,8 +322,13 @@ def load_transcript(
     conv_id: str,
     brain_dir: Path = BRAIN_DIR,
     max_messages: int = 30,
+    stats_only: bool = False,
 ) -> tuple[list[TranscriptMessage], ContextStats]:
-    """Return the last ``max_messages`` messages plus context stats for one conversation."""
+    """Return the last ``max_messages`` messages plus context stats for one conversation.
+
+    ``stats_only`` skips building messages (the Right pane only needs the stats), so it
+    returns ``[]`` for the messages.
+    """
     stats = ContextStats(conversation_id=conv_id)
     if not conv_id or "/" in conv_id or conv_id in (".", ".."):
         return [], stats
@@ -323,12 +358,12 @@ def load_transcript(
                 stamp = parse_time(entry.get("created_at"))
                 if kind == "USER_INPUT":
                     turns += 1
-                    text = clean_user_text(_text(entry.get("content")))
+                    text = "" if stats_only else clean_user_text(_text(entry.get("content")))
                     if text:
                         messages.append(TranscriptMessage(step, "user", text, stamp))
                 elif kind == "PLANNER_RESPONSE":
-                    text = _text(entry.get("content")).strip()
-                    names = _tool_names(entry.get("tool_calls"))
+                    text = "" if stats_only else _text(entry.get("content")).strip()
+                    names = () if stats_only else _tool_names(entry.get("tool_calls"))
                     if text:
                         messages.append(TranscriptMessage(step, "assistant", text, stamp, names))
                     elif names:

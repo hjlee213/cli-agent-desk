@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import data  # noqa: E402
 from agy_tui.data import (  # noqa: E402
     ALL_WORKSPACES,
+    agy_env,
     clean_user_text,
     decode_workspace,
     discover_workspaces,
     filter_conversations,
+    is_termux,
     load_conversations,
     load_quota,
     load_transcript,
@@ -326,6 +331,98 @@ class QuotaTests(unittest.TestCase):
         path = self.dir / "agy.json"
         path.write_text(json.dumps({"quota": {"3p-5h": {"remaining_fraction": 1}}}), encoding="utf-8")
         self.assertIsNone(load_quota(path))
+
+
+class NullParentTests(unittest.TestCase):
+    """A NULL parent is a top-level conversation, so it must not be filtered out with the children."""
+
+    def test_null_parent_is_kept_and_child_is_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "summaries.db"
+            nullable = SCHEMA.replace("parent_conversation_id TEXT NOT NULL DEFAULT ''", "parent_conversation_id TEXT")
+            conn = sqlite3.connect(db)
+            conn.execute(nullable)
+            conn.execute(
+                "INSERT INTO conversation_summaries (conversation_id, last_modified_time, workspace_uris, "
+                "parent_conversation_id) VALUES ('top', '2026-11-30 01:00:00+00:00', '[]', NULL)"
+            )
+            conn.execute(
+                "INSERT INTO conversation_summaries (conversation_id, last_modified_time, workspace_uris, "
+                "parent_conversation_id) VALUES ('child', '2026-11-30 01:00:00+00:00', '[]', 'top')"
+            )
+            conn.commit()
+            conn.close()
+            self.assertEqual([c.conversation_id for c in load_conversations(db)], ["top"])
+
+
+class StatsOnlyTranscriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.brain = Path(self._tmp.name)
+        log = self.brain / "c1" / ".system_generated" / "logs"
+        log.mkdir(parents=True)
+        (log / "transcript.jsonl").write_text("\n".join([
+            json.dumps({"type": "USER_INPUT", "step_index": 0, "content": "<USER_REQUEST>hello</USER_REQUEST>",
+                        "created_at": "2026-11-30T01:00:00Z"}),
+            json.dumps({"type": "PLANNER_RESPONSE", "step_index": 1, "content": "hi", "model": "claude-sonnet-5-5",
+                        "tool_calls": [{"name": "view_file"}], "input_tokens": 1000, "cache_read_tokens": 500,
+                        "output_tokens": 20, "created_at": "2026-11-30T01:00:05Z"}),
+        ]) + "\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_stats_match_the_full_load_but_no_messages_are_built(self) -> None:
+        full_messages, full_stats = load_transcript("c1", brain_dir=self.brain)
+        messages, stats = load_transcript("c1", brain_dir=self.brain, stats_only=True)
+        self.assertEqual(messages, [])
+        self.assertEqual(stats, full_stats)
+        self.assertEqual((stats.turn_count, stats.context_tokens, stats.model), (1, 1500, "claude-sonnet-5-5"))
+        self.assertEqual(len(full_messages), 2)
+
+    def test_stats_only_skips_the_text_and_tool_helpers(self) -> None:
+        with mock.patch.object(data, "clean_user_text", side_effect=AssertionError("built a message")), \
+                mock.patch.object(data, "_tool_names", side_effect=AssertionError("built a message")):
+            _messages, stats = load_transcript("c1", brain_dir=self.brain, stats_only=True)
+        self.assertTrue(stats.has_data)
+
+
+class CacheHomeTests(unittest.TestCase):
+    def test_empty_xdg_cache_home_falls_back_to_home_cache(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        code = (
+            "from agy_tui import active_state, data, layout_store;"
+            "print(data.AI_USAGE_CACHE);"
+            "print(active_state.DEFAULT_STATE_PATH);"
+            "print(layout_store.DEFAULT_LAYOUT_PATH)"
+        )
+        env = dict(os.environ, XDG_CACHE_HOME="")
+        out = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True,
+                             check=True).stdout.split()
+        cache = Path.home() / ".cache"
+        self.assertEqual(out, [
+            str(cache / "ai-usage" / "agy.json"),
+            str(cache / "agy-tui" / "active.json"),
+            str(cache / "agy-tui" / "layout.json"),
+        ])
+
+
+class TermuxEnvTests(unittest.TestCase):
+    def test_is_termux_detects_env_or_prefix(self) -> None:
+        missing = Path("/definitely/not/termux")
+        self.assertFalse(is_termux({}, prefix=missing))
+        self.assertTrue(is_termux({"TERMUX_VERSION": "0.118.1"}, prefix=missing))
+        self.assertTrue(is_termux({"PREFIX": str(missing)}, prefix=missing))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(is_termux({}, prefix=Path(tmp)))
+
+    def test_agy_env_adds_termux_version_only_on_termux(self) -> None:
+        self.assertNotIn("TERMUX_VERSION", agy_env({"HOME": "/h"}, termux=False))
+        self.assertEqual(agy_env({"HOME": "/h"}, termux=True)["TERMUX_VERSION"], "1")
+        self.assertEqual(
+            agy_env({"HOME": "/h", "TERMUX_VERSION": "0.118.1"}, termux=True)["TERMUX_VERSION"],
+            "0.118.1",
+        )
 
 
 if __name__ == "__main__":

@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ._storage import atomic_write_json, cache_dir
 from .data import ConversationSummary, parse_time
 
-DEFAULT_STATE_PATH = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "agy-tui" / "active.json"
+DEFAULT_STATE_PATH = cache_dir() / "agy-tui" / "active.json"
 
 
 @dataclass(frozen=True)
@@ -53,23 +53,10 @@ def read_active_state(path: Path = DEFAULT_STATE_PATH) -> ActiveState | None:
 
 
 def write_active_state(state: ActiveState, path: Path = DEFAULT_STATE_PATH) -> None:
-    """Atomically replace the state file (temp file in the same directory, then ``os.replace``)."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Atomically replace the state file (see ``atomic_write_json``)."""
     payload = asdict(state)
     payload["known_ids"] = list(state.known_ids)
-    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".active-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+    atomic_write_json(Path(path), payload, prefix=".active-", replace_fn=os.replace)
 
 
 def resolve_new_conversation(

@@ -7,8 +7,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import tmux_launcher as tl  # noqa: E402
 from agy_tui.active_state import read_active_state  # noqa: E402
-from agy_tui.data import ConversationSummary  # noqa: E402
+from helpers import conv  # noqa: E402
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
@@ -74,32 +74,155 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertFalse(tl.ensure_workspace(self.tmux, 120, 35, 15, self.state_path))
         self.assertEqual(len(self.panes()), 3)
 
-    def test_bridge_respawns_the_centre_pane_and_records_the_switch(self) -> None:
-        panes = tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
-        bridge = tl.TmuxBridge(self.tmux, self.state_path, panes.center)
-        target = ConversationSummary(
-            conversation_id="target-1",
-            title="Switched chat",
-            preview="",
-            step_count=1,
-            last_modified_time=datetime(2026, 11, 30, tzinfo=timezone.utc),
-            workspace_path=str(Path.home()),
-            project_id="",
-            status="",
-            parent_conversation_id="",
-        )
-        bridge.switch(target, str(Path.home()), ["target-1"])
-        state = read_active_state(self.state_path)
-        self.assertEqual(state.conversation_id, "target-1")
-        self.assertEqual(state.title, "Switched chat")
-        still = {row[0]: row for row in self.panes()}
-        self.assertEqual(len(still), 3)
-        self.assertEqual(still[panes.center][3], 0)  # respawned, not dead
-        self.assertEqual(self.tmux.run("display-message", "-p", "-t", panes.center, "#{pane_id}"), panes.center)
+    def start_with(self, conv_id: str) -> tl.WorkspacePanes:
+        panes = tl.create_workspace(self.tmux, 120, 35, conv_id, str(Path.home()), self.state_path, 15)
+        self.bridge = tl.TmuxBridge(self.tmux, self.state_path, panes.center)
+        return panes
+
+    def switch(self, conv_id: str) -> None:
+        self.bridge.switch(conv(conv_id, str(Path.home()), title=f"Chat {conv_id}"), str(Path.home()), ["conv-a", "conv-b"])
+
+    def centre_pane_id(self) -> str:
+        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "@agy_center")
+
+    def scrollback(self, pane_id: str) -> str:
+        """The pane's full screen plus its history, as plain text."""
+        return self.tmux.run("capture-pane", "-p", "-t", pane_id, "-S", "-")
+
+    def wait_for_text(self, pane_id: str, text: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if text in self.scrollback(pane_id):
+                return
+            time.sleep(0.05)
+        self.fail(f"{text!r} never appeared in pane {pane_id}")
+
+    def main_window_id(self) -> str:
+        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "@agy_win")
+
+    def window_of(self, pane_id: str) -> str:
+        return self.tmux.run("display-message", "-p", "-t", pane_id, "#{window_id}")
+
+    def pane_pid(self, pane_id: str) -> int:
+        return int(self.tmux.run("display-message", "-p", "-t", pane_id, "#{pane_pid}"))
+
+    def window_option(self, name: str) -> str:
+        return self.tmux.run("show-options", "-w", "-v", "-t", tl.SESSION_NAME, name)
+
+    def session_pane_count(self) -> int:
+        return len(self.tmux.run("list-panes", "-s", "-t", tl.SESSION_NAME, "-F", "#{pane_id}").splitlines())
+
+    @staticmethod
+    def process_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def test_switching_keeps_the_previous_conversation_running_and_centres_the_new_one(self) -> None:
+        panes = self.start_with("conv-a")
+        conv_a_pid = self.pane_pid(panes.center)
+
+        self.switch("conv-b")
+
+        new_centre = self.centre_pane_id()
+        self.assertNotEqual(new_centre, panes.center)
+        self.assertEqual(read_active_state(self.state_path).conversation_id, "conv-b")
+        self.assertEqual(self.bridge.center_pane, new_centre)
+        self.assertEqual([row[2] for row in self.panes()], [31, 56, 31])
+        self.assertEqual(self.panes()[1][0], new_centre)  # the middle column is the centre
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", tl.SESSION_NAME, "#{pane_id}"), new_centre)
+        self.assertNotEqual(self.window_of(panes.center), self.main_window_id())  # parked in a hidden window
+        self.assertTrue(self.process_alive(conv_a_pid))
+        self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
+
+    def test_switching_back_restores_the_same_pane_and_process(self) -> None:
+        panes = self.start_with("conv-a")
+        conv_a_pid = self.pane_pid(panes.center)
+        self.switch("conv-b")
+        self.switch("conv-a")
+
+        self.assertEqual(self.centre_pane_id(), panes.center)
+        self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
+        self.assertEqual([row[2] for row in self.panes()], [31, 56, 31])
+        self.assertEqual(self.session_pane_count(), 4)  # three on screen plus conv-b, still running
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", tl.SESSION_NAME, "#{pane_id}"), panes.center)
+
+    def test_switching_works_in_zen_mode_and_the_status_hint_is_not_repeated(self) -> None:
+        panes = self.start_with("conv-a")
+        conv_a_pid = self.pane_pid(panes.center)
+        tl.toggle_pane(self.tmux, "zen")
+        self.assertEqual(len(self.panes()), 1)
+
+        self.switch("conv-b")
+        new_centre = self.centre_pane_id()
+        self.assertEqual(self.panes(), [(new_centre, 0, 120, 0)])
+        self.assertTrue(self.process_alive(conv_a_pid))
+
+        self.switch("conv-a")
+        self.assertEqual(self.centre_pane_id(), panes.center)
+        self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
+        self.assertEqual(self.panes(), [(panes.center, 0, 120, 0)])
+
+        self.assertEqual(self.window_option("window-status-format"), "")
+        self.assertEqual(self.window_option("window-status-current-format"), tl.STATUS_HINT)
+        status_left = self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "status-left")
+        self.assertNotIn(tl.STATUS_HINT, status_left)
+
+    def test_centre_pane_shows_only_the_conversation_it_was_switched_to(self) -> None:
+        markers = {"conv-a": "MARKER_CONV_A", "conv-b": "MARKER_CONV_B"}
+
+        def centre_command(args: list[str]) -> str:
+            # Each conversation prints its own marker, then stays alive like a running agy.
+            if "--conv" in args:
+                return f"echo {markers[args[args.index('--conv') + 1]]}; sleep 300"
+            return "sleep 300"
+
+        with mock.patch.object(tl, "pane_shell_command", side_effect=centre_command):
+            panes = self.start_with("conv-a")
+            self.wait_for_text(panes.center, "MARKER_CONV_A")
+
+            self.switch("conv-b")
+            centre_b = self.centre_pane_id()
+            self.wait_for_text(centre_b, "MARKER_CONV_B")
+            screen_b = self.scrollback(centre_b)
+            self.assertIn("MARKER_CONV_B", screen_b)
+            self.assertNotIn("MARKER_CONV_A", screen_b)
+
+            self.switch("conv-a")
+            self.assertEqual(self.centre_pane_id(), panes.center)
+            screen_a = self.scrollback(panes.center)
+            self.assertIn("MARKER_CONV_A", screen_a)
+            self.assertNotIn("MARKER_CONV_B", screen_a)
 
     def test_has_session_is_false_for_a_foreign_socket_name(self) -> None:
         other = tl.Tmux(socket=f"{self.socket}-other")
         self.assertFalse(other.has_session())
+
+    def test_kill_workspace_and_cli_kill_stop_the_live_server(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
+        self.assertTrue(self.tmux.has_session())
+        self.assertTrue(tl.kill_workspace(self.tmux))
+        self.assertFalse(self.tmux.has_session())
+        self.assertFalse(tl.kill_workspace(self.tmux))
+
+        tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
+        bin_path = Path(__file__).resolve().parent.parent / "bin" / "agy-tui"
+        first = subprocess.run(
+            [sys.executable, str(bin_path), "--kill", "--tmux-socket", self.socket],
+            capture_output=True, text=True, env=os.environ.copy(), check=False,
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("workspace stopped", first.stdout)
+        self.assertFalse(self.tmux.has_session())
+
+        second = subprocess.run(
+            [sys.executable, str(bin_path), "--kill", "--tmux-socket", self.socket],
+            capture_output=True, text=True, env=os.environ.copy(), check=False,
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("no running workspace", second.stdout)
 
 
 if __name__ == "__main__":

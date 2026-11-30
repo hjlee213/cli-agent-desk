@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import unittest
@@ -87,6 +88,9 @@ class FakeTmuxServer:
                 return str(self.windows[window])
             if fmt == "#{window_id}":
                 return window
+            if "#{@agy_" in fmt:
+                # Like tmux, an unset user option expands to an empty string.
+                return re.sub(r"#\{(@agy_\w+)\}", lambda match: self.options.get(match.group(1), ""), fmt)
             raise KeyError(fmt)
         if name == "select-pane":
             target = self._opt(args, "-t")
@@ -270,6 +274,35 @@ class ToggleTests(unittest.TestCase):
         self.toggle("left")
         self.assertEqual(self.server.options["status"], "off")
         self.assertEqual(self.server.options["@agy_left_w"], "31")
+
+    def test_workspace_meta_is_read_with_one_tmux_call(self) -> None:
+        meta = tl.read_workspace_meta(self.tmux)
+        self.assertEqual(meta, tl.WorkspaceMeta(window="@0", left="%0", center="%1", right="%2", left_w=31, right_w=31))
+        self.assertEqual([c[0] for c in self.server.calls], ["display-message"])
+
+    def test_toggle_reads_the_workspace_meta_only_once(self) -> None:
+        self.toggle("left")
+        reads = [c for c in self.server.calls if c[0] == "display-message" and "#{@agy_win}" in c[-1]]
+        self.assertEqual(len(reads), 1)
+
+    def test_sync_collapsed_status_uses_the_meta_it_is_given(self) -> None:
+        meta = tl.read_workspace_meta(self.tmux)
+        self.server.calls.clear()
+        tl.sync_collapsed_status(self.tmux, meta)
+        self.assertEqual([c for c in self.server.calls if c[0] == "display-message"], [])
+        self.assertEqual(self.server.options["status"], "off")
+
+    def test_an_empty_trailing_option_is_still_reported_by_name(self) -> None:
+        self.server.options["@agy_right_w"] = ""
+        with self.assertRaises(tl.TmuxError) as ctx:
+            tl.read_workspace_meta(self.tmux)
+        self.assertIn("@agy_right_w", str(ctx.exception))
+
+    def test_an_empty_leading_option_does_not_shift_the_others(self) -> None:
+        self.server.options["@agy_win"] = ""
+        with self.assertRaises(tl.TmuxError) as ctx:
+            tl.read_workspace_meta(self.tmux)
+        self.assertIn("@agy_win", str(ctx.exception))
 
     def test_toggle_command_points_at_the_socket(self) -> None:
         command = tl.toggle_command("zen", "custom-sock")

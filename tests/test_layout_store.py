@@ -188,6 +188,133 @@ class SaveTmuxWidthsTests(unittest.TestCase):
             tl.save_current_tmux_widths(self.tmux, self.path)
 
 
+    def test_default_widths_without_a_saved_file_write_nothing(self) -> None:
+        self.assertFalse(tl.save_current_tmux_widths(self.tmux, self.path))  # 31 / 56 / 31 on 120 columns
+        self.assertFalse(self.path.exists())
+
+
+class SessionFake(PaneFake):
+    """PaneFake that also answers the session-targeted queries that reset_pane_widths and the drag check make."""
+
+    def _dispatch(self, command: list[str]) -> str:
+        name, args = command[0], list(command[1:])
+        if name in ("list-panes", "display-message") and "-t" in args:
+            index = args.index("-t") + 1
+            if args[index] == tl.SESSION_NAME:
+                args[index] = "@0"
+        if name == "list-panes" and args[-1] == "#{pane_id} #{pane_left}":
+            lines, left = [], 0
+            for pid in self.window_panes("@0"):
+                lines.append(f"{pid} {left}")
+                left += self.panes[pid]["width"] + 1
+            return "\n".join(lines)
+        return super()._dispatch([name, *args])
+
+
+class EqualsAndOuterResizeTests(unittest.TestCase):
+    """`=` must stay a reset, and an outer terminal resize must not be saved as a border drag."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "layout.json"
+        self.server = SessionFake()
+        self.tmux = tl.Tmux(runner=self.server.runner)
+        # The sidebar's pane width is what the App sees as its own size, as in a real pane.
+        size = mock.patch.object(App, "_size", lambda app: (self.server.panes["%0"]["width"], 30))
+        size.start()
+        self.addCleanup(size.stop)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def make_app(self) -> App:
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        return App(interval=15.0, fd=slave, mode="left", tmux=self.tmux, layout_path=self.path,
+                   state_path=Path(self._tmp.name) / "active.json")
+
+    def test_equals_leaves_the_layout_file_deleted_when_synced_before_and_after(self) -> None:
+        self.server.panes["%0"]["width"] = 40
+        self.server.panes["%1"]["width"] = 47
+        write_layout(SavedLayout(left_width=40, right_width=35), self.path)
+        app = self.make_app()
+        app._sync()  # before the reset: records the sidebar width
+        app._handle_key("=")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+        app._sync()  # after the reset: the new width is ours, not a border drag
+        self.assertFalse(self.path.exists())
+
+        self.server.panes["%0"]["width"] = 36  # a real drag afterwards is still saved
+        self.server.panes["%1"]["width"] = 51
+        app._sync()
+        self.assertEqual(read_layout(self.path), SavedLayout(left_width=36, right_width=31))
+
+    def test_an_outer_terminal_resize_is_not_saved_as_a_drag(self) -> None:
+        app = self.make_app()
+        app._sync()  # first look at a 120-column window
+        self.server.windows["@0"] = 100  # the outer terminal shrinks and tmux rescales the panes
+        self.server.panes["%0"]["width"] = 30
+        self.server.panes["%1"]["width"] = 41
+        self.server.panes["%2"]["width"] = 27
+        app._on_winch(0, None)
+        app._sync()
+        self.assertFalse(self.path.exists())
+
+        self.server.panes["%0"]["width"] = 36  # now a border drag in the smaller window
+        self.server.panes["%1"]["width"] = 35
+        app._sync()
+        self.assertEqual(read_layout(self.path), SavedLayout(left_width=36, right_width=27))
+
+    def test_saved_widths_are_reapplied_when_window_grew_before_first_sync(self) -> None:
+        write_layout(SavedLayout(left_width=41, right_width=34), self.path)
+        self.server.options["@agy_win_w"] = "80"  # session was created at 80 cols, then maximized to 180
+        self.server.windows["@0"] = 180
+        self.server.panes["%0"]["width"] = 65
+        self.server.panes["%1"]["width"] = 48
+        self.server.panes["%2"]["width"] = 65
+        app = self.make_app()
+        app._sync()
+        self.assertEqual(self.server.widths(), {"%0": 41, "%1": 103, "%2": 34})
+        self.assertEqual(self.server.options["@agy_win_w"], "180")
+        self.assertEqual(self.server.options["@agy_left_w"], "41")
+        self.assertEqual(self.server.options["@agy_right_w"], "34")
+        self.assertEqual(read_layout(self.path), SavedLayout(left_width=41, right_width=34))
+
+    def test_saved_widths_are_reapplied_after_subsequent_outer_resize(self) -> None:
+        write_layout(SavedLayout(left_width=41, right_width=34), self.path)
+        self.server.options["@agy_win_w"] = "120"
+        self.server.panes["%0"]["width"] = 41
+        self.server.panes["%1"]["width"] = 43
+        self.server.panes["%2"]["width"] = 34
+        app = self.make_app()
+        app._sync()
+        self.server.windows["@0"] = 180
+        self.server.panes["%0"]["width"] = 62
+        self.server.panes["%1"]["width"] = 65
+        self.server.panes["%2"]["width"] = 51
+        app._on_winch(0, None)
+        app._sync()
+        self.assertEqual(self.server.widths(), {"%0": 41, "%1": 103, "%2": 34})
+        self.assertEqual(read_layout(self.path), SavedLayout(left_width=41, right_width=34))
+
+    def test_startup_meta_failure_does_not_turn_outer_resize_into_drag_save(self) -> None:
+        write_layout(SavedLayout(left_width=41, right_width=34), self.path)
+        saved_win = self.server.options.pop("@agy_win")  # simulate _record_workspace not yet finished
+        app = self.make_app()
+        app._sync()  # fails safely without latching _pane_width / _window_width
+        self.server.options["@agy_win"] = saved_win
+        self.server.options["@agy_win_w"] = "80"
+        self.server.windows["@0"] = 180
+        self.server.panes["%0"]["width"] = 65
+        self.server.panes["%1"]["width"] = 48
+        self.server.panes["%2"]["width"] = 65
+        app._sync()
+        self.assertEqual(self.server.widths(), {"%0": 41, "%1": 103, "%2": 34})
+        self.assertEqual(read_layout(self.path), SavedLayout(left_width=41, right_width=34))
+
+
 class ResetClearsLayoutTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import random
 import re
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from agy_tui import ui as ui_mod  # noqa: E402
 from agy_tui.data import (  # noqa: E402
     ALL_WORKSPACES,
     ContextStats,
-    ConversationSummary,
     QuotaInfo,
     TranscriptMessage,
 )
@@ -21,39 +23,28 @@ from agy_tui.ui import (  # noqa: E402
     ViewState,
     char_width,
     display_width,
+    fit_line,
     list_window,
     pad_width,
     relative_time,
     render_screen,
+    selected_item,
     strip_ansi,
     truncate_width,
     wrap_width,
 )
+from helpers import RUNNING, conv  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 SIZES = [(120, 35), (95, 28), (70, 24), (60, 20), (59, 18), (40, 12), (20, 8), (5, 3), (1, 1)]
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def conv(cid: str, title: str, ws: str, *, running: bool = False, minutes: int = 5, steps: int = 7) -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=cid,
-        title=title,
-        preview=title,
-        step_count=steps,
-        last_modified_time=NOW - timedelta(minutes=minutes),
-        workspace_path=ws,
-        project_id="default-cli-project",
-        status="CASCADE_RUN_STATUS_RUNNING" if running else "CASCADE_RUN_STATUS_IDLE",
-        parent_conversation_id="",
-    )
-
-
 def sample_state(**overrides) -> ViewState:
     conversations = [
-        conv("aaaa1111-0000", "Building Agy TUI Launcher", "/home/u/Project/agy-tui", running=True),
-        conv("bbbb2222-0000", "한글 제목이 아주 길어서 잘려야 하는 대화 제목입니다", "/home/u/Project/한국어 프로젝트"),
-        conv("cccc3333-0000", "CJK 漢字テスト 全角文字の幅", "/home/u/Project/agy-tui", minutes=3000),
+        conv("aaaa1111-0000", "/home/u/Project/agy-tui", title="Building Agy TUI Launcher", status=RUNNING),
+        conv("bbbb2222-0000", "/home/u/Project/한국어 프로젝트", title="한글 제목이 아주 길어서 잘려야 하는 대화 제목입니다"),
+        conv("cccc3333-0000", "/home/u/Project/agy-tui", title="CJK 漢字テスト 全角文字の幅", last_modified_time=NOW - timedelta(minutes=3000)),
     ]
     transcript = [
         TranscriptMessage(0, "user", "패키지 최신화하고 전부 업데이트해줘 " * 6, NOW),
@@ -183,7 +174,7 @@ class FrameGeometryTests(unittest.TestCase):
 
     def test_three_panel_borders_line_up_in_ascii_rows(self) -> None:
         state = sample_state(
-            conversations=[conv("x", "ascii only title", "/w/a")],
+            conversations=[conv("x", "/w/a", title="ascii only title")],
             transcript=([TranscriptMessage(0, "user", "hello", NOW)], None),
         )
         cols = 120
@@ -213,7 +204,7 @@ class FrameGeometryTests(unittest.TestCase):
                 self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
 
     def test_selection_is_reverse_video(self) -> None:
-        state = sample_state(conversations=[conv("solo", "Only one", "/w/a")], selected=1)
+        state = sample_state(conversations=[conv("solo", "/w/a", title="Only one")], selected=1)
         frame = render_screen(state, 120, 35)
         self.assertIn("\x1b[7m", frame)
         self.assertIn("Only one", strip_ansi(frame))
@@ -223,6 +214,74 @@ class FrameGeometryTests(unittest.TestCase):
         render_screen(state, 120, 35)
         self.assertLess(state.transcript_scroll, 10_000)
         self.assertGreaterEqual(state.transcript_scroll, 0)
+
+
+def _reference_break(text: str, max_w: int) -> int:
+    """The original quadratic wrap helper, kept here as the behaviour the fast version must match."""
+    width = 0
+    fit = 0
+    for i, ch in enumerate(text):
+        width += char_width(ch)
+        if width > max_w:
+            break
+        fit = i + 1
+    fit = max(fit, 1)
+    if fit >= len(text):
+        return len(text)
+    if text[fit] == " ":
+        return fit
+    space = text.rfind(" ", 1, fit)
+    return space if space > 0 else fit
+
+
+def _reference_wrap(text: str, max_w: int) -> list[str]:
+    if max_w <= 0:
+        return [""]
+    lines: list[str] = []
+    for para in text.split("\n"):
+        rest = para.rstrip()
+        if not rest:
+            lines.append("")
+            continue
+        while display_width(rest) > max_w:
+            cut = _reference_break(rest, max_w)
+            lines.append(rest[:cut].rstrip())
+            rest = rest[cut:].lstrip(" ")
+        lines.append(rest)
+    return lines or [""]
+
+
+class RenderHotPathTests(unittest.TestCase):
+    def test_printable_ascii_is_one_column_and_controls_are_zero(self) -> None:
+        for code in range(0x20, 0x7F):
+            self.assertEqual(char_width(chr(code)), 1, hex(code))
+        self.assertEqual(char_width("\x1b"), 0)
+        self.assertEqual(char_width("\x7f"), 0)
+
+    def test_fit_line_merges_only_adjacent_runs_with_equal_codes(self) -> None:
+        self.assertEqual(fit_line([("ab", "1"), ("cd", "1"), ("e", "2")], 5), [("abcd", "1"), ("e", "2")])
+        self.assertEqual(fit_line([("ab", "1"), ("cd", "1"), ("e", "2")], 7),
+                         [("abcd", "1"), ("e", "2"), ("  ", "")])
+        self.assertEqual(fit_line([("abcdef", "")], 4), [("abc…", "")])
+
+    def test_selected_item_builds_the_visible_list_once(self) -> None:
+        state = ViewState(conversations=[conv("a", "/w", title="A"), conv("b", "/w", title="B")], selected=2)
+        with mock.patch.object(ui_mod, "visible_items", wraps=ui_mod.visible_items) as spy:
+            item = selected_item(state)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(item.conversation_id, "b")
+
+    def test_wrap_width_matches_the_original_algorithm(self) -> None:
+        rng = random.Random(7)
+        alphabet = "ab  c漢字\n"
+        for _ in range(400):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 80)))
+            max_w = rng.randint(1, 12)
+            with self.subTest(text=text, max_w=max_w):
+                self.assertEqual(wrap_width(text, max_w), _reference_wrap(text, max_w))
+
+    def test_a_long_paragraph_wraps_without_rescanning_the_rest(self) -> None:
+        self.assertEqual(wrap_width("word " * 5000, 10), ["word word"] * 2500)
 
 
 if __name__ == "__main__":

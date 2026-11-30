@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import os
 import pty
+import signal
 import sys
 import tempfile
 import unittest
@@ -13,13 +15,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import app as app_mod  # noqa: E402
+from agy_tui.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
 from agy_tui.app import App, reload_state, tokenize_keys  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
+from agy_tui.data import ALL_WORKSPACES, ContextStats  # noqa: E402
 from agy_tui.ui import ViewState  # noqa: E402
-
-
-def conv(cid: str, ws: str) -> ConversationSummary:
-    return ConversationSummary(cid, f"title {cid}", "", 1, None, ws, "", "CASCADE_RUN_STATUS_IDLE", "")
+from helpers import conv  # noqa: E402
 
 
 class KeyTokenTests(unittest.TestCase):
@@ -118,13 +118,27 @@ class NavigationTests(AppHarness):
 class LaunchTests(AppHarness):
     def test_resume_runs_agy_with_conversation_id_in_its_workspace(self) -> None:
         self.keys("j")  # select conversation "a" in /w/one (directory may not exist)
-        with mock.patch.object(app_mod.subprocess, "run") as run, \
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("agy_tui.data.is_termux", return_value=True), \
+                mock.patch.object(app_mod.subprocess, "run") as run, \
                 mock.patch.object(App, "_leave_screen"), mock.patch.object(App, "_enter_screen"):
             self.keys("\r")
         args, kwargs = run.call_args
         self.assertEqual(args[0], ["agy", "-r", "a"])
         self.assertEqual(kwargs["env"]["TERMUX_VERSION"], "1")
         self.assertEqual(kwargs["cwd"], str(Path.home()))  # /w/one does not exist, so home is used
+
+    def test_non_termux_launch_omits_termux_version(self) -> None:
+        self.keys("j")
+        with mock.patch.dict(os.environ, {"DISPLAY": ":1"}, clear=True), \
+                mock.patch("agy_tui.data.is_termux", return_value=False), \
+                mock.patch.object(app_mod.subprocess, "run") as run, \
+                mock.patch.object(app_mod.shutil, "which", return_value="/usr/bin/xfce4-terminal"), \
+                mock.patch.object(app_mod.subprocess, "Popen") as popen, \
+                mock.patch.object(App, "_leave_screen"), mock.patch.object(App, "_enter_screen"):
+            self.keys("\r", "o")
+        self.assertNotIn("TERMUX_VERSION", run.call_args.kwargs["env"])
+        self.assertNotIn("TERMUX_VERSION", popen.call_args.kwargs["env"])
 
     def test_new_conversation_runs_agy_without_resume_in_existing_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,6 +196,227 @@ class SnapshotTests(unittest.TestCase):
                 mock.patch.object(app_mod, "load_quota", return_value=None):
             reload_state(state)
         self.assertEqual(state.workspace, ALL_WORKSPACES)
+
+
+def fake_transcript(calls: list[tuple[str, bool]]):
+    """Stands in for load_transcript: records each call and returns empty messages."""
+    def load(conv_id: str, stats_only: bool = False):
+        calls.append((conv_id, stats_only))
+        return [], ContextStats(conversation_id=conv_id)
+    return load
+
+
+class PaneTranscriptTests(AppHarness):
+    """Only the panes that show a transcript read one, and the context monitor reads stats only."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.calls: list[tuple[str, bool]] = []
+        load = mock.patch.object(app_mod, "load_transcript", side_effect=fake_transcript(self.calls))
+        load.start()
+        self.addCleanup(load.stop)
+
+    def test_sidebar_never_reads_a_transcript(self) -> None:
+        self.app.mode = "left"
+        self.app._sync()
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.app.state.transcript)
+
+    def test_context_monitor_reads_stats_only(self) -> None:
+        self.app.mode = "right"
+        self.app.state.pinned = conv("a", "/w/one")
+        with mock.patch.object(self.app, "_sync_pinned"):
+            self.app._sync()
+        self.assertEqual(self.calls, [("a", True)])
+
+    def test_standalone_reads_the_full_transcript_of_the_selected_conversation(self) -> None:
+        self.keys("j")
+        self.app._sync()
+        self.assertEqual(self.calls, [("a", False)])
+
+    def test_pane_snapshots_follow_the_same_rules(self) -> None:
+        patches = [
+            mock.patch.object(app_mod, "load_conversations", return_value=[conv("a", "/w/one")]),
+            mock.patch.object(app_mod, "discover_workspaces", return_value=[ALL_WORKSPACES, "/w/one"]),
+            mock.patch.object(app_mod, "load_quota", return_value=None),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        app_mod.build_pane_snapshot("left")
+        self.assertEqual(self.calls, [])
+        with mock.patch.object(app_mod, "read_active_state", return_value=ActiveState(conversation_id="a")):
+            app_mod.build_pane_snapshot("right")
+        self.assertEqual(self.calls, [("a", True)])
+
+
+class TranscriptCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.brain = Path(self._tmp.name) / "brain"
+        self.calls: list[tuple[str, bool]] = []
+        patches = [
+            mock.patch.object(app_mod, "BRAIN_DIR", self.brain),
+            mock.patch.object(app_mod, "load_transcript", side_effect=fake_transcript(self.calls)),
+            mock.patch.object(app_mod, "reload_state", lambda state: None),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.app = App(interval=15.0, fd=slave)
+        self.app._saved_attrs = None
+
+    def write_transcript(self, conv_id: str, body: str) -> None:
+        log = self.brain / conv_id / ".system_generated" / "logs"
+        log.mkdir(parents=True, exist_ok=True)
+        (log / "transcript.jsonl").write_text(body, encoding="utf-8")
+
+    def test_unchanged_transcript_file_survives_a_refresh(self) -> None:
+        self.write_transcript("a", "one\n")
+        first = self.app._transcript("a")
+        self.app.refresh_data()
+        self.assertIs(self.app._transcript("a"), first)
+        self.assertEqual(self.calls, [("a", False)])
+
+    def test_a_changed_transcript_file_is_read_again(self) -> None:
+        self.write_transcript("a", "one\n")
+        self.app._transcript("a")
+        self.write_transcript("a", "one\ntwo, now longer\n")  # the size changes even if the clock does not
+        self.app._transcript("a")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_without_a_transcript_file_a_refresh_forces_a_reload(self) -> None:
+        self.app._transcript("a")
+        self.app._transcript("a")
+        self.assertEqual(len(self.calls), 1)
+        self.app.refresh_data()
+        self.app._transcript("a")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_full_and_stats_only_loads_are_cached_separately(self) -> None:
+        self.write_transcript("a", "one\n")
+        self.app._transcript("a")
+        self.app._transcript("a", stats_only=True)
+        self.app._transcript("a")
+        self.app._transcript("a", stats_only=True)
+        self.assertEqual(self.calls, [("a", False), ("a", True)])
+
+    def test_the_cache_is_capped_and_drops_the_oldest_entry(self) -> None:
+        for index in range(app_mod.TRANSCRIPT_CACHE_SIZE + 6):
+            self.app._transcript(f"c{index}")
+        self.assertEqual(len(self.app._cache), app_mod.TRANSCRIPT_CACHE_SIZE)
+        self.assertNotIn(("c0", False), self.app._cache)
+        self.assertIn((f"c{app_mod.TRANSCRIPT_CACHE_SIZE + 5}", False), self.app._cache)
+
+
+class FrameAndWakeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.app = App(interval=15.0, fd=slave)
+        self.app._saved_attrs = None
+        self.app.state = ViewState(workspaces=[ALL_WORKSPACES])
+        size = mock.patch.object(App, "_size", return_value=(40, 10))
+        size.start()
+        self.addCleanup(size.stop)
+        self.out = io.StringIO()
+        stdout = mock.patch("sys.stdout", self.out)
+        stdout.start()
+        self.addCleanup(stdout.stop)
+
+    def test_an_unchanged_frame_is_not_written_again(self) -> None:
+        self.app._draw()
+        first = self.out.getvalue()
+        self.assertTrue(first)
+        self.app._draw()
+        self.assertEqual(self.out.getvalue(), first)
+
+    def test_a_resize_redraws_even_an_identical_frame(self) -> None:
+        self.app._draw()
+        before = len(self.out.getvalue())
+        self.app._resized = True
+        self.app._draw()
+        self.assertIn("\x1b[2J", self.out.getvalue()[before:])
+
+    def test_entering_the_screen_forces_the_next_frame_to_be_drawn(self) -> None:
+        self.app._draw()
+        self.app._enter_screen()
+        before = len(self.out.getvalue())
+        self.app._draw()
+        self.assertTrue(self.out.getvalue()[before:])
+
+    def test_a_wake_byte_is_drained_without_reading_the_terminal(self) -> None:
+        wake_r, wake_w = os.pipe()
+        self.addCleanup(os.close, wake_r)
+        self.addCleanup(os.close, wake_w)
+        os.set_blocking(wake_r, False)
+        self.app._wake_r = wake_r
+        self.app.state.conversations = []
+        os.write(wake_w, b"x")
+        with mock.patch.object(App, "refresh_data"), \
+                mock.patch.object(App, "_read_input") as read_input, \
+                mock.patch.object(App, "_draw", side_effect=lambda: setattr(self.app, "_running", False)):
+            self.app._loop()
+        read_input.assert_not_called()
+        with self.assertRaises(BlockingIOError):
+            os.read(wake_r, 1)
+
+    def test_run_installs_a_wakeup_pipe_and_restores_the_previous_one(self) -> None:
+        original = signal.set_wakeup_fd(-1)
+        seen: dict = {}
+
+        def loop(app: App) -> None:
+            seen["fd"] = signal.set_wakeup_fd(-1)  # the pipe is installed while the loop runs
+            signal.set_wakeup_fd(seen["fd"])
+            seen["wake_r"] = app._wake_r
+
+        try:
+            with mock.patch.object(App, "_loop", loop), mock.patch.object(App, "_enter_screen"), \
+                    mock.patch.object(App, "_leave_screen"), mock.patch.object(App, "refresh_data"):
+                self.app.run()
+            self.assertNotEqual(seen["fd"], original)
+            self.assertEqual(signal.set_wakeup_fd(-1), original)
+            with self.assertRaises(OSError):
+                os.fstat(seen["wake_r"])  # the pipe was closed
+        finally:
+            signal.set_wakeup_fd(original)
+
+
+class PendingConversationTests(unittest.TestCase):
+    """A Right pane waiting for a new conversation re-reads the database at most every two seconds."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state_path = Path(self._tmp.name) / "active.json"
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.app = App(interval=15.0, fd=slave, mode="right", state_path=self.state_path)
+        self.load = mock.patch.object(app_mod, "load_conversations", return_value=[])
+        self.load_mock = self.load.start()
+        self.addCleanup(self.load.stop)
+
+    def test_reads_are_throttled_to_one_every_two_seconds(self) -> None:
+        self.app._sync_pinned(100.0)  # the first check reads at once
+        self.app._sync_pinned(100.5)
+        self.app._sync_pinned(101.9)
+        self.assertEqual(self.load_mock.call_count, 1)
+        self.app._sync_pinned(102.0)
+        self.assertEqual(self.load_mock.call_count, 2)
+
+    def test_a_state_file_change_is_checked_at_once(self) -> None:
+        self.app._sync_pinned(100.0)
+        write_active_state(ActiveState(conversation_id=None, launched_at=now_iso()), self.state_path)
+        self.app._sync_pinned(100.5)
+        self.assertEqual(self.load_mock.call_count, 2)
+        self.app._sync_pinned(100.6)
+        self.assertEqual(self.load_mock.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-DEFAULT_LAYOUT_PATH = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "agy-tui" / "layout.json"
+from ._storage import atomic_write_json, cache_dir
+
+DEFAULT_LAYOUT_PATH = cache_dir() / "agy-tui" / "layout.json"
 
 
 @dataclass(frozen=True)
@@ -53,25 +54,9 @@ def read_layout(path: Path = DEFAULT_LAYOUT_PATH) -> SavedLayout:
 
 
 def write_layout(layout: SavedLayout, path: Path = DEFAULT_LAYOUT_PATH) -> None:
-    """Atomically replace the layout file (temp file in the same directory, then ``os.replace``)."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", dir=str(target.parent), prefix=".layout-", suffix=".tmp", delete=False, encoding="utf-8"
-    ) as handle:
-        temp_name = handle.name
-        try:
-            json.dump(asdict(layout), handle, indent=2)
-            handle.write("\n")
-        except BaseException:
-            handle.close()
-            os.unlink(temp_name)
-            raise
-    try:
-        os.replace(temp_name, target)
-    except BaseException:
-        os.unlink(temp_name)
-        raise
+    """Atomically replace the layout file (see ``atomic_write_json``)."""
+    # replace_fn=os.replace is looked up here, at call time, so tests can patch it.
+    atomic_write_json(Path(path), asdict(layout), prefix=".layout-", replace_fn=os.replace)
 
 
 def clear_layout(path: Path = DEFAULT_LAYOUT_PATH) -> None:

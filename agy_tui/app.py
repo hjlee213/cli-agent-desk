@@ -36,22 +36,37 @@ from .active_state import (
     write_active_state,
 )
 from .data import (
+    ALL_WORKSPACES,
+    BRAIN_DIR,
     ContextStats,
     ConversationSummary,
     TranscriptMessage,
+    agy_env,
     discover_workspaces,
     existing_dir,
     load_conversations,
     load_quota,
     load_transcript,
+    workspace_label,
 )
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
-from .tmux_launcher import Tmux, TmuxError, reset_pane_widths, save_current_tmux_widths, toggle_pane
+from .tmux_launcher import (
+    Tmux,
+    TmuxError,
+    apply_saved_tmux_widths,
+    current_window_width,
+    read_workspace_meta,
+    reset_pane_widths,
+    save_current_tmux_widths,
+    toggle_pane,
+)
 from .ui import (
     RESIZE_STEP,
+    DropdownEntry,
     ViewState,
     clamp_selection,
+    dropdown_entries,
     hit_test,
     layout_mode,
     render_pane,
@@ -61,6 +76,17 @@ from .ui import (
     three_column_widths,
     visible_items,
 )
+from .workspace_store import (
+    WorkspacePrefs,
+    add_workspace,
+    complete_directory,
+    hide_workspace,
+    normalize_workspace_path,
+    read_workspace_prefs,
+    remove_workspace,
+    unhide_workspace,
+    write_workspace_prefs,
+)
 
 __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "tokenize_keys"]
 
@@ -68,10 +94,14 @@ ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 REFRESH_SECONDS = 15.0
 NOTICE_SECONDS = 4.0
+PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
+TRANSCRIPT_CACHE_SIZE = 64
 SCROLL_STEP = 5
 WHEEL_LINES = 3
 NEXT_FOCUS = {"list": "center", "center": "right", "right": "list"}
 Transcript = tuple[list[TranscriptMessage], ContextStats]
+# (transcript file stat key, refresh generation it was loaded in, the transcript)
+_CacheEntry = tuple[tuple[int, int] | None, int, Transcript]
 
 
 class CenterBridge(Protocol):
@@ -84,7 +114,14 @@ def reload_state(state: ViewState) -> None:
     """Re-read conversations, workspaces and quota while keeping the current workspace if possible."""
     previous = state.workspace
     state.conversations = load_conversations()
-    state.workspaces = discover_workspaces(state.conversations)
+    if state.added_workspaces or state.hidden_workspaces:
+        state.workspaces = discover_workspaces(
+            state.conversations,
+            added=state.added_workspaces,
+            hidden=state.hidden_workspaces,
+        )
+    else:
+        state.workspaces = discover_workspaces(state.conversations)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
     state.quota = load_quota()
 
@@ -109,9 +146,19 @@ def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) ->
     )
 
 
-def build_snapshot(interval: float = REFRESH_SECONDS) -> ViewState:
+def _load_workspace_prefs(state: ViewState, workspaces_path: Path | None) -> None:
+    """Copy the saved added/hidden workspaces into ``state``; no path means nothing to load."""
+    if workspaces_path is None:
+        return
+    prefs = read_workspace_prefs(workspaces_path)
+    state.added_workspaces = prefs.added
+    state.hidden_workspaces = prefs.hidden
+
+
+def build_snapshot(interval: float = REFRESH_SECONDS, workspaces_path: Path | None = None) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
     state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+    _load_workspace_prefs(state, workspaces_path)
     reload_state(state)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
     state.now = datetime.now(timezone.utc)
@@ -121,9 +168,19 @@ def build_snapshot(interval: float = REFRESH_SECONDS) -> ViewState:
     return state
 
 
-def build_pane_snapshot(pane: str, interval: float = REFRESH_SECONDS, state_path: Path | None = None) -> ViewState:
-    """Loaded state for a one-off tmux pane render (``--once --pane left|right``)."""
+def build_pane_snapshot(
+    pane: str,
+    interval: float = REFRESH_SECONDS,
+    state_path: Path | None = None,
+    workspaces_path: Path | None = None,
+) -> ViewState:
+    """Loaded state for a one-off tmux pane render (``--once --pane left|right``).
+
+    The sidebar only lists conversations, so it reads no transcript. The context
+    monitor shows only token stats, so it skips building the messages.
+    """
     state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+    _load_workspace_prefs(state, workspaces_path)
     reload_state(state)
     state.now = datetime.now(timezone.utc)
     if pane == "right":
@@ -132,12 +189,9 @@ def build_pane_snapshot(pane: str, interval: float = REFRESH_SECONDS, state_path
         if state.pinned is None:
             state.pinned_note = "Waiting for a new conversation…"
         else:
-            state.transcript = load_transcript(state.pinned.conversation_id)
+            state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True)
     else:
         state.selected = 1 if len(visible_items(state)) > 1 else 0
-        item = selected_item(state)
-        if item is not None:
-            state.transcript = load_transcript(item.conversation_id)
     return state
 
 
@@ -146,6 +200,16 @@ def _mtime(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def _transcript_stat_key(conv_id: str) -> tuple[int, int] | None:
+    """``(mtime_ns, size)`` of a conversation's transcript file; None when it is missing or unreadable."""
+    path = BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 class App:
@@ -158,6 +222,7 @@ class App:
         state_path: Path | None = None,
         tmux: Tmux | None = None,
         layout_path: Path | None = None,
+        workspaces_path: Path | None = None,
     ) -> None:
         if mode not in ("standalone", "left", "right"):
             raise ValueError(f"unknown mode: {mode}")
@@ -168,24 +233,32 @@ class App:
         self.state_path = state_path or DEFAULT_STATE_PATH
         # None keeps widths in memory only; the CLI always passes the real layout file.
         self.layout_path = layout_path
+        # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
+        self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
         self.state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+        _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
             self.state.left_delta = saved.left_delta
             self.state.right_delta = saved.right_delta
         self._pane_width: int | None = None  # last width of this pane, to spot a border drag
-        self._cache: dict[str, Transcript] = {}
+        self._window_width: int | None = None  # last width of the workspace window, to tell a drag from an outer resize
+        self._cache: dict[tuple[str, bool], _CacheEntry] = {}
+        self._refresh_gen = 0  # bumped by refresh_data(); entries without a stat key are only reused within a generation
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._pending = ""
         self._saved_attrs: list | None = None
         self._running = True
         self._resized = False
+        self._wake_r: int | None = None  # read end of the signal self-pipe, set while run() is active
+        self._last_frame: str | None = None  # last frame written, so an unchanged frame is not redrawn
         self._last_refresh = 0.0
         self._notice_until = 0.0
         self._last_click: tuple[float, int] | None = None
         self._active = ActiveState()
         self._state_mtime: int | None = None
+        self._last_pending_load = float("-inf")  # last time a pending Right pane read the conversation list
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -194,12 +267,23 @@ class App:
             raise SystemExit("agy-tui needs an interactive terminal; use --once for a static frame")
         self._saved_attrs = termios.tcgetattr(self.fd)
         previous = self._install_signals()
+        # Signals write a byte here (via set_wakeup_fd), so select() wakes at once instead of
+        # waiting out its timeout.
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+        old_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        self._wake_r = wake_r
         try:
             self._enter_screen()
             self.refresh_data()
             self._loop()
         finally:
             self._leave_screen()
+            self._wake_r = None
+            signal.set_wakeup_fd(old_wakeup)
+            os.close(wake_r)
+            os.close(wake_w)
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
 
@@ -222,6 +306,7 @@ class App:
         mouse = MOUSE_ON if self.state.mouse_enabled else ""
         sys.stdout.write(ENTER_SCREEN + mouse + "\x1b[2J")
         sys.stdout.flush()
+        self._last_frame = None  # the screen was cleared, so the next frame must be drawn in full
 
     def _leave_screen(self) -> None:
         # Mouse tracking is always switched off on the way out, even if the user toggled it.
@@ -239,9 +324,12 @@ class App:
             self._sync()
             self._draw()
             wait = self._last_refresh + self.interval - time.monotonic()
-            ready, _, _ = select.select([self.fd], [], [], min(1.0, max(0.05, wait)))
-            if ready:
+            watched = [self.fd] if self._wake_r is None else [self.fd, self._wake_r]
+            ready, _, _ = select.select(watched, [], [], min(1.0, max(0.05, wait)))
+            if self.fd in ready:
                 self._read_input()
+            if self._wake_r is not None and self._wake_r in ready:
+                os.read(self._wake_r, 64)  # a signal woke us; the next pass handles its effect
 
     def _size(self) -> tuple[int, int]:
         try:
@@ -256,8 +344,12 @@ class App:
             frame = render_screen(self.state, cols, rows)
         else:
             frame = render_pane(self.mode, self.state, cols, rows)
-        clear = "\x1b[2J" if self._resized else ""
+        resized = self._resized
         self._resized = False
+        if frame == self._last_frame and not resized:
+            return
+        self._last_frame = frame
+        clear = "\x1b[2J" if resized else ""
         sys.stdout.write("\x1b[H" + clear + "\x1b[K\r\n".join(frame.split("\n")) + "\x1b[K\x1b[J")
         sys.stdout.flush()
 
@@ -273,18 +365,28 @@ class App:
         if self.mode != "standalone":
             self._check_pane_drag()
         clamp_selection(state)
-        item = state.pinned if self.mode == "right" else selected_item(state)
-        state.transcript = None if item is None else self._transcript(item.conversation_id)
+        if self.mode == "left":
+            state.transcript = None  # the sidebar lists conversations and never shows a transcript
+        elif self.mode == "right":
+            item = state.pinned
+            state.transcript = None if item is None else self._transcript(item.conversation_id, stats_only=True)
+        else:
+            item = selected_item(state)
+            state.transcript = None if item is None else self._transcript(item.conversation_id)
 
     def _sync_pinned(self, now: float) -> None:
         """Follow the shared state file; resolve a fresh conversation when none is named yet."""
         path = self.state_path
         mtime = _mtime(path)
-        if mtime != self._state_mtime:
+        switched = mtime != self._state_mtime
+        if switched:
             self._state_mtime = mtime
             self._active = read_active_state(path) or ActiveState()
             self._last_refresh = now  # a switch restarts the countdown
-        if self._active.conversation_id is None:
+        # Re-reading the database every pass would be wasteful while waiting; a switch in the state file re-checks at once.
+        due = now - self._last_pending_load >= PENDING_LOAD_SECONDS
+        if self._active.conversation_id is None and (switched or due):
+            self._last_pending_load = now
             self.state.conversations = load_conversations()
             found = resolve_new_conversation(self.state.conversations, self._active)
             if found is not None:
@@ -303,14 +405,31 @@ class App:
         self.state.pinned = pinned_for(self._active, self.state.conversations)
         self.state.pinned_note = "" if self.state.pinned else "Waiting for a new conversation…"
 
-    def _transcript(self, conv_id: str) -> Transcript:
-        if conv_id not in self._cache:
-            self._cache[conv_id] = load_transcript(conv_id)
-        return self._cache[conv_id]
+    def _transcript(self, conv_id: str, stats_only: bool = False) -> Transcript:
+        """Transcript for ``conv_id``, reused while its file is unchanged.
+
+        A conversation with no transcript file has no stat key, so its entry is only
+        reused within the current refresh generation.
+        """
+        key = (conv_id, stats_only)
+        stat_key = _transcript_stat_key(conv_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            cached_stat, cached_gen, transcript = cached
+            if (stat_key is not None and cached_stat == stat_key) or (stat_key is None and cached_gen == self._refresh_gen):
+                return transcript
+        transcript = load_transcript(conv_id, stats_only=True) if stats_only else load_transcript(conv_id)
+        self._cache.pop(key, None)  # re-inserted below so it counts as the newest entry
+        self._cache[key] = (stat_key, self._refresh_gen, transcript)
+        while len(self._cache) > TRANSCRIPT_CACHE_SIZE:
+            del self._cache[next(iter(self._cache))]
+        return transcript
 
     def refresh_data(self) -> None:
+        # Re-read the file so a change made in another pane shows up on the next refresh.
+        _load_workspace_prefs(self.state, self.workspaces_path)
         reload_state(self.state)
-        self._cache.clear()
+        self._refresh_gen += 1
         self._last_refresh = time.monotonic()
 
     def _read_input(self) -> None:
@@ -400,16 +519,83 @@ class App:
             self._set_query(state.query + key)
 
     def _handle_dropdown_key(self, key: str) -> None:
+        mode = self.state.dropdown_mode
+        if mode == "add":
+            self._handle_dropdown_add_key(key)
+        elif mode == "hidden":
+            self._handle_dropdown_hidden_key(key)
+        else:
+            self._handle_dropdown_list_key(key)
+
+    def _handle_dropdown_list_key(self, key: str) -> None:
         state = self.state
-        last = len(state.workspaces) - 1
         if key in ("up", "k"):
-            state.dropdown_cursor = max(0, state.dropdown_cursor - 1)
+            self._move_dropdown_cursor(-1)
         elif key in ("down", "j"):
-            state.dropdown_cursor = min(last, state.dropdown_cursor + 1)
+            self._move_dropdown_cursor(1)
         elif key in ("\r", "\n"):
-            self._apply_dropdown(state.dropdown_cursor)
+            self._activate_dropdown_entry(self._clamp_dropdown_cursor())
+        elif key == "a":
+            state.dropdown_mode = "add"
+            state.workspace_input = ""
+        elif key in ("d", "x"):
+            self._remove_highlighted()
+        elif key == "h":
+            self._hide_highlighted()
+        elif key == "H":
+            if state.hidden_workspaces:
+                self._enter_hidden_mode()
+            else:
+                self._notify("no hidden workspaces")
         elif key in ("esc", "w", "W"):
-            state.dropdown_open = False
+            self._close_dropdown()
+        elif key in ("q", "Q"):
+            self._running = False
+
+    def _handle_dropdown_add_key(self, key: str) -> None:
+        state = self.state
+        if key == "esc":
+            state.dropdown_mode = "list"
+            state.workspace_input = ""
+        elif key in ("\r", "\n"):
+            self._submit_workspace_input()
+        elif key == "\t":
+            completed, matches = complete_directory(state.workspace_input)
+            state.workspace_input = completed
+            if not matches:
+                self._notify("no matching directory")
+            elif len(matches) > 1:
+                shown = ", ".join(matches[:3]) + (", …" if len(matches) > 3 else "")
+                self._notify(f"{len(matches)} matches: {shown}")
+        elif key in ("\x7f", "\x08"):
+            state.workspace_input = state.workspace_input[:-1]
+        elif key == "\x15":  # Ctrl+U clears the whole path
+            state.workspace_input = ""
+        elif len(key) == 1 and key.isprintable():
+            state.workspace_input += key
+
+    def _handle_dropdown_hidden_key(self, key: str) -> None:
+        state = self.state
+        if key in ("up", "k"):
+            self._move_dropdown_cursor(-1)
+        elif key in ("down", "j"):
+            self._move_dropdown_cursor(1)
+        elif key in ("\r", "\n"):
+            self._activate_dropdown_entry(self._clamp_dropdown_cursor())
+        elif key in ("h", "u"):
+            entry = self._highlighted()
+            if entry is not None and entry.kind == "hidden_ws":
+                self._unhide(entry.value)
+        elif key in ("d", "x"):
+            entry = self._highlighted()
+            if entry is not None and entry.kind == "hidden_ws" and entry.value in state.added_workspaces:
+                self._forget_hidden_workspace(entry.value)
+            else:
+                self._notify("press Enter or h to unhide")
+        elif key in ("esc", "H", "left"):
+            self._enter_list_mode()
+        elif key in ("w", "W"):
+            self._close_dropdown()
         elif key in ("q", "Q"):
             self._running = False
 
@@ -450,16 +636,172 @@ class App:
     def _open_dropdown(self) -> None:
         state = self.state
         state.dropdown_open = True
+        state.dropdown_mode = "list"
+        state.workspace_input = ""
         state.dropdown_cursor = state.workspace_index
         state.focus = "list"
+
+    def _close_dropdown(self) -> None:
+        state = self.state
+        state.dropdown_open = False
+        state.dropdown_mode = "list"
+        state.workspace_input = ""
+
+    def _enter_list_mode(self) -> None:
+        state = self.state
+        state.dropdown_mode = "list"
+        state.dropdown_cursor = 0
+        state.dropdown_offset = 0
+
+    def _enter_hidden_mode(self) -> None:
+        state = self.state
+        state.dropdown_mode = "hidden"
+        state.dropdown_cursor = 0
+        state.dropdown_offset = 0
 
     def _apply_dropdown(self, index: int) -> None:
         state = self.state
         state.workspace_index = min(max(0, index), len(state.workspaces) - 1)
-        state.dropdown_open = False
+        self._close_dropdown()
         state.selected = 0
         state.list_offset = 0
         state.transcript_scroll = 0
+
+    def _activate_dropdown_entry(self, index: int) -> None:
+        """Run the dropdown row at ``index``: pick a workspace or open the add/hidden views."""
+        state = self.state
+        entries = dropdown_entries(state)
+        if not 0 <= index < len(entries):
+            return
+        entry = entries[index]
+        if entry.kind == "workspace":
+            self._apply_dropdown(index)
+        elif entry.kind == "add":
+            state.dropdown_mode = "add"
+            state.workspace_input = ""
+        elif entry.kind == "hidden_menu":
+            self._enter_hidden_mode()
+        elif entry.kind == "back":
+            self._enter_list_mode()
+        elif entry.kind == "hidden_ws":
+            self._unhide(entry.value)
+
+    def _move_dropdown_cursor(self, step: int) -> None:
+        state = self.state
+        last = max(0, len(dropdown_entries(state)) - 1)
+        state.dropdown_cursor = min(max(0, state.dropdown_cursor + step), last)
+
+    def _clamp_dropdown_cursor(self) -> int:
+        """Keep the cursor on an existing row (the rows change when workspaces are added or hidden)."""
+        last = max(0, len(dropdown_entries(self.state)) - 1)
+        self.state.dropdown_cursor = min(max(0, self.state.dropdown_cursor), last)
+        return self.state.dropdown_cursor
+
+    def _highlighted(self) -> DropdownEntry | None:
+        entries = dropdown_entries(self.state)
+        if not entries:
+            return None
+        return entries[self._clamp_dropdown_cursor()]
+
+    # ----- workspace add / remove / hide -----------------------------------
+
+    def _current_workspace_prefs(self) -> WorkspacePrefs:
+        return WorkspacePrefs(added=tuple(self.state.added_workspaces), hidden=tuple(self.state.hidden_workspaces))
+
+    def _commit_workspace_prefs(self, prefs: WorkspacePrefs, select: str | None = None) -> bool:
+        """Save ``prefs`` and rebuild the workspace list, keeping the active workspace when it is still listed.
+
+        ``select`` switches to that workspace instead. Returns False, with an error
+        notice, when the file cannot be written; the in-memory state is then left alone.
+        """
+        state = self.state
+        if self.workspaces_path is not None:
+            try:
+                write_workspace_prefs(prefs, self.workspaces_path)
+            except OSError as exc:
+                self._notify(f"could not save workspaces: {exc.strerror or exc}")
+                return False
+        previous = state.workspace
+        state.added_workspaces = prefs.added
+        state.hidden_workspaces = prefs.hidden
+        state.workspaces = discover_workspaces(state.conversations, added=prefs.added, hidden=prefs.hidden)
+        target = select if select is not None else previous
+        if target in state.workspaces:
+            state.workspace_index = state.workspaces.index(target)
+        else:
+            state.workspace_index = 0  # the active workspace was hidden or removed: fall back to ALL
+        if select is not None or state.workspace != previous:
+            state.selected = 0
+            state.list_offset = 0
+            state.transcript_scroll = 0
+        return True
+
+    def _submit_workspace_input(self) -> None:
+        state = self.state
+        norm = normalize_workspace_path(state.workspace_input)
+        if not norm:
+            self._notify("enter a directory path")
+            return
+        if not Path(norm).is_dir():
+            self._notify(f"not a directory: {norm}")
+            return
+        prefs, norm = add_workspace(self._current_workspace_prefs(), norm)
+        if not self._commit_workspace_prefs(prefs, select=norm):
+            return  # the path stays in the box so the save can be retried
+        self._close_dropdown()
+        self._notify(f"added workspace: {workspace_label(norm)}")
+
+    def _remove_highlighted(self) -> None:
+        """Forget the highlighted user-added folder. Auto-discovered folders can only be hidden."""
+        state = self.state
+        entry = self._highlighted()
+        if entry is None or entry.kind != "workspace" or entry.value == ALL_WORKSPACES:
+            self._notify("cannot remove this item")
+            return
+        path = entry.value
+        if path not in state.added_workspaces:
+            self._notify("auto-discovered workspace: press h to hide")
+            return
+        if not self._commit_workspace_prefs(remove_workspace(self._current_workspace_prefs(), path)):
+            return
+        label = workspace_label(path)
+        if path in state.workspaces:
+            self._notify(f"removed {label} from added folders; it is still auto-discovered: press h to hide")
+        else:
+            self._notify(f"removed workspace: {label}")
+
+    def _hide_highlighted(self) -> None:
+        entry = self._highlighted()
+        if entry is None or entry.kind != "workspace":
+            self._notify("cannot hide this item")
+            return
+        if entry.value == ALL_WORKSPACES:
+            self._notify("cannot hide ALL workspaces")
+            return
+        if self._commit_workspace_prefs(hide_workspace(self._current_workspace_prefs(), entry.value)):
+            self._notify(f"hidden: {workspace_label(entry.value)} (H to view hidden)")
+
+    def _unhide(self, path: str) -> None:
+        if self._commit_workspace_prefs(unhide_workspace(self._current_workspace_prefs(), path)):
+            self._after_hidden_change(f"unhidden: {workspace_label(path)}")
+
+    def _forget_hidden_workspace(self, path: str) -> None:
+        """Remove a hidden, user-added folder from both lists."""
+        prefs = unhide_workspace(remove_workspace(self._current_workspace_prefs(), path), path)
+        if not self._commit_workspace_prefs(prefs):
+            return
+        label = workspace_label(path)
+        if path in self.state.workspaces:
+            self._after_hidden_change(f"removed from added folders; still auto-discovered: {label}")
+        else:
+            self._after_hidden_change(f"removed workspace: {label}")
+
+    def _after_hidden_change(self, message: str) -> None:
+        if self.state.hidden_workspaces:
+            self._clamp_dropdown_cursor()
+        else:
+            self._enter_list_mode()  # nothing left to show in the hidden view
+        self._notify(message)
 
     # ----- pane widths -----------------------------------------------------
 
@@ -558,6 +900,7 @@ class App:
         try:
             if key == "=":
                 left, centre, right = reset_pane_widths(self._tmux_client(), layout_path=self.layout_path)
+                self._pane_width = left if self.mode == "left" else right
                 self._notify(f"pane widths reset to {left}/{centre}/{right} columns")
                 return
             pane = os.environ.get("TMUX_PANE")
@@ -566,24 +909,50 @@ class App:
                 return
             self._tmux_client().resize_pane(pane, "L" if key == "[" else "R", RESIZE_STEP)
             save_current_tmux_widths(self._tmux_client(), self.layout_path)
+            self._pane_width = self._size()[0]
         except (TmuxError, ValueError, OSError) as exc:
             self._notify(f"resize failed: {exc}")
 
     def _check_pane_drag(self) -> None:
-        """Persist widths after a tmux border drag, which shows up as a change in this pane's width.
+        """Persist widths after a tmux border drag, or re-apply saved widths after an outer resize.
 
-        The first observation only records the width, so starting up never writes.
-        A collapse or a restore that leaves all three panes in place counts too, and
-        saves the same widths again. Missing tmux is ignored: there is nothing to save.
+        The first valid observation only records the widths (unless the outer
+        window already grew/shrank after ``create_workspace``, in which case
+        saved widths are re-applied). If reading tmux metadata fails during
+        startup, nothing is latched so the next tick retries cleanly.
         """
         if self.layout_path is None:
             return
         width, _rows = self._size()
-        previous, self._pane_width = self._pane_width, width
-        if previous is None or width == previous:
+        if (
+            self._pane_width is not None
+            and self._window_width is not None
+            and self._pane_width == width
+            and not self._resized
+        ):
             return
         try:
-            save_current_tmux_widths(self._tmux_client(), self.layout_path)
+            meta = read_workspace_meta(self._tmux_client())
+            window_w = current_window_width(self._tmux_client(), meta=meta)
+        except (TmuxError, ValueError, OSError):
+            return
+        previous, known = self._pane_width, self._window_width
+        self._pane_width = width
+        self._window_width = window_w
+        if (meta.win_w is not None and window_w != meta.win_w) or (known is not None and window_w != known):
+            try:
+                applied = apply_saved_tmux_widths(
+                    self._tmux_client(), self.layout_path, meta=meta, window_w=window_w
+                )
+            except (TmuxError, ValueError, OSError):
+                return
+            if applied is not None:
+                self._pane_width = applied[0] if self.mode == "left" else applied[2]
+            return
+        if previous is None or known is None or previous == width:
+            return
+        try:
+            save_current_tmux_widths(self._tmux_client(), self.layout_path, meta=meta, window_w=window_w)
         except (TmuxError, ValueError, OSError):
             pass
 
@@ -613,11 +982,9 @@ class App:
             return
         if state.dropdown_open:
             if hit.kind == "dropdown":
-                self._apply_dropdown(hit.index)
-            elif hit.kind == "button":
-                state.dropdown_open = False
+                self._activate_dropdown_entry(hit.index)
             elif hit.kind != "dropdown_edge":
-                state.dropdown_open = False  # a click outside the dropdown closes it
+                self._close_dropdown()  # the button, or a click outside the dropdown, closes it
             return
         if hit.kind == "collapse_left":
             self._toggle_side("left")
@@ -670,8 +1037,8 @@ class App:
     def _wheel(self, kind: str, index: int, step: int) -> None:
         state = self.state
         if state.dropdown_open:
-            if kind in ("dropdown", "dropdown_edge"):
-                state.dropdown_cursor = min(max(0, state.dropdown_cursor + step), len(state.workspaces) - 1)
+            if state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_edge"):
+                self._move_dropdown_cursor(step)
             return
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)
@@ -704,9 +1071,13 @@ class App:
     def _run_agy(self, args: list[str], workspace: str) -> None:
         """Run ``agy`` in the foreground with the terminal restored, then resume the TUI."""
         cwd = existing_dir(workspace)
-        env = dict(os.environ, TERMUX_VERSION="1")
+        env = agy_env()
         error = ""
         self._leave_screen()
+        if sys.stdout.isatty():
+            # Clear what the last inline run left behind so repeated runs do not stack on the main buffer.
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.flush()
         try:
             subprocess.run(["agy", *args], cwd=cwd, env=env, check=False)
         except FileNotFoundError:
@@ -745,7 +1116,7 @@ class App:
             subprocess.Popen(
                 command,
                 cwd=cwd,
-                env=dict(os.environ, TERMUX_VERSION="1"),
+                env=agy_env(),
                 stdin=DEVNULL,
                 stdout=DEVNULL,
                 stderr=DEVNULL,

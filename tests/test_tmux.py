@@ -10,7 +10,6 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -18,24 +17,55 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import __main__ as cli  # noqa: E402
 from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.active_state import read_active_state  # noqa: E402
-from agy_tui.data import ConversationSummary  # noqa: E402
+from agy_tui.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
+from helpers import conv  # noqa: E402
+
+NOW_TS = "5000"  # the patched clock; every @agy_last_used stamp the code writes is this value
+WORKSPACE_OPTIONS = {"@agy_center": "%1", "@agy_left": "%0", "@agy_right": "%2", "@agy_win": "@0"}
 
 
 class FakeTmux:
-    """Records every argv and answers with plausible pane ids for split/new-session."""
+    """Records every argv and answers with plausible pane ids, session options and pane listings.
 
-    def __init__(self, returncode: int = 0, stderr: str = "", has_session: bool = False) -> None:
+    ``pane_tables`` answers each ``list-panes -s`` call in turn (the last table repeats), so a
+    test can show the state before and after a switch.
+    """
+
+    def __init__(
+        self,
+        returncode: int = 0,
+        stderr: str = "",
+        has_session: bool = False,
+        pane_ids: list[str] | None = None,
+        options: dict[str, str] | None = None,
+        pane_tables: list[list[tuple[str, ...]]] | None = None,
+    ) -> None:
         self.calls: list[list[str]] = []
         self.returncode = returncode
         self.stderr = stderr
         self.session_alive = has_session
-        self._pane_ids = iter(["%0", "%1", "%2"])
+        self._pane_ids = iter(pane_ids or ["%0", "%1", "%2"])
+        self.options = options or {}
+        self.pane_tables = pane_tables or []
+        self._listings = 0
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess:
         self.calls.append(argv)
         if argv[3:4] == ["has-session"]:
             return subprocess.CompletedProcess(argv, 0 if self.session_alive else 1, "", "")
+        if argv[3:4] == ["kill-server"]:
+            if self.returncode == 0:
+                self.session_alive = False
+            return subprocess.CompletedProcess(argv, self.returncode, "", self.stderr)
+        if argv[3:4] == ["show-options"]:
+            name = argv[-1]
+            if name in self.options:
+                return subprocess.CompletedProcess(argv, 0, self.options[name] + "\n", "")
+            return subprocess.CompletedProcess(argv, 1, "", f"invalid option: {name}")
+        if argv[3:4] == ["list-panes"] and "-s" in argv and self.pane_tables:
+            table = self.pane_tables[min(self._listings, len(self.pane_tables) - 1)]
+            self._listings += 1
+            return subprocess.CompletedProcess(argv, 0, "".join("\t".join(row) + "\n" for row in table), "")
         stdout = ""
         if "-P" in argv:
             stdout = next(self._pane_ids) + "\n"
@@ -44,22 +74,25 @@ class FakeTmux:
     def subcommands(self) -> list[str]:
         return [argv[3] for argv in self.calls]
 
+    def commands(self) -> list[list[str]]:
+        return [argv[3:] for argv in self.calls]
+
     def find(self, name: str) -> list[list[str]]:
         return [argv for argv in self.calls if argv[3] == name]
 
 
-def conv(cid: str, ws: str, title: str = "Title") -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=cid,
-        title=title,
-        preview="",
-        step_count=3,
-        last_modified_time=datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc),
-        workspace_path=ws,
-        project_id="",
-        status="CASCADE_RUN_STATUS_IDLE",
-        parent_conversation_id="",
-    )
+def pane_row(pane_id: str, window: str, dead: str = "0", conv_id: str = "", last_used: str = "") -> tuple[str, ...]:
+    return (pane_id, window, dead, conv_id, last_used)
+
+
+def workspace_layout(centre_conv: str = "", centre_dead: str = "0", background: list | None = None) -> list:
+    """Left %0, centre %1 and right %2 in the main window @0, plus any hidden conversation panes."""
+    return [
+        pane_row("%0", "@0"),
+        pane_row("%1", "@0", centre_dead, centre_conv, "100"),
+        pane_row("%2", "@0"),
+        *(background or []),
+    ]
 
 
 class WidthTests(unittest.TestCase):
@@ -126,6 +159,24 @@ class TmuxWrapperTests(unittest.TestCase):
         self.assertFalse(tl.Tmux(runner=FakeTmux(has_session=False)).has_session())
         self.assertTrue(tl.Tmux(runner=FakeTmux(has_session=True)).has_session())
 
+    def test_kill_server_and_kill_workspace_handle_running_and_stopped(self) -> None:
+        running = FakeTmux(has_session=True)
+        tmux = tl.Tmux(runner=running, socket="custom-sock")
+        self.assertTrue(tl.kill_workspace(tmux))
+        self.assertIn(["tmux", "-L", "custom-sock", "kill-server"], running.calls)
+        self.assertFalse(running.session_alive)
+
+        stopped = FakeTmux(returncode=1, stderr="no server running on /tmp/tmux-1000/agy-tui")
+        self.assertFalse(tl.kill_workspace(tl.Tmux(runner=stopped)))
+
+        missing = FakeTmux(returncode=1, stderr="error connecting to /tmp/tmux-1000/agy-tui (No such file or directory)")
+        self.assertFalse(tl.Tmux(runner=missing).kill_server())
+
+        broken = tl.Tmux(runner=FakeTmux(returncode=1, stderr="permission denied"))
+        with self.assertRaises(tl.TmuxError) as ctx:
+            broken.kill_server()
+        self.assertIn("permission denied", str(ctx.exception))
+
     def test_attach_argv_and_env_allow_nesting(self) -> None:
         self.assertEqual(tl.attach_argv(), ["tmux", "-L", "agy-tui", "attach-session", "-t", "agy-desktop"])
         env = tl.attach_env({"TMUX": "/tmp/outer,1,0", "HOME": "/h"})
@@ -184,6 +235,22 @@ class CreateWorkspaceTests(unittest.TestCase):
         first = self.fake.find("split-window")[0]
         self.assertEqual(first[first.index("-c") + 1], str(Path.home()))
 
+    def test_centre_pane_is_stamped_with_its_conversation_and_last_used_time(self) -> None:
+        with mock.patch.object(tl.time, "time", return_value=float(NOW_TS)):
+            tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
+        self.assertIn(["set-option", "-p", "-t", "%1", "@agy_conv", "abc"], self.fake.commands())
+        self.assertIn(["set-option", "-p", "-t", "%1", "@agy_last_used", NOW_TS], self.fake.commands())
+
+    def test_fresh_centre_is_stamped_with_an_empty_conversation(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, None, "/w/one", self.state_path, 15)
+        self.assertIn(["set-option", "-p", "-t", "%1", "@agy_conv", ""], self.fake.commands())
+
+    def test_hidden_windows_do_not_repeat_the_status_hint(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
+        self.assertIn(["set-option", "-w", "-t", tl.SESSION_NAME, "window-status-format", ""], self.fake.commands())
+        self.assertIn(["set-option", "-w", "-t", tl.SESSION_NAME, "window-status-current-format", tl.STATUS_HINT],
+                      self.fake.commands())
+
     def test_tmux_failure_propagates(self) -> None:
         failing = tl.Tmux(runner=FakeTmux(returncode=1, stderr="boom"))
         with self.assertRaises(tl.TmuxError):
@@ -233,40 +300,138 @@ class EnsureWorkspaceTests(unittest.TestCase):
 class BridgeTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
+        self.workspace = self._tmp.name
         self.path = Path(self._tmp.name) / "active.json"
-        self.fake = FakeTmux()
-        self.bridge = tl.TmuxBridge(tl.Tmux(runner=self.fake), self.path, "%1")
+        clock = mock.patch.object(tl.time, "time", return_value=float(NOW_TS))
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_switch_writes_state_then_respawns_and_focuses_the_centre(self) -> None:
-        item = conv("target", str(Path(self._tmp.name)), "Target chat")
-        self.bridge.switch(item, "/ignored", ["target", "other"])
-        state = read_active_state(self.path)
-        self.assertEqual(state.conversation_id, "target")
-        self.assertEqual(state.title, "Target chat")
-        self.assertEqual(state.known_ids, ("target", "other"))
-        respawn = self.fake.find("respawn-pane")[0]
-        self.assertEqual(respawn[3], "respawn-pane")
-        self.assertEqual(respawn[respawn.index("-k") + 1:respawn.index("-k") + 3], ["-t", "%1"])
-        self.assertEqual(respawn[respawn.index("-c") + 1], str(Path(self._tmp.name)))
-        self.assertIn("--conv target", respawn[-1])
-        self.assertEqual(self.fake.subcommands()[-1], "select-pane")
+    def bridge(self, *pane_tables: list, pane_ids: list[str] | None = None) -> tuple[tl.TmuxBridge, FakeTmux]:
+        fake = FakeTmux(pane_ids=pane_ids, options=dict(WORKSPACE_OPTIONS), pane_tables=list(pane_tables))
+        return tl.TmuxBridge(tl.Tmux(runner=fake), self.path, "%1"), fake
 
-    def test_new_session_switch_clears_the_conversation_id(self) -> None:
-        self.bridge.switch(None, str(Path(self._tmp.name)), ["a"])
+    def test_first_switch_parks_a_new_window_and_swaps_it_into_the_centre(self) -> None:
+        bridge, fake = self.bridge(workspace_layout(), pane_ids=["%7"])
+        bridge.switch(conv("target", self.workspace, "Target chat"), "/ignored", ["target", "other"])
+        state = read_active_state(self.path)
+        self.assertEqual((state.conversation_id, state.title), ("target", "Target chat"))
+        self.assertEqual(state.known_ids, ("target", "other"))
+
+        new = fake.find("new-window")
+        self.assertEqual(len(new), 1)
+        self.assertIn("-d", new[0])
+        self.assertEqual(new[0][new[0].index("-n") + 1], "conv-target")
+        self.assertEqual(new[0][new[0].index("-c") + 1], self.workspace)
+        self.assertIn("--conv target", new[0][-1])
+
+        commands = fake.commands()
+        stamp = commands.index(["set-option", "-p", "-t", "%7", "@agy_conv", "target"])
+        self.assertIn(["set-option", "-p", "-t", "%7", "@agy_last_used", NOW_TS], commands)
+        swap = commands.index(["swap-pane", "-d", "-s", "%7", "-t", "%1"])
+        self.assertLess(stamp, swap)
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_center", "%7"], commands)
+        self.assertLess(swap, commands.index(["select-pane", "-t", "%7"]))
+        self.assertIn(["set-option", "-p", "-t", "%1", "@agy_last_used", NOW_TS], commands)  # the pane being left
+        self.assertEqual(bridge.center_pane, "%7")
+        self.assertNotIn("kill-pane", fake.subcommands())
+
+    def test_switching_back_to_a_running_conversation_reuses_its_pane(self) -> None:
+        background = [pane_row("%7", "@5", conv_id="back", last_used="50")]
+        bridge, fake = self.bridge(workspace_layout("now", background=background))
+        bridge.switch(conv("back", self.workspace), "/ignored", ["back", "now"])
+        self.assertEqual(fake.find("new-window"), [])
+        self.assertIn(["swap-pane", "-d", "-s", "%7", "-t", "%1"], fake.commands())
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_center", "%7"], fake.commands())
+        self.assertIn(["set-option", "-p", "-t", "%7", "@agy_last_used", NOW_TS], fake.commands())
+        self.assertEqual(bridge.center_pane, "%7")
+
+    def test_switching_to_the_running_centre_only_refreshes_it(self) -> None:
+        bridge, fake = self.bridge(workspace_layout("same"))
+        bridge.switch(conv("same", self.workspace), "/ignored", ["same"])
+        self.assertEqual(fake.find("new-window"), [])
+        self.assertNotIn("swap-pane", fake.subcommands())
+        self.assertIn(["set-option", "-p", "-t", "%1", "@agy_last_used", NOW_TS], fake.commands())
+        self.assertEqual(fake.commands()[-1], ["select-pane", "-t", "%1"])
+
+    def test_fresh_session_is_stamped_with_its_resolved_id_before_it_is_swapped_away(self) -> None:
+        write_active_state(
+            ActiveState(conversation_id="resolved-1", workspace_path=self.workspace, title="New",
+                        launched_at=now_iso(), known_ids=()),
+            self.path,
+        )
+        bridge, fake = self.bridge(workspace_layout(""), pane_ids=["%7"])
+        bridge.switch(conv("other", self.workspace), "/ignored", ["other"])
+        commands = fake.commands()
+        stamp = commands.index(["set-option", "-p", "-t", "%1", "@agy_conv", "resolved-1"])
+        self.assertLess(stamp, commands.index(["swap-pane", "-d", "-s", "%7", "-t", "%1"]))
+
+    def test_a_centre_that_already_has_its_conversation_is_not_restamped(self) -> None:
+        write_active_state(
+            ActiveState(conversation_id="resolved-1", workspace_path=self.workspace, title="New",
+                        launched_at=now_iso(), known_ids=()),
+            self.path,
+        )
+        bridge, fake = self.bridge(workspace_layout("kept"), pane_ids=["%7"])
+        bridge.switch(conv("other", self.workspace), "/ignored", ["other"])
+        conv_writes = [c for c in fake.commands() if c[:5] == ["set-option", "-p", "-t", "%1", "@agy_conv"]]
+        self.assertEqual(conv_writes, [])
+
+    def test_dead_centre_is_killed_after_the_swap(self) -> None:
+        bridge, fake = self.bridge(workspace_layout("gone", centre_dead="1"), pane_ids=["%7"])
+        bridge.switch(conv("next", self.workspace), "/ignored", [])
+        commands = fake.commands()
+        swap = commands.index(["swap-pane", "-d", "-s", "%7", "-t", "%1"])
+        self.assertLess(swap, commands.index(["kill-pane", "-t", "%1"]))
+        self.assertNotIn(["set-option", "-p", "-t", "%1", "@agy_last_used", NOW_TS], commands)
+        self.assertEqual(bridge.center_pane, "%7")
+
+    def _eviction_case(self, statuses: dict[str, str]) -> list[list[str]]:
+        """Switch from a full background (8 conversations) to a new one; returns the kill-pane commands."""
+        background = [pane_row(f"%{10 + i}", "@5", conv_id=f"c{i}", last_used=str(1000 + i)) for i in range(8)]
+        before = workspace_layout("cur", background=background)
+        after = [
+            pane_row("%0", "@0"),
+            pane_row("%7", "@0", conv_id="next", last_used=NOW_TS),
+            pane_row("%2", "@0"),
+            pane_row("%1", "@5", conv_id="cur", last_used=NOW_TS),
+            *background,
+        ]
+        bridge, fake = self.bridge(before, after, pane_ids=["%7"])
+        convs = [conv(f"c{i}", self.workspace, status=statuses.get(f"c{i}", "CASCADE_RUN_STATUS_IDLE"))
+                 for i in range(8)]
+        with mock.patch.object(tl, "load_conversations", return_value=convs):
+            bridge.switch(conv("next", self.workspace), "/ignored", [])
+        return [c for c in fake.commands() if c[0] == "kill-pane"]
+
+    def test_exceeding_the_background_limit_evicts_the_stalest_conversation(self) -> None:
+        self.assertEqual(self._eviction_case({}), [["kill-pane", "-t", "%10"]])
+
+    def test_running_conversations_are_evicted_after_idle_ones(self) -> None:
+        kills = self._eviction_case({"c0": "CASCADE_RUN_STATUS_RUNNING"})
+        self.assertEqual(kills, [["kill-pane", "-t", "%11"]])
+
+    def test_a_new_session_switch_never_reuses_a_pane_and_clears_the_conversation_id(self) -> None:
+        background = [pane_row("%7", "@5", conv_id="", last_used="5")]
+        bridge, fake = self.bridge(workspace_layout("a", background=background), pane_ids=["%8"])
+        bridge.switch(None, self.workspace, ["a"])
         state = read_active_state(self.path)
         self.assertIsNone(state.conversation_id)
         self.assertEqual(state.title, tl.NEW_TITLE)
-        respawn = self.fake.find("respawn-pane")[0]
-        self.assertNotIn("--conv", respawn[-1])
-        self.assertIn("--center-runner", respawn[-1])
+        new = fake.find("new-window")
+        self.assertEqual(len(new), 1)
+        self.assertEqual(new[0][new[0].index("-n") + 1], "conv-new")
+        self.assertNotIn("--conv", new[0][-1])
+        self.assertIn("--center-runner", new[0][-1])
+        self.assertIn(["set-option", "-p", "-t", "%8", "@agy_conv", ""], fake.commands())
 
-    def test_missing_directory_is_replaced_by_home_for_the_respawn(self) -> None:
-        self.bridge.switch(conv("gone", "/no/such/dir"), "/x", [])
-        respawn = self.fake.find("respawn-pane")[0]
-        self.assertEqual(respawn[respawn.index("-c") + 1], str(Path.home()))
+    def test_missing_directory_is_replaced_by_home_for_the_new_window(self) -> None:
+        bridge, fake = self.bridge(workspace_layout(), pane_ids=["%7"])
+        bridge.switch(conv("gone", "/no/such/dir"), "/x", [])
+        new = fake.find("new-window")[0]
+        self.assertEqual(new[new.index("-c") + 1], str(Path.home()))
 
 
 class CenterRunnerTests(unittest.TestCase):
@@ -278,12 +443,22 @@ class CenterRunnerTests(unittest.TestCase):
             calls.append((argv, cwd, env.get("TERMUX_VERSION")))
 
         out = io.StringIO()
-        with redirect_stdout(out):
+        with redirect_stdout(out), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("agy_tui.data.is_termux", return_value=True):
             code = tl.run_center_runner("abc", "/", runner=runner, read_line=lambda: next(answers))
         self.assertEqual(code, 0)
         self.assertEqual([c[0] for c in calls], [["agy", "-r", "abc"], ["agy", "-r", "abc"]])
         self.assertEqual(calls[0][2], "1")
         self.assertEqual(out.getvalue().count("[agy exited - select a conversation on the left or press Enter to restart]"), 2)
+
+    def test_center_runner_omits_termux_version_outside_termux(self) -> None:
+        envs: list[dict[str, str]] = []
+        with redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("agy_tui.data.is_termux", return_value=False):
+            tl.run_center_runner("abc", "/", runner=lambda argv, env, **kw: envs.append(env), read_line=lambda: "")
+        self.assertNotIn("TERMUX_VERSION", envs[0])
 
     def test_new_session_runs_plain_agy(self) -> None:
         calls: list[list[str]] = []
@@ -388,6 +563,140 @@ class CliRoutingTests(unittest.TestCase):
                              "--state-file", str(Path(tmp) / "none.json")])
         self.assertEqual(code, 0)
         self.assertIn("Waiting for a new", out.getvalue())
+
+    def test_kill_stops_running_workspace_and_reports_when_already_stopped(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "kill_workspace", return_value=True) as kill_fn, \
+                redirect_stdout(out):
+            code = cli.main(["--kill", "--tmux-socket", "my-sock"])
+        self.assertEqual(code, 0)
+        self.assertEqual(kill_fn.call_args[0][0].socket, "my-sock")
+        self.assertIn("workspace stopped", out.getvalue())
+
+        out = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "kill_workspace", return_value=False), \
+                redirect_stdout(out):
+            code = cli.main(["--kill"])
+        self.assertEqual(code, 0)
+        self.assertIn("no running workspace", out.getvalue())
+
+    def test_kill_requires_tmux_and_surfaces_tmux_error(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=False), \
+                mock.patch.object(cli.sys, "stderr", err):
+            self.assertEqual(cli.main(["--kill"]), 1)
+        self.assertIn("tmux is not installed", err.getvalue())
+
+        err = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "kill_workspace", side_effect=tl.TmuxError("boom")), \
+                mock.patch.object(cli.sys, "stderr", err):
+            self.assertEqual(cli.main(["--kill"]), 1)
+        self.assertIn("boom", err.getvalue())
+
+    def test_restart_kills_then_launches_workspace(self) -> None:
+        order: list[str] = []
+
+        def fake_kill(tmux):
+            order.append(f"kill:{tmux.socket}")
+            return True
+
+        def fake_launch(args):
+            order.append(f"launch:{args.tmux_socket}")
+            return True
+
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(cli, "kill_workspace", side_effect=fake_kill), \
+                mock.patch.object(cli, "launch_tmux_workspace", side_effect=fake_launch), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(tl.PANE_ENV, None)
+            code = cli.main(["--restart", "--tmux-socket", "my-sock"])
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["kill:my-sock", "launch:my-sock"])
+
+    def test_restart_refuses_inside_workspace_or_without_tmux(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(cli, "kill_workspace") as kill_fn, \
+                mock.patch.object(cli.sys, "stderr", err), \
+                mock.patch.dict(os.environ, {tl.PANE_ENV: "1"}):
+            code = cli.main(["--restart"])
+        self.assertEqual(code, 1)
+        kill_fn.assert_not_called()
+        self.assertIn("--restart", err.getvalue())
+
+        err = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=False), \
+                mock.patch.object(cli.sys, "stderr", err), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(tl.PANE_ENV, None)
+            self.assertEqual(cli.main(["--restart"]), 1)
+        self.assertIn("requires tmux", err.getvalue())
+
+    def test_kill_and_restart_are_mutually_exclusive(self) -> None:
+        with self.assertRaises(SystemExit) as ctx, mock.patch.object(cli.sys, "stderr", io.StringIO()):
+            cli.main(["--kill", "--restart"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class RawRunTests(unittest.TestCase):
+    def test_raw_keeps_empty_edge_fields_and_only_drops_the_final_newline(self) -> None:
+        tmux = tl.Tmux(runner=lambda argv: subprocess.CompletedProcess(argv, 0, "\tb\t\n", ""))
+        self.assertEqual(tmux.run("display-message", raw=True), "\tb\t")
+        self.assertEqual(tmux.run("display-message"), "b")
+
+
+class PaneLayoutFileArgTests(unittest.TestCase):
+    def test_layout_file_is_added_only_when_given(self) -> None:
+        with_layout = tl.sidebar_args(Path("/s/active.json"), "%7", 15, Path("/s/layout.json"))
+        self.assertEqual(with_layout[-2:], ["--layout-file", "/s/layout.json"])
+        self.assertNotIn("--layout-file", tl.sidebar_args(Path("/s/active.json"), "%7", 15))
+        self.assertEqual(tl.right_args(Path("/s/a.json"), 15, Path("/s/l.json"))[-2:], ["--layout-file", "/s/l.json"])
+
+    def test_create_workspace_hands_the_layout_file_to_both_side_panes(self) -> None:
+        fake = FakeTmux()
+        tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15, Path("/s/l.json"))
+        right_split = fake.find("split-window")[1]
+        respawn = fake.find("respawn-pane")[0]
+        self.assertIn("--layout-file /s/l.json", right_split[-1])
+        self.assertIn("--layout-file /s/l.json", respawn[-1])
+
+    def test_create_workspace_without_a_layout_file_passes_none_through(self) -> None:
+        fake = FakeTmux()
+        tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
+        for argv in fake.find("split-window") + fake.find("respawn-pane"):
+            self.assertNotIn("--layout-file", argv[-1])
+
+
+class FailingTmux(FakeTmux):
+    """FakeTmux where the listed tmux subcommands exit non-zero."""
+
+    def __init__(self, fail_on: tuple[str, ...]) -> None:
+        super().__init__()
+        self.fail_on = fail_on
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess:
+        if argv[3] in self.fail_on:
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", f"{argv[3]} boom")
+        return super().__call__(argv)
+
+
+class CreateWorkspaceCleanupTests(unittest.TestCase):
+    def test_a_failure_after_new_session_removes_the_half_built_session(self) -> None:
+        fake = FailingTmux(("respawn-pane",))
+        with self.assertRaises(tl.TmuxError) as ctx:
+            tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
+        self.assertIn("respawn-pane", str(ctx.exception))
+        self.assertEqual(fake.commands()[-1], ["kill-session", "-t", tl.SESSION_NAME])
+
+    def test_a_failing_cleanup_does_not_hide_the_original_error(self) -> None:
+        fake = FailingTmux(("split-window", "kill-session"))
+        with self.assertRaises(tl.TmuxError) as ctx:
+            tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
+        self.assertIn("split-window", str(ctx.exception))
 
 
 if __name__ == "__main__":

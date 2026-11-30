@@ -100,6 +100,35 @@ class RealTmuxLayoutTests(unittest.TestCase):
         widths = self.widths()
         self.assertEqual((widths[fresh.left], widths[fresh.center], widths[fresh.right]), (31, 56, 31))
 
+    def test_equals_stays_a_reset_when_the_pane_syncs_before_and_after(self) -> None:
+        write_layout(SavedLayout(left_width=40, right_width=35), self.layout)
+        panes = self.start()
+        app = App(interval=15.0, fd=self._slave(), mode="left", tmux=self.tmux, layout_path=self.layout,
+                  state_path=self.state)
+        with mock.patch.object(App, "_size", lambda _app: (self.pane_width(panes.left), 30)), \
+                mock.patch.dict(os.environ, {"TMUX_PANE": panes.left}):
+            app._sync()  # records the sidebar width before the reset
+            app._handle_key("=")
+            self.assertFalse(self.layout.exists())
+            app._sync()  # the reset moved the sidebar; that must not be saved back
+        self.assertFalse(self.layout.exists())
+        widths = self.widths()
+        self.assertEqual((widths[panes.left], widths[panes.center], widths[panes.right]), (31, 56, 31))
+
+    def test_saved_widths_survive_small_launch_followed_by_window_maximize(self) -> None:
+        write_layout(SavedLayout(left_width=41, right_width=34), self.layout)
+        panes = tl.create_workspace(self.tmux, 80, 24, None, str(Path.home()), self.state, 15, self.layout)
+        # 80 columns clamps (41, 34) down to (29, 20, 29); then the terminal maximizes to 180x46.
+        self.tmux.run("set-option", "-w", "-t", tl.SESSION_NAME, "window-size", "manual")
+        self.tmux.run("resize-window", "-t", tl.SESSION_NAME, "-x", "180", "-y", "46")
+        app = App(interval=15.0, fd=self._slave(), mode="left", tmux=self.tmux, layout_path=self.layout,
+                  state_path=self.state)
+        with mock.patch.object(App, "_size", lambda _app: (self.pane_width(panes.left), 46)):
+            app._sync()
+        widths = self.widths()
+        self.assertEqual((widths[panes.left], widths[panes.center], widths[panes.right]), (41, 103, 34))
+        self.assertEqual(read_layout(self.layout), SavedLayout(left_width=41, right_width=34))
+
     def _slave(self) -> int:
         master, slave = os.openpty()
         self.addCleanup(os.close, master)

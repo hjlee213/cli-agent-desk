@@ -15,24 +15,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import active_state as active  # noqa: E402
 from agy_tui.active_state import ActiveState, read_active_state, resolve_new_conversation, write_active_state  # noqa: E402
-from agy_tui.data import ConversationSummary  # noqa: E402
+from helpers import RUNNING, conv  # noqa: E402
 
 LAUNCHED = "2026-11-30T12:00:00+00:00"
 T0 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-
-
-def conv(cid: str, ws: str, *, offset_s: int, running: bool = False, parent: str = "") -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=cid,
-        title=cid,
-        preview="",
-        step_count=1,
-        last_modified_time=T0 + timedelta(seconds=offset_s),
-        workspace_path=ws,
-        project_id="",
-        status="CASCADE_RUN_STATUS_RUNNING" if running else "CASCADE_RUN_STATUS_IDLE",
-        parent_conversation_id=parent,
-    )
 
 
 class StateFileTests(unittest.TestCase):
@@ -98,48 +84,48 @@ class ResolveNewConversationTests(unittest.TestCase):
         return ActiveState(**base)
 
     def test_nothing_new_resolves_to_none(self) -> None:
-        convs = [conv("old", "/w/one", offset_s=60)]
+        convs = [conv("old", "/w/one", last_modified_time=T0 + timedelta(seconds=60))]
         self.assertIsNone(resolve_new_conversation(convs, self.state()))
 
     def test_known_ids_and_children_are_excluded(self) -> None:
         convs = [
-            conv("old", "/w/one", offset_s=60),
-            conv("child", "/w/one", offset_s=70, parent="old"),
+            conv("old", "/w/one", last_modified_time=T0 + timedelta(seconds=60)),
+            conv("child", "/w/one", last_modified_time=T0 + timedelta(seconds=70), parent_conversation_id="old"),
         ]
         self.assertIsNone(resolve_new_conversation(convs, self.state()))
 
     def test_conversations_touched_before_launch_are_ignored(self) -> None:
-        convs = [conv("stale", "/w/one", offset_s=-30)]
+        convs = [conv("stale", "/w/one", last_modified_time=T0 + timedelta(seconds=-30))]
         self.assertIsNone(resolve_new_conversation(convs, self.state()))
 
     def test_touched_at_or_after_launch_counts(self) -> None:
-        convs = [conv("fresh", "/w/one", offset_s=0)]
+        convs = [conv("fresh", "/w/one", last_modified_time=T0 + timedelta(seconds=0))]
         found = resolve_new_conversation(convs, self.state())
         self.assertEqual(found.conversation_id, "fresh")
 
     def test_same_workspace_beats_newer_other_workspace(self) -> None:
         convs = [
-            conv("elsewhere", "/w/two", offset_s=500, running=True),
-            conv("here", "/w/one", offset_s=10),
+            conv("elsewhere", "/w/two", last_modified_time=T0 + timedelta(seconds=500), status=RUNNING),
+            conv("here", "/w/one", last_modified_time=T0 + timedelta(seconds=10)),
         ]
         self.assertEqual(resolve_new_conversation(convs, self.state()).conversation_id, "here")
 
     def test_running_beats_idle_then_newest_wins(self) -> None:
         convs = [
-            conv("idle-new", "/w/one", offset_s=50),
-            conv("running-old", "/w/one", offset_s=20, running=True),
+            conv("idle-new", "/w/one", last_modified_time=T0 + timedelta(seconds=50)),
+            conv("running-old", "/w/one", last_modified_time=T0 + timedelta(seconds=20), status=RUNNING),
         ]
         self.assertEqual(resolve_new_conversation(convs, self.state()).conversation_id, "running-old")
-        convs = [conv("a", "/w/one", offset_s=20), conv("b", "/w/one", offset_s=40)]
+        convs = [conv("a", "/w/one", last_modified_time=T0 + timedelta(seconds=20)), conv("b", "/w/one", last_modified_time=T0 + timedelta(seconds=40))]
         self.assertEqual(resolve_new_conversation(convs, self.state()).conversation_id, "b")
 
     def test_no_launch_time_still_excludes_known_ids(self) -> None:
-        convs = [conv("old", "/w/one", offset_s=0), conv("new", "/w/one", offset_s=0)]
+        convs = [conv("old", "/w/one", last_modified_time=T0 + timedelta(seconds=0)), conv("new", "/w/one", last_modified_time=T0 + timedelta(seconds=0))]
         found = resolve_new_conversation(convs, self.state(launched_at=""))
         self.assertEqual(found.conversation_id, "new")
 
     def test_empty_workspace_path_does_not_count_as_a_match(self) -> None:
-        convs = [conv("x", "", offset_s=5)]
+        convs = [conv("x", "", last_modified_time=T0 + timedelta(seconds=5))]
         self.assertEqual(resolve_new_conversation(convs, self.state(workspace_path="")).conversation_id, "x")
 
 

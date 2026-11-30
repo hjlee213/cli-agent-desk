@@ -48,14 +48,15 @@ PANE_LEFT_KEYS = (
 )
 PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse  q Quit"
 SEARCH_KEYS = "Type to filter  Enter keep  Esc clear  ↑/↓ Select"
-DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  Esc/w Close  click an item to pick it"
+DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
+DROPDOWN_ADD_KEYS = "Type path  Tab Complete  Enter Save  Esc Back"
+DROPDOWN_HIDDEN_KEYS = "↑/↓ Move  Enter/h Unhide  Esc Back  w Close"
 FOCUS_NAMES = {"list": "conversations", "center": "transcript", "right": "context"}
 WIDE_LAYOUT_COLS = 95
 TWO_PANEL_COLS = 60
 RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
 MIN_PANE_WIDTH = 20
 PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
-PANE_MODES = ("pane-left", "pane-right")
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -87,6 +88,10 @@ class ViewState:
     dropdown_open: bool = False
     dropdown_cursor: int = 0
     dropdown_offset: int = 0
+    dropdown_mode: str = "list"  # list | add | hidden
+    workspace_input: str = ""  # the typed path while dropdown_mode is "add"
+    added_workspaces: tuple[str, ...] = ()  # user-added folders, from the workspaces file
+    hidden_workspaces: tuple[str, ...] = ()  # hidden workspaces, from the workspaces file
     mouse_enabled: bool = True
     pinned: ConversationSummary | None = None  # Right pane target from the tmux state file
     pinned_note: str = ""  # shown while the Right pane waits for a new conversation
@@ -118,6 +123,8 @@ def sanitize(text: str) -> str:
 def char_width(ch: str) -> int:
     if not ch:
         return 0
+    if " " <= ch <= "~":  # printable ASCII is always one column; skip the Unicode lookups
+        return 1
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Cc", "Cf", "Mn", "Me"):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
@@ -155,22 +162,27 @@ def pad_width(text: str, target_w: int) -> str:
     return text + " " * (target_w - display_width(text))
 
 
-def _break_index(text: str, max_w: int) -> int:
-    """Index at which to split ``text`` so the head fits in ``max_w`` columns."""
+def _break_from(text: str, start: int, max_w: int) -> int | None:
+    """End index of the wrapped line that begins at ``start``, or None when ``text[start:]`` fits.
+
+    Scans only as far as the line goes, so wrapping a paragraph costs time linear in its length.
+    """
     width = 0
-    fit = 0
-    for i, ch in enumerate(text):
-        width += char_width(ch)
+    fit = start
+    for i in range(start, len(text)):
+        width += char_width(text[i])
         if width > max_w:
             break
         fit = i + 1
-    fit = max(fit, 1)
+    else:
+        return None
+    fit = max(fit, start + 1)
     if fit >= len(text):
         return len(text)
     if text[fit] == " ":
         return fit
-    space = text.rfind(" ", 1, fit)
-    return space if space > 0 else fit
+    space = text.rfind(" ", start + 1, fit)
+    return space if space > start else fit
 
 
 def wrap_width(text: str, max_w: int) -> list[str]:
@@ -179,15 +191,17 @@ def wrap_width(text: str, max_w: int) -> list[str]:
         return [""]
     lines: list[str] = []
     for para in text.split("\n"):
-        rest = para.rstrip()
-        if not rest:
+        para = para.rstrip()
+        if not para:
             lines.append("")
             continue
-        while display_width(rest) > max_w:
-            cut = _break_index(rest, max_w)
-            lines.append(rest[:cut].rstrip())
-            rest = rest[cut:].lstrip(" ")
-        lines.append(rest)
+        start = 0
+        while (cut := _break_from(para, start, max_w)) is not None:
+            lines.append(para[start:cut].rstrip())
+            start = cut
+            while start < len(para) and para[start] == " ":
+                start += 1
+        lines.append(para[start:])
     return lines or [""]
 
 
@@ -226,11 +240,16 @@ def fit_line(segs: list[Seg], width: int, base: str = "") -> list[Seg]:
     if used < width:
         chars.append((" " * (width - used), base))
     grouped: list[Seg] = []
+    buf: list[str] = []
+    buf_codes = ""
     for ch, codes in chars:
-        if grouped and grouped[-1][1] == codes:
-            grouped[-1] = (grouped[-1][0] + ch, codes)
-        else:
-            grouped.append((ch, codes))
+        if buf and codes != buf_codes:
+            grouped.append(("".join(buf), buf_codes))
+            buf = []
+        buf_codes = codes
+        buf.append(ch)
+    if buf:
+        grouped.append(("".join(buf), buf_codes))
     return grouped
 
 
@@ -269,14 +288,18 @@ def visible_items(state: ViewState) -> list[ConversationSummary | None]:
     return [None, *filter_conversations(state.conversations, state.workspace, state.query)]
 
 
-def clamp_selection(state: ViewState) -> int:
-    count = len(visible_items(state))
+def _clamp_to(state: ViewState, count: int) -> int:
     state.selected = min(max(0, state.selected), count - 1)
     return state.selected
 
 
+def clamp_selection(state: ViewState) -> int:
+    return _clamp_to(state, len(visible_items(state)))
+
+
 def selected_item(state: ViewState) -> ConversationSummary | None:
-    return visible_items(state)[clamp_selection(state)]
+    items = visible_items(state)
+    return items[_clamp_to(state, len(items))]
 
 
 def target_workspace(state: ViewState) -> str:
@@ -329,6 +352,33 @@ def layout_mode(cols: int) -> str:
     return "one"
 
 
+@dataclass(frozen=True)
+class DropdownEntry:
+    """One row of the workspace dropdown. ``kind`` is workspace | add | hidden_menu | back | hidden_ws."""
+
+    kind: str
+    value: str
+    label: str
+
+
+def dropdown_entries(state: ViewState) -> list[DropdownEntry]:
+    """Rows the dropdown shows in its current mode; the add mode draws a text box instead."""
+    if state.dropdown_mode == "hidden":
+        return [DropdownEntry("back", "", "← Back")] + [
+            DropdownEntry("hidden_ws", ws, workspace_label(ws)) for ws in state.hidden_workspaces
+        ]
+    if state.dropdown_mode == "list":
+        entries = [
+            DropdownEntry("workspace", ws, "ALL workspaces" if ws == ALL_WORKSPACES else workspace_label(ws))
+            for ws in state.workspaces
+        ]
+        entries.append(DropdownEntry("add", "", "+ Add workspace…"))
+        if state.hidden_workspaces:
+            entries.append(DropdownEntry("hidden_menu", "", f"Hidden ({len(state.hidden_workspaces)})…"))
+        return entries
+    return []
+
+
 # --------------------------------------------------------------------------
 # Geometry shared by rendering and mouse hit-testing
 # --------------------------------------------------------------------------
@@ -352,6 +402,10 @@ class Hit:
 
 def _footer_keys(state: ViewState, mode: str) -> str:
     if state.dropdown_open:
+        if state.dropdown_mode == "add":
+            return DROPDOWN_ADD_KEYS
+        if state.dropdown_mode == "hidden":
+            return DROPDOWN_HIDDEN_KEYS
         return DROPDOWN_KEYS
     if state.search_mode:
         return SEARCH_KEYS
@@ -492,7 +546,12 @@ def _hit_panel(
             return Hit("collapse_left")
         return Hit("button")
     if state.dropdown_open:
-        visible = _dropdown_visible(len(state.workspaces), height - 1)
+        if state.dropdown_mode == "add":
+            box_h = _add_box_height(height - 1)
+            if box_h and 1 <= local_y <= box_h:
+                return Hit("dropdown_edge")  # clicks in the text box keep it open
+            return Hit("outside")
+        visible = _dropdown_visible(len(dropdown_entries(state)), height - 1)
         if visible and 1 <= local_y <= visible + 2:
             if local_y in (1, visible + 2):
                 return Hit("dropdown_edge")
@@ -511,23 +570,79 @@ def _hit_panel(
 # Panels
 # --------------------------------------------------------------------------
 
-def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
-    options = state.workspaces
-    visible = _dropdown_visible(len(options), room)
-    if visible == 0 or width < 4:
+def _tail_fit(text: str, max_w: int) -> str:
+    """The end of ``text`` that fits in ``max_w`` columns, led by ``…`` when its start was cut."""
+    if max_w <= 0:
+        return ""
+    if display_width(text) <= max_w:
+        return text
+    budget = max_w - display_width(ELLIPSIS)
+    kept: list[str] = []
+    used = 0
+    for ch in reversed(text):
+        cw = char_width(ch)
+        if used + cw > budget:
+            break
+        kept.append(ch)
+        used += cw
+    return ELLIPSIS + "".join(reversed(kept))
+
+
+def _add_box_height(room: int) -> int:
+    """Rows the add-path box takes: its edges and input line, plus a header and hint when there is room."""
+    return 0 if room < 3 else min(5, room)
+
+
+def _add_box_rows(state: ViewState, width: int, room: int) -> list[Row]:
+    box_h = _add_box_height(room)
+    if box_h == 0 or width < 4:
         return []
-    cursor = min(max(0, state.dropdown_cursor), len(options) - 1)
+    inner = width - 2
+
+    def boxed(text: str, codes: str = "") -> Row:
+        return _line([(VLINE, CYAN), (pad_width(text, inner), codes), (VLINE, CYAN)])
+
+    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", CYAN)]
+    if box_h >= 4:
+        rows.append(boxed("Add workspace path:", BOLD))
+    rows.append(boxed("> " + _tail_fit(state.workspace_input, max(0, inner - 3)) + "_"))
+    if box_h >= 5:
+        rows.append(boxed("Tab complete · Enter save", DIM))
+    rows.append(_text("└" + HLINE * inner + "┘", CYAN))
+    return rows
+
+
+def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base: str) -> Row:
+    highlighted = bool(base)
+    if entry.kind == "workspace":
+        mark = "● " if entry.value == state.workspace else "  "
+        suffix = " *" if entry.value in state.added_workspaces else ""
+        text, codes = pad_width(mark + entry.label + suffix, inner), ""
+    elif entry.kind in ("add", "back"):
+        text, codes = pad_width(entry.label, inner), "" if highlighted else CYAN
+    else:  # hidden_menu and hidden_ws are indented under the list
+        text, codes = pad_width("  " + entry.label, inner), DIM
+    return _line([(VLINE, CYAN), (text, codes), (VLINE, CYAN)], base)
+
+
+def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
+    if width < 4:
+        return []
+    if state.dropdown_mode == "add":
+        return _add_box_rows(state, width, room)
+    entries = dropdown_entries(state)
+    visible = _dropdown_visible(len(entries), room)
+    if visible == 0:
+        return []
+    cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
     state.dropdown_cursor = cursor
-    offset = list_window(cursor, state.dropdown_offset, visible, len(options))
+    offset = list_window(cursor, state.dropdown_offset, visible, len(entries))
     state.dropdown_offset = offset
     inner = width - 2
     rows: list[Row] = [_text("┌" + HLINE * inner + "┐", CYAN)]
     for index in range(offset, offset + visible):
-        option = options[index]
-        label = "ALL workspaces" if option == ALL_WORKSPACES else workspace_label(option)
-        mark = "● " if index == state.workspace_index else "  "
         base = REVERSE if index == cursor else ""
-        rows.append(_line([(VLINE, CYAN), (pad_width(mark + label, inner), ""), (VLINE, CYAN)], base))
+        rows.append(_dropdown_entry_row(state, entries[index], inner, base))
     rows.append(_text("└" + HLINE * inner + "┘", CYAN))
     return rows
 

@@ -6,6 +6,8 @@
 ``agy-tui --center-runner``       the centre pane's agy wrapper (used inside the workspace)
 ``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
 ``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
+``agy-tui --kill``                shut down the running agy-tui tmux workspace
+``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from pathlib import Path
 from . import __version__
 from .active_state import DEFAULT_STATE_PATH
 from .layout_store import DEFAULT_LAYOUT_PATH
+from .workspace_store import DEFAULT_WORKSPACES_PATH
 from .app import App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
     PANE_ENV,
@@ -30,6 +33,7 @@ from .tmux_launcher import (
     attach_argv,
     attach_env,
     ensure_workspace,
+    kill_workspace,
     run_center_runner,
     tmux_available,
     toggle_pane,
@@ -47,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--center-runner", action="store_true", help="run agy in the centre pane and wait for Enter when it exits")
     mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
                       help="collapse or expand a side pane of the running workspace (bound to F2-F4 by tmux)")
+    mode.add_argument("--kill", action="store_true",
+                      help="shut down the running agy-tui tmux workspace and all its panes")
+    mode.add_argument("--restart", action="store_true",
+                      help="shut down any running agy-tui tmux workspace, then launch a fresh one")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
@@ -58,8 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", help="working directory for --center-runner")
     parser.add_argument("--layout-file", type=Path, default=DEFAULT_LAYOUT_PATH,
                         help="saved pane widths, kept across runs (default: ~/.cache/agy-tui/layout.json)")
+    parser.add_argument("--workspaces-file", type=Path, default=DEFAULT_WORKSPACES_PATH,
+                        help="saved added/hidden workspaces JSON (default: ~/.config/agy-tui/workspaces.json)")
     parser.add_argument("--tmux-socket", default=TMUX_SOCKET,
-                        help=f"tmux socket for --toggle-pane (default: {TMUX_SOCKET})")
+                        help=f"tmux socket for workspace commands (default: {TMUX_SOCKET})")
     parser.add_argument("--version", action="version", version=f"agy-tui {__version__}")
     return parser
 
@@ -79,13 +89,14 @@ def launch_tmux_workspace(
     Returns False when the workspace could not be created, so the caller can fall back.
     """
     cols, rows = _frame_size(args)
-    tmux = tmux or Tmux()
+    tmux = tmux or Tmux(socket=args.tmux_socket)
     try:
-        ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file)
+        ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
+                         workspaces_path=args.workspaces_file)
     except (TmuxError, ValueError) as exc:
         print(f"agy-tui: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
-    argv = attach_argv()
+    argv = attach_argv(socket=tmux.socket)
     exec_fn(argv[0], argv, attach_env())
     return True  # pragma: no cover - exec_fn replaces the process
 
@@ -104,26 +115,64 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
 
+    if args.kill:
+        if not tmux_available():
+            print("agy-tui: tmux is not installed", file=sys.stderr)
+            return 1
+        try:
+            stopped = kill_workspace(Tmux(socket=args.tmux_socket))
+        except TmuxError as exc:
+            print(f"agy-tui: {exc}", file=sys.stderr)
+            return 1
+        print("agy-tui: workspace stopped" if stopped else "agy-tui: no running workspace")
+        return 0
+
+    if args.restart:
+        if os.environ.get(PANE_ENV):
+            print(
+                "agy-tui: cannot --restart from inside the workspace; "
+                "run 'agy-tui --kill' first or run 'agy-tui --restart' from an external terminal",
+                file=sys.stderr,
+            )
+            return 1
+        if not tmux_available():
+            print("agy-tui: --restart requires tmux", file=sys.stderr)
+            return 1
+        if not _stdin_is_tty():
+            print("agy-tui: --restart needs an interactive terminal", file=sys.stderr)
+            return 1
+        try:
+            kill_workspace(Tmux(socket=args.tmux_socket))
+        except TmuxError as exc:
+            print(f"agy-tui: {exc}", file=sys.stderr)
+            return 1
+        if launch_tmux_workspace(args):
+            return 0
+        return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file))
+
     if args.center_runner:
         return run_center_runner(args.conv or None, args.cwd or str(Path.home()))
 
     if args.pane:
         if args.once:
             cols, rows = _frame_size(args)
-            state = build_pane_snapshot(args.pane, args.interval, args.state_file)
+            state = build_pane_snapshot(args.pane, args.interval, args.state_file,
+                                        workspaces_path=args.workspaces_file)
             sys.stdout.write(render_pane(args.pane, state, cols, rows) + "\n")
             return 0
         bridge = None
+        workspaces_path = None
         if args.pane == "left":
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
             bridge = TmuxBridge(Tmux(), args.state_file, args.center_pane)
+            workspaces_path = args.workspaces_file
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
-                         layout_path=args.layout_file))
+                         layout_path=args.layout_file, workspaces_path=workspaces_path))
 
     if args.once:
         cols, rows = _frame_size(args)
-        state = build_snapshot(args.interval)
+        state = build_snapshot(args.interval, workspaces_path=args.workspaces_file)
         sys.stdout.write(render_screen(state, cols, rows) + "\n")
         return 0
 
@@ -131,7 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.standalone and not in_workspace and tmux_available() and _stdin_is_tty():
         if launch_tmux_workspace(args):
             return 0
-    return _run(App(interval=args.interval, layout_path=args.layout_file))
+    return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file))
 
 
 def _stdin_is_tty() -> bool:

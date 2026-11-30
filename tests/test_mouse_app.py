@@ -23,23 +23,10 @@ from agy_tui.app import App  # noqa: E402
 from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
 from agy_tui.keys import MOUSE_OFF, MOUSE_ON, MouseEvent  # noqa: E402
 from agy_tui.ui import ViewState, render_pane, render_screen  # noqa: E402
+from helpers import RUNNING, conv  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 COLS, ROWS = 120, 35
-
-
-def conv(cid: str, ws: str, running: bool = False) -> ConversationSummary:
-    return ConversationSummary(
-        conversation_id=cid,
-        title=f"title {cid}",
-        preview="",
-        step_count=2,
-        last_modified_time=NOW - timedelta(minutes=1),
-        workspace_path=ws,
-        project_id="",
-        status="CASCADE_RUN_STATUS_RUNNING" if running else "CASCADE_RUN_STATUS_IDLE",
-        parent_conversation_id="",
-    )
 
 
 class FakeBridge:
@@ -61,7 +48,7 @@ class Harness(unittest.TestCase):
         self.bridge = FakeBridge()
         self.app = App(interval=15.0, fd=self.slave, mode=self.mode, bridge=self.bridge, state_path=self.state_path)
         self.app.state = ViewState(
-            conversations=[conv("a", "/w/one", running=True), conv("b", "/w/two"), conv("c", "/w/one")],
+            conversations=[conv("a", "/w/one", status=RUNNING), conv("b", "/w/two"), conv("c", "/w/one")],
             workspaces=[ALL_WORKSPACES, "/w/one", "/w/two"],
             now=NOW,
         )
