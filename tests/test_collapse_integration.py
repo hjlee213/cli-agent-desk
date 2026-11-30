@@ -27,7 +27,7 @@ class RealTmuxCollapseTests(unittest.TestCase):
         self.socket = f"agy-tui-collapse-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
         stubs = [
-            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args: "sleep 300"),
+            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300"),
             mock.patch.object(tl, "load_conversations", return_value=[]),
         ]
         for stub in stubs:

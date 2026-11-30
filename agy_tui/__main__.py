@@ -27,7 +27,6 @@ from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
-    PANE_ENV,
     Tmux,
     TmuxBridge,
     TmuxError,
@@ -159,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.restart:
-        if os.environ.get(PANE_ENV):
+        if os.environ.get(provider.tmux.in_tmux_env):
             print(
                 "agy-tui: cannot --restart from inside the workspace; "
                 "run 'agy-tui --kill' first or run 'agy-tui --restart' from an external terminal",
@@ -183,10 +182,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         provider=provider))
 
     if args.center_runner:
-        return run_center_runner(args.conv or None, args.cwd or str(Path.home()))
+        return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider)
 
     if args.gtk:
-        if os.environ.get(PANE_ENV):
+        if os.environ.get(provider.tmux.in_tmux_env):
             print("agy-tui: cannot --gtk from inside the workspace", file=sys.stderr)
             return 1
         child_args: list[str] = []
@@ -212,6 +211,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fg=args.fg,
                 icon=args.icon,
                 wm_class=args.wm_class,
+                provider=provider,
             )
         except RuntimeError as exc:
             print(f"agy-tui: {exc}", file=sys.stderr)
@@ -220,7 +220,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.pane == "composer":
         if args.once:
             cols, rows = _frame_size(args)
-            sys.stdout.write(render_composer(ComposerState(), cols, rows)[0] + "\n")
+            sys.stdout.write(render_composer(ComposerState(), cols, rows, labels=provider.labels)[0] + "\n")
             return 0
         try:
             ComposerApp(tmux=Tmux(socket=args.tmux_socket, names=provider.tmux), labels=provider.labels).run()
@@ -252,7 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(render_screen(state, cols, rows) + "\n")
         return 0
 
-    in_workspace = bool(os.environ.get(PANE_ENV))
+    in_workspace = bool(os.environ.get(provider.tmux.in_tmux_env))
     if not args.standalone and not in_workspace and tmux_available() and _stdin_is_tty():
         if launch_tmux_workspace(args):
             return 0

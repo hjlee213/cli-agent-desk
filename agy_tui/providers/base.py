@@ -6,6 +6,7 @@ so each provider supplies its own ``TmuxNames``.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,3 +75,12 @@ class Provider(Protocol):
     def resume_argv(self, conv_id: str) -> list[str]: ...  # full argv (starts with ``command``) to resume a conversation
     def child_env(self, base: Mapping[str, str] | None = None) -> dict[str, str]: ...
     def clean_user_text(self, raw: str) -> str: ...
+
+
+def new_session_id(provider: Provider) -> str | None:
+    """Id a fresh session starts with, or None when the provider reveals its id only after launch.
+
+    ``needs_discovery`` providers (agy) get None and the Right pane finds the conversation afterwards.
+    The others (claude ``--session-id``) get a uuid now, so the new conversation is the active one at once.
+    """
+    return None if provider.needs_discovery else str(uuid.uuid4())

@@ -36,7 +36,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.tmux = tl.Tmux(socket=self.socket)
         self.state_path = Path(self._tmp.name) / "active.json"
         stubs = [
-            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args: "sleep 300"),
+            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300"),
             mock.patch.object(tl, "load_conversations", return_value=[]),
         ]
         for stub in stubs:
@@ -203,7 +203,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
     def test_centre_pane_shows_only_the_conversation_it_was_switched_to(self) -> None:
         markers = {"conv-a": "MARKER_CONV_A", "conv-b": "MARKER_CONV_B"}
 
-        def centre_command(args: list[str]) -> str:
+        def centre_command(args: list[str], **_kw) -> str:
             # Each conversation prints its own marker, then stays alive like a running agy.
             if "--conv" in args:
                 return f"echo {markers[args[args.index('--conv') + 1]]}; sleep 300"
@@ -255,7 +255,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertIn("no running workspace", second.stdout)
 
     def test_copy_mode_bindings_and_clipboard_keep_selection_and_pipe_text(self) -> None:
-        def centre_command(_args: list[str]) -> str:
+        def centre_command(_args: list[str], **_kw) -> str:
             return "echo COPY_MARKER_12345; sleep 300"
 
         with mock.patch.object(tl, "pane_shell_command", side_effect=centre_command):
@@ -332,7 +332,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
             self.assertTrue(any("WheelDownPane" in line and f"-N {tl.WHEEL_SCROLL_LINES}" in line for line in keys.splitlines()))
 
     def test_dragging_visible_scrollbar_slider_does_not_crash_tmux(self) -> None:
-        def centre_command(_args: list[str]) -> str:
+        def centre_command(_args: list[str], **_kw) -> str:
             return "seq 1 200; sleep 300"
 
         with mock.patch.object(tl, "pane_shell_command", side_effect=centre_command):

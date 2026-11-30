@@ -28,7 +28,7 @@ class RealTmuxLayoutTests(unittest.TestCase):
         self.tmux = tl.Tmux(socket=self.socket)
         self.layout = Path(self._tmp.name) / "agy-tui" / "layout.json"
         self.state = Path(self._tmp.name) / "active.json"
-        stub = mock.patch.object(tl, "pane_shell_command", side_effect=lambda args: "sleep 300")
+        stub = mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300")
         stub.start()
         self.addCleanup(stub.stop)
 

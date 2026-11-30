@@ -621,7 +621,8 @@ class CliRoutingTests(unittest.TestCase):
     def test_center_runner_arguments_reach_the_runner(self) -> None:
         with mock.patch.object(cli, "run_center_runner", return_value=0) as runner:
             code = cli.main(["--center-runner", "--conv", "abc", "--cwd", "/w/one"])
-        runner.assert_called_once_with("abc", "/w/one")
+        runner.assert_called_once_with("abc", "/w/one", provider=mock.ANY)
+        self.assertEqual(runner.call_args.kwargs["provider"].name, "agy")
         self.assertEqual(code, 0)
 
     def test_default_launch_goes_to_tmux_when_available(self) -> None:
@@ -850,7 +851,9 @@ class GtkHostCliTests(unittest.TestCase):
             fg="#000000",
             icon=None,
             wm_class=None,
+            provider=mock.ANY,
         )
+        self.assertEqual(launch.call_args.kwargs["provider"].name, "agy")
 
     def test_gtk_flag_reports_runtime_error_cleanly(self) -> None:
         from agy_tui import gtk_host as gh
@@ -880,9 +883,12 @@ class ComposerWorkspaceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_composer_args_name_the_socket_only_when_it_is_not_the_default(self) -> None:
+    def test_pane_commands_name_the_socket_only_when_it_is_not_the_default(self) -> None:
         self.assertEqual(tl.composer_args(), ["--pane", "composer"])
-        self.assertEqual(tl.composer_args("other"), ["--pane", "composer", "--tmux-socket", "other"])
+        default = shlex.split(tl.pane_shell_command(tl.composer_args(), socket=tl.TMUX_SOCKET))
+        self.assertEqual(default[-2:], ["--pane", "composer"])
+        other = shlex.split(tl.pane_shell_command(tl.composer_args(), socket="other"))
+        self.assertEqual(other[-4:], ["--pane", "composer", "--tmux-socket", "other"])
 
     def test_composer_is_split_under_the_centre_at_the_default_height(self) -> None:
         fake = FakeTmux(pane_ids=["%0", "%1", "%2", "%3"])

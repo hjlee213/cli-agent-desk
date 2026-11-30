@@ -49,6 +49,7 @@ from .data import (
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .providers import Provider, get_provider
+from .providers.base import new_session_id
 from .tmux_launcher import (
     Tmux,
     TmuxError,
@@ -1078,13 +1079,17 @@ class App:
 
     # ----- launching -------------------------------------------------------
 
+    def _new_session_argv(self) -> list[str]:
+        """Full argv for a new session; a provider with its own session id starts it under a fresh uuid."""
+        return self.provider.new_argv(new_session_id(self.provider))
+
     def _activate(self, item: ConversationSummary | None) -> None:
         """Resume ``item`` (or start a new session when None) in the way this mode supports."""
         if self.mode == "left" and self.bridge is not None:
             self._switch_center(item)
             return
         if item is None:
-            self._run_agy([], target_workspace(self.state))
+            self._run_agy(_after_command(self._new_session_argv()), target_workspace(self.state))
         else:
             self._run_agy(_after_command(self.provider.resume_argv(item.conversation_id)), item.workspace_path)
 
@@ -1130,7 +1135,8 @@ class App:
             return
         item = selected_item(self.state)
         if item is None:
-            args, workspace, title = [], target_workspace(self.state), "new session"
+            args = _after_command(self._new_session_argv())
+            workspace, title = target_workspace(self.state), "new session"
         else:
             args = _after_command(self.provider.resume_argv(item.conversation_id))
             workspace, title = item.workspace_path, item.title

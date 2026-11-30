@@ -1,8 +1,8 @@
 """Provider registry and name parameterization: an injected provider never leaks agy names.
 
 Every tmux call goes through a recording fake runner, so no real tmux server is started.
-The pane command strings still carry the launcher's bin name and the in-tmux marker
-(``agy-tui``, ``AGY_TUI_IN_TMUX``), which are not per-provider yet; the leak checks skip them.
+The pane command strings still carry the launcher's bin name (``agy-tui``), which is not
+per-provider yet; the leak checks skip it. The in-tmux marker is the provider's own.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def _leaked(argv: list[str]) -> list[str]:
     """Arguments that carry an agy name where the injected provider should have supplied its own."""
     bad = []
     for arg in argv:
-        if "agy-tui" in arg or "AGY_TUI_IN_TMUX" in arg:  # pane command strings: bin name and marker, see module docstring
+        if "agy-tui" in arg:  # pane command strings carry the bin name, see module docstring
             continue
         if "agy" in arg.lower():
             bad.append(arg)
@@ -208,7 +208,8 @@ class LeakTests(unittest.TestCase):
         return [call for call in self.recorder.calls if call and call[0] == "tmux"]
 
     def test_a_full_workspace_lifecycle_uses_only_the_injected_names(self) -> None:
-        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs)
+        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs,
+                            provider=FakeProvider())
         tl.ensure_workspace(self.tmux, 120, 35, 15, self.state, self.layout, self.prefs, provider=FakeProvider())
         tl.sync_collapsed_status(self.tmux)
         tl.toggle_pane(self.tmux, "left")
@@ -228,7 +229,8 @@ class LeakTests(unittest.TestCase):
         self.assertNotIn("agy-desktop", joined)
 
     def test_the_bridge_and_composer_send_use_the_injected_names(self) -> None:
-        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs)
+        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs,
+                            provider=FakeProvider())
         self.recorder.calls.clear()
         bridge = tl.TmuxBridge(self.tmux, self.state, "%1", provider=FakeProvider())
         bridge.switch(CONVS[1], ALL_WORKSPACES, [conv.conversation_id for conv in CONVS])

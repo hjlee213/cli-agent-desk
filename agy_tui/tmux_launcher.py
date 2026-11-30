@@ -19,9 +19,9 @@ from pathlib import Path
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
-from .providers import Provider, get_provider
+from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
-from .providers.base import TmuxNames
+from .providers.base import TmuxNames, new_session_id
 from .ui import RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
@@ -84,9 +84,25 @@ def self_command() -> list[str]:
     return [sys.executable, str(project_root() / "bin" / "agy-tui")]
 
 
-def pane_shell_command(args: Sequence[str]) -> str:
-    """Shell string for ``tmux split-window`` / ``respawn-pane``; marks the pane as tmux-owned."""
-    return shlex.join(["env", f"{PANE_ENV}=1", *self_command(), *args])
+def _provider_flags(provider: Provider) -> list[str]:
+    """``--provider NAME`` unless it is the default: a re-run launcher otherwise falls back to agy's wrapper default."""
+    return [] if provider.name == DEFAULT_PROVIDER else ["--provider", provider.name]
+
+
+def _socket_flags(provider: Provider, socket: str | None) -> list[str]:
+    """``--tmux-socket`` only for a socket other than the provider's own."""
+    return [] if socket is None or socket == provider.tmux.socket else ["--tmux-socket", socket]
+
+
+def pane_shell_command(args: Sequence[str], provider: Provider | None = None, socket: str | None = None) -> str:
+    """Shell string for ``tmux split-window`` / ``respawn-pane``; marks the pane as tmux-owned.
+
+    The provider and socket are named in the argv, not left to the environment: the tmux server
+    outlives the process that started it, so the pane cannot rely on that process's defaults.
+    """
+    provider = get_provider() if provider is None else provider
+    return shlex.join(["env", f"{provider.tmux.in_tmux_env}=1", *self_command(), *args,
+                       *_provider_flags(provider), *_socket_flags(provider, socket)])
 
 
 def _with_layout_file(args: list[str], layout_path: Path | None) -> list[str]:
@@ -133,15 +149,12 @@ def center_args(conv_id: str | None, cwd: str) -> list[str]:
     return [*args, "--cwd", cwd]
 
 
-def center_command(conv_id: str | None, cwd: str) -> str:
-    return pane_shell_command(center_args(conv_id, cwd))
+def center_command(conv_id: str | None, cwd: str, provider: Provider | None = None, socket: str | None = None) -> str:
+    return pane_shell_command(center_args(conv_id, cwd), provider=provider, socket=socket)
 
 
-def composer_args(socket: str = TMUX_SOCKET) -> list[str]:
-    args = ["--pane", "composer"]
-    if socket != TMUX_SOCKET:
-        args += ["--tmux-socket", socket]
-    return args
+def composer_args() -> list[str]:
+    return ["--pane", "composer"]
 
 
 def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int, int]:
@@ -582,6 +595,7 @@ def create_workspace(
     interval: float,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
+    provider: Provider | None = None,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -589,7 +603,9 @@ def create_workspace(
     pane id exists, because its command needs that id. Saved widths from
     ``layout_path`` (when given) replace the default proportions. ``workspaces_path``
     is handed to the sidebar so its workspace list matches the saved preferences.
+    Every pane command names ``provider`` (the default provider when None) and the socket.
     """
+    provider = get_provider() if provider is None else provider
     saved = read_layout(layout_path) if layout_path is not None else None
     left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
@@ -606,22 +622,25 @@ def create_workspace(
 
         start = existing_dir(cwd)
         center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
-                          "-P", "-F", "#{pane_id}", center_command(conv_id, start))
+                          "-P", "-F", "#{pane_id}",
+                          center_command(conv_id, start, provider=provider, socket=tmux.socket))
         tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id or "")
         tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
         _configure_center_pane(tmux, center)
         right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
-                         pane_shell_command(right_args(state_path, interval, layout_path)))
+                         pane_shell_command(right_args(state_path, interval, layout_path),
+                                            provider=provider, socket=tmux.socket))
         composer_h = COMPOSER_HEIGHT if rows >= 12 else max(COMPOSER_MIN_HEIGHT, rows // 3)
         composer = tmux.run("split-window", "-v", "-t", center, "-l", str(composer_h), "-c", home,
                             "-P", "-F", "#{pane_id}",
-                            pane_shell_command(composer_args(tmux.socket)))
+                            pane_shell_command(composer_args(), provider=provider, socket=tmux.socket))
         _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols,
                           composer=composer, composer_h=composer_h)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
-                 pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path)))
-        _bind_toggles(tmux)
+                 pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path),
+                                    provider=provider, socket=tmux.socket))
+        _bind_toggles(tmux, provider)
         _configure_copy_mode(tmux)
         _configure_scrollbars(tmux)
         tmux.run("select-pane", "-t", center)
@@ -640,9 +659,10 @@ def _discard_session(tmux: Tmux) -> None:
         pass
 
 
-def toggle_command(target: str, socket: str) -> str:
+def toggle_command(target: str, socket: str, provider: Provider | None = None) -> str:
     """Shell command a tmux binding runs to collapse or expand a pane."""
-    return shlex.join([*self_command(), "--toggle-pane", target, "--tmux-socket", socket])
+    provider = get_provider() if provider is None else provider
+    return shlex.join([*self_command(), "--toggle-pane", target, "--tmux-socket", socket, *_provider_flags(provider)])
 
 
 def _configure_status_bar(tmux: Tmux) -> None:
@@ -689,9 +709,9 @@ def _record_workspace(
         tmux.run("set-option", "-t", tmux.names.session, name, value)
 
 
-def _bind_toggles(tmux: Tmux) -> None:
+def _bind_toggles(tmux: Tmux, provider: Provider | None = None) -> None:
     for key, target in TOGGLE_BINDINGS:
-        tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket))
+        tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket, provider))
 
 
 def detect_clipboard_command(
@@ -849,8 +869,11 @@ def ensure_workspace(
     """Create the session unless it already exists. Returns True when something was created."""
     if tmux.has_session():
         return False
+    provider = get_provider() if provider is None else provider
     conversations = load_conversations(provider=provider)
     conv_id, workspace, title = initial_target(conversations, tmux.names.new_title)
+    if conv_id is None:
+        conv_id = new_session_id(provider)  # a provider with its own session id starts as the active conversation
     write_active_state(
         ActiveState(
             conversation_id=conv_id,
@@ -861,7 +884,7 @@ def ensure_workspace(
         ),
         state_path,
     )
-    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path)
+    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, provider)
     return True
 
 
@@ -932,7 +955,7 @@ class TmuxBridge:
             recorded_workspace = item.workspace_path
             title = item.title
         else:
-            conv_id = None
+            conv_id = new_session_id(self.provider)  # None for agy: the Right pane finds the id after launch
             recorded_workspace = workspace
             title = self.tmux.names.new_title
         cwd = existing_dir(recorded_workspace)
@@ -991,7 +1014,8 @@ class TmuxBridge:
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
         pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", bg_name, "-c", cwd,
-                                "-P", "-F", "#{pane_id}", center_command(conv_id, cwd))
+                                "-P", "-F", "#{pane_id}",
+                                center_command(conv_id, cwd, provider=self.provider, socket=self.tmux.socket))
         self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("conv"), conv_id or "")
         self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
         _configure_center_pane(self.tmux, pane_id)
@@ -1014,6 +1038,20 @@ class TmuxBridge:
             self.tmux.run("kill-pane", "-t", pane.pane_id)
 
 
+def _center_argv(provider: Provider, conv_id: str | None) -> list[str]:
+    """argv for one centre run, decided at each start: resume a known conversation, or start a new one under its id.
+
+    A provider with its own session id (``needs_discovery`` False) gets ``new_argv(conv_id)`` only while the
+    conversation is unknown to it, because reusing a session id is refused once the session exists.
+    """
+    if not conv_id:
+        return provider.new_argv(None)
+    if provider.needs_discovery:
+        return provider.resume_argv(conv_id)
+    known = {conv.conversation_id for conv in provider.list_conversations()}
+    return provider.resume_argv(conv_id) if conv_id in known else provider.new_argv(conv_id)
+
+
 def run_center_runner(
     conv_id: str | None,
     cwd: str,
@@ -1023,11 +1061,11 @@ def run_center_runner(
 ) -> int:
     """Run the provider's CLI in the centre pane; when it exits, wait for Enter and start it again."""
     provider = get_provider() if provider is None else provider
-    argv = provider.resume_argv(conv_id) if conv_id else provider.new_argv(None)
     workdir = existing_dir(cwd)
     env = provider.child_env()
     read = read_line or sys.stdin.readline
     while True:
+        argv = _center_argv(provider, conv_id)  # re-decided on each start: a session that now exists is resumed
         try:
             runner(argv, cwd=workdir, env=env, check=False)
         except FileNotFoundError:

@@ -59,7 +59,7 @@ class RealTmuxComposerTests(unittest.TestCase):
         self.dir = Path(self._tmp.name)
         self.state_path = self.dir / "active.json"
         stubs = [
-            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args: "sleep 300"),
+            mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300"),
             mock.patch.object(tl, "load_conversations", return_value=[]),
         ]
         for stub in stubs:
