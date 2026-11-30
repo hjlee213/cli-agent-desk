@@ -45,10 +45,10 @@ Desktop entry, for example `~/.local/share/applications/claude-tui.desktop`:
 Type=Application
 Name=Claude TUI
 Exec=/home/you/.local/bin/claude-tui --gtk --title "Claude TUI" --wm-class claude-tui
-Icon=/path/to/claude-tui/assets/agy-tui.svg
+Icon=/path/to/claude-tui/assets/claude-tui.svg
 ```
 
-`assets/agy-tui.svg` is inherited from agy-tui. The GTK window's default icon name is `claude-tui`, which the repository does not install.
+`assets/claude-tui.svg` is the launcher icon. The GTK window's default icon name is `claude-tui`: install it with `mkdir -p ~/.local/share/icons && cp assets/claude-tui.svg ~/.local/share/icons/` so `--gtk` windows and the dock find it by name.
 
 ## Usage and CLI flags
 
