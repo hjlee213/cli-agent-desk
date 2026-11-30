@@ -143,7 +143,7 @@ class BridgeAndWorkspaceTests(unittest.TestCase):
 
     def test_a_new_session_is_the_active_conversation_at_once(self) -> None:
         recorder = Recorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         tl.TmuxBridge(tmux, self.state, "%1", provider=SessionFake()).switch(None, "/w/one", [])
         state = read_active_state(self.state)
         self.assertEqual(str(uuid.UUID(state.conversation_id)), state.conversation_id)
@@ -153,14 +153,14 @@ class BridgeAndWorkspaceTests(unittest.TestCase):
 
     def test_a_discovery_provider_new_session_stays_unnamed_until_the_right_pane_finds_it(self) -> None:
         recorder = Recorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         tl.TmuxBridge(tmux, self.state, "%1", provider=DiscoveryFake()).switch(None, "/w/one", [])
         self.assertIsNone(read_active_state(self.state).conversation_id)
         self.assertNotIn("--conv", words_of(new_window_commands(recorder)[-1]))
 
     def test_a_fresh_workspace_for_a_session_provider_starts_under_a_new_id(self) -> None:
         recorder = AbsentSessionRecorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         created = tl.ensure_workspace(tmux, 120, 35, 15, self.state, provider=SessionFake())
         state = read_active_state(self.state)
         self.assertTrue(created)
@@ -170,7 +170,7 @@ class BridgeAndWorkspaceTests(unittest.TestCase):
 
     def test_a_fresh_workspace_for_agy_keeps_no_id(self) -> None:
         recorder = AbsentSessionRecorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         tl.ensure_workspace(tmux, 120, 35, 15, self.state, provider=DiscoveryFake())
         self.assertIsNone(read_active_state(self.state).conversation_id)
 
@@ -218,7 +218,7 @@ class PaneArgvTests(unittest.TestCase):
 
     def test_the_workspace_panes_all_carry_the_provider(self) -> None:
         recorder = Recorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tl, "load_conversations", return_value=[]):
             tl.create_workspace(tmux, 120, 35, "abc", "/w/one", Path(tmp) / "a.json", 15, provider=FakeProvider())
         pane_cmds = new_window_commands(recorder) + [argv[-1] for argv in recorder.calls if argv[3:4] == ["respawn-pane"]]

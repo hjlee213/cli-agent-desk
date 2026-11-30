@@ -44,7 +44,7 @@ class FakeTmux:
         self.returncode = returncode
         self.stderr = stderr
         self.session_alive = has_session
-        self._pane_ids = iter(pane_ids or ["%0", "%1", "%2", "%3"])
+        self._pane_ids = iter(pane_ids or ["%0", "%1", "%2"])
         self.options = options or {}
         self.pane_tables = pane_tables or []
         self._listings = 0
@@ -122,6 +122,13 @@ class CommandBuilderTests(unittest.TestCase):
         self.assertIn(f"{tl.PANE_ENV}=1", words)
         self.assertTrue(words[-3].endswith("agy-tui") or any(w.endswith("bin/agy-tui") for w in words))
         self.assertEqual(words[-2:], ["--pane", "right"])
+
+    def test_pane_commands_name_the_socket_only_when_it_is_not_the_default(self) -> None:
+        default = shlex.split(tl.pane_shell_command(tl.right_args(Path("/s/a.json"), 15), socket=tl.TMUX_SOCKET))
+        self.assertEqual(default[-2:], ["--interval", "15"])
+        self.assertNotIn("--tmux-socket", default)
+        other = shlex.split(tl.pane_shell_command(tl.right_args(Path("/s/a.json"), 15), socket="other"))
+        self.assertEqual(other[-4:], ["--interval", "15", "--tmux-socket", "other"])
 
     def test_sidebar_args_carry_the_centre_pane_id(self) -> None:
         args = tl.sidebar_args(Path("/s/active.json"), "%7", 15)
@@ -205,24 +212,20 @@ class CreateWorkspaceTests(unittest.TestCase):
     def test_splits_use_the_brief_widths_and_targets(self) -> None:
         panes = tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
         splits = self.fake.find("split-window")
-        self.assertEqual(len(splits), 3)
-        first, second, third = splits
+        self.assertEqual(len(splits), 2)
+        first, second = splits
         self.assertEqual(first[first.index("-t") + 1], "%0")  # off the sidebar pane
         self.assertEqual(first[first.index("-l") + 1], str(120 - 31 - 1))  # everything right of the sidebar
         self.assertEqual(second[second.index("-t") + 1], "%1")  # the centre pane splits off the monitor
         self.assertEqual(second[second.index("-l") + 1], "31")
-        self.assertEqual(third[third.index("-t") + 1], "%1")  # the composer splits below the centre
-        self.assertIn("-v", third)
-        self.assertEqual(third[third.index("-l") + 1], str(tl.COMPOSER_HEIGHT))
-        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2", composer="%3"))
+        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2"))
 
     def test_centre_runs_agy_and_right_runs_the_monitor(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
-        first, second, third = self.fake.find("split-window")
+        first, second = self.fake.find("split-window")
         self.assertIn("--center-runner", first[-1])
         self.assertIn("abc", first[-1])
         self.assertIn("--pane right", second[-1])
-        self.assertIn("--pane composer", third[-1])
 
     def test_sidebar_is_respawned_with_the_centre_pane_id_and_centre_is_focused(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, "/w/one", self.state_path, 15)
@@ -248,6 +251,13 @@ class CreateWorkspaceTests(unittest.TestCase):
     def test_fresh_centre_is_stamped_with_an_empty_conversation(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, "/w/one", self.state_path, 15)
         self.assertIn(["set-option", "-p", "-t", "%1", "@agy_conv", ""], self.fake.commands())
+
+    def test_the_session_records_the_three_panes_and_no_composer_options(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
+        commands = self.fake.commands()
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_left", "%0"], commands)
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_right", "%2"], commands)
+        self.assertFalse(any("composer" in part for c in commands for part in c))
 
     def test_hidden_windows_do_not_repeat_the_status_hint(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
@@ -303,7 +313,7 @@ class CreateWorkspaceTests(unittest.TestCase):
         tmux = tl.Tmux(runner=runner)
         with mock.patch.object(tl, "detect_clipboard_command", return_value="pbcopy"):
             panes = tl.create_workspace(tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
-        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2", composer="%3"))
+        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2"))
 
     def test_touch_scroll_and_scrollbars_are_configured(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, "abc", "/w/one", self.state_path, 15)
@@ -347,7 +357,7 @@ class CreateWorkspaceTests(unittest.TestCase):
             return fake(argv)
 
         panes = tl.create_workspace(tl.Tmux(runner=runner), 120, 35, "abc", "/w/one", self.state_path, 15)
-        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2", composer="%3"))
+        self.assertEqual(panes, tl.WorkspacePanes(left="%0", center="%1", right="%2"))
 
 
 class ClipboardDetectionTests(unittest.TestCase):
@@ -869,8 +879,8 @@ class GtkHostCliTests(unittest.TestCase):
         self.assertIn("no display", err.getvalue())
 
 
-class ComposerWorkspaceTests(unittest.TestCase):
-    """The pinned composer under the centre: how it is built, bound and kept by the bridge."""
+class CollapsedPaneBridgeTests(unittest.TestCase):
+    """A side pane collapsed into a hidden window is kept by the bridge: never swapped in, never evicted."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -883,64 +893,24 @@ class ComposerWorkspaceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_pane_commands_name_the_socket_only_when_it_is_not_the_default(self) -> None:
-        self.assertEqual(tl.composer_args(), ["--pane", "composer"])
-        default = shlex.split(tl.pane_shell_command(tl.composer_args(), socket=tl.TMUX_SOCKET))
-        self.assertEqual(default[-2:], ["--pane", "composer"])
-        other = shlex.split(tl.pane_shell_command(tl.composer_args(), socket="other"))
-        self.assertEqual(other[-4:], ["--pane", "composer", "--tmux-socket", "other"])
-
-    def test_composer_is_split_under_the_centre_at_the_default_height(self) -> None:
-        fake = FakeTmux(pane_ids=["%0", "%1", "%2", "%3"])
-        tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
-        composer = fake.find("split-window")[2]
-        self.assertEqual(composer[composer.index("-t") + 1], "%1")
-        self.assertIn("-v", composer)
-        self.assertEqual(composer[composer.index("-l") + 1], str(tl.COMPOSER_HEIGHT))
-        self.assertIn("--pane composer", composer[-1])
-
-    def test_a_short_terminal_gets_a_smaller_composer(self) -> None:
-        fake = FakeTmux(pane_ids=["%0", "%1", "%2", "%3"])
-        tl.create_workspace(tl.Tmux(runner=fake), 120, 9, None, "/w/one", Path("/s/a.json"), 15)
-        composer = fake.find("split-window")[2]
-        self.assertEqual(composer[composer.index("-l") + 1], "3")  # max(COMPOSER_MIN_HEIGHT, 9 // 3)
-
-    def test_the_composer_pane_and_height_are_recorded_on_the_session(self) -> None:
-        fake = FakeTmux(pane_ids=["%0", "%1", "%2", "%3"])
-        panes = tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
-        self.assertEqual(panes.composer, "%3")
-        commands = fake.commands()
-        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_composer", "%3"], commands)
-        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_composer_h", str(tl.COMPOSER_HEIGHT)], commands)
-
-    def test_f5_and_alt_4_toggle_the_composer_from_the_root_table(self) -> None:
-        fake = FakeTmux(pane_ids=["%0", "%1", "%2", "%3"])
-        tl.create_workspace(tl.Tmux(runner=fake), 120, 35, None, "/w/one", Path("/s/a.json"), 15)
-        keys = [c[c.index("-n") + 1] for c in fake.find("bind-key")
-                if "-n" in c and "--toggle-pane composer" in c[-1]]
-        self.assertEqual(sorted(keys), ["F5", "M-4"])
-
-    def test_switching_keeps_a_hidden_composer_out_of_the_swap_and_the_eviction(self) -> None:
-        # The composer is hidden in a background window with no conversation, so it has the
+    def test_switching_keeps_a_hidden_side_pane_out_of_the_swap_and_the_eviction(self) -> None:
+        # The collapsed left pane sits in a background window with no conversation, so it has the
         # oldest (empty) last-used stamp. Without the keep-list it would be the first pane evicted.
-        composer_hidden = pane_row("%3", "@5")
+        left_hidden = pane_row("%0", "@5")
         background = [pane_row(f"%{10 + i}", "@5", conv_id=f"c{i}", last_used=str(1000 + i)) for i in range(8)]
-        before = [pane_row("%0", "@0"), pane_row("%1", "@0", conv_id="cur", last_used="100"),
-                  pane_row("%2", "@0"), composer_hidden, *background]
-        after = [pane_row("%0", "@0"), pane_row("%7", "@0", conv_id="next", last_used=NOW_TS),
-                 pane_row("%2", "@0"), pane_row("%1", "@5", conv_id="cur", last_used=NOW_TS),
-                 composer_hidden, *background]
-        fake = FakeTmux(pane_ids=["%7"], options={**WORKSPACE_OPTIONS, "@agy_composer": "%3"},
-                        pane_tables=[before, after])
+        before = [left_hidden, pane_row("%1", "@0", conv_id="cur", last_used="100"),
+                  pane_row("%2", "@0"), *background]
+        after = [pane_row("%7", "@0", conv_id="next", last_used=NOW_TS), pane_row("%2", "@0"),
+                 pane_row("%1", "@5", conv_id="cur", last_used=NOW_TS), left_hidden, *background]
+        fake = FakeTmux(pane_ids=["%7"], options=dict(WORKSPACE_OPTIONS), pane_tables=[before, after])
         bridge = tl.TmuxBridge(tl.Tmux(runner=fake), self.path, "%1")
         convs = [conv(f"c{i}", self.workspace) for i in range(8)]
         with mock.patch.object(tl, "load_conversations", return_value=convs):
             bridge.switch(conv("next", self.workspace), "/ignored", [])
         kills = [c for c in fake.commands() if c[0] == "kill-pane"]
         self.assertEqual(kills, [["kill-pane", "-t", "%10"]])
-        self.assertNotIn(["kill-pane", "-t", "%3"], kills)
-        self.assertNotIn(["swap-pane", "-d", "-s", "%3", "-t", "%1"], fake.commands())
-
+        self.assertNotIn(["kill-pane", "-t", "%0"], kills)
+        self.assertNotIn(["swap-pane", "-d", "-s", "%0", "-t", "%1"], fake.commands())
 
 if __name__ == "__main__":
     unittest.main()

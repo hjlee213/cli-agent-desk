@@ -64,25 +64,10 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
         panes = self.panes()
         self.assertEqual(self.column_widths(), [31, 56, 31])
-        columns = [p for p in panes if p[0] != self.composer_pane()]
-        self.assertEqual([p[1] for p in columns], [0, 32, 89])  # separators sit at columns 31 and 88
-        self.assertEqual(sum(p[2] for p in columns) + 2, 120)
+        self.assertEqual(len(panes), 3)
+        self.assertEqual([p[1] for p in panes], [0, 32, 89])  # separators sit at columns 31 and 88
+        self.assertEqual(sum(p[2] for p in panes) + 2, 120)
         self.assertTrue(all(p[3] == 0 for p in panes))  # none has exited
-
-    def test_composer_sits_under_the_centre_at_its_full_width(self) -> None:
-        panes = tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
-        self.assertEqual(self.composer_pane(), panes.composer)
-        fmt = "#{pane_left} #{pane_top} #{pane_width} #{pane_height}"
-        centre = self.tmux.run("display-message", "-p", "-t", panes.center, fmt).split()
-        composer = self.tmux.run("display-message", "-p", "-t", panes.composer, fmt).split()
-        self.assertEqual(composer[0], centre[0])  # same column as the centre
-        self.assertEqual(composer[2], centre[2])  # same width
-        self.assertGreater(int(composer[1]), int(centre[1]))  # below it
-        self.assertEqual(composer[3], str(tl.COMPOSER_HEIGHT))
-        self.assertEqual(self.option_value("@agy_composer_h"), str(tl.COMPOSER_HEIGHT))
-
-    def option_value(self, name: str) -> str:
-        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, name)
 
     def test_session_options_are_applied_on_the_private_socket(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
@@ -94,7 +79,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertTrue(tl.ensure_workspace(self.tmux, 120, 35, 15, self.state_path))
         self.assertTrue(self.tmux.has_session())
         self.assertFalse(tl.ensure_workspace(self.tmux, 120, 35, 15, self.state_path))
-        self.assertEqual(len(self.panes()), 4)  # left, centre, right and the composer under the centre
+        self.assertEqual(len(self.panes()), 3)  # left, centre and right; nothing stacked under the centre
 
     def start_with(self, conv_id: str) -> tl.WorkspacePanes:
         panes = tl.create_workspace(self.tmux, 120, 35, conv_id, str(Path.home()), self.state_path, 15)
@@ -134,13 +119,9 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
     def session_pane_count(self) -> int:
         return len(self.tmux.run("list-panes", "-s", "-t", tl.SESSION_NAME, "-F", "#{pane_id}").splitlines())
 
-    def composer_pane(self) -> str:
-        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "@agy_composer")
-
     def column_widths(self) -> list[int]:
-        """Left, centre and right widths in screen order; the composer shares the centre's column, so it is skipped."""
-        composer = self.composer_pane()
-        return [row[2] for row in self.panes() if row[0] != composer]
+        """Left, centre and right widths in screen order."""
+        return [row[2] for row in self.panes()]
 
     @staticmethod
     def process_alive(pid: int) -> bool:
@@ -176,24 +157,24 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.centre_pane_id(), panes.center)
         self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
         self.assertEqual(self.column_widths(), [31, 56, 31])
-        self.assertEqual(self.session_pane_count(), 5)  # four on screen plus conv-b, still running
+        self.assertEqual(self.session_pane_count(), 4)  # three on screen plus conv-b, still running
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", tl.SESSION_NAME, "#{pane_id}"), panes.center)
 
     def test_switching_works_in_zen_mode_and_the_status_hint_is_not_repeated(self) -> None:
         panes = self.start_with("conv-a")
         conv_a_pid = self.pane_pid(panes.center)
         tl.toggle_pane(self.tmux, "zen")
-        self.assertEqual({row[0] for row in self.panes()}, {panes.center, panes.composer})
+        self.assertEqual({row[0] for row in self.panes()}, {panes.center})
 
         self.switch("conv-b")
         new_centre = self.centre_pane_id()
-        self.assertEqual({row[0] for row in self.panes()}, {new_centre, panes.composer})
+        self.assertEqual({row[0] for row in self.panes()}, {new_centre})
         self.assertTrue(self.process_alive(conv_a_pid))
 
         self.switch("conv-a")
         self.assertEqual(self.centre_pane_id(), panes.center)
         self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
-        self.assertEqual({row[0] for row in self.panes()}, {panes.center, panes.composer})
+        self.assertEqual({row[0] for row in self.panes()}, {panes.center})
 
         self.assertEqual(self.window_option("window-status-format"), "")
         self.assertEqual(self.window_option("window-status-current-format"), tl.STATUS_HINT)

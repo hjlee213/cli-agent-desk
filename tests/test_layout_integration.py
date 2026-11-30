@@ -45,12 +45,9 @@ class RealTmuxLayoutTests(unittest.TestCase):
         return tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state, 15, self.layout)
 
     def widths(self) -> dict[str, int]:
-        """Column widths; the composer shares the centre's column, so it is left out."""
+        """Column widths, keyed by pane id."""
         out = self.tmux.run("list-panes", "-t", tl.SESSION_NAME, "-F", "#{pane_id} #{pane_width}")
-        widths = {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
-        composer = self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "@agy_composer")
-        widths.pop(composer, None)
-        return widths
+        return {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
 
     def pane_width(self, pane: str) -> int:
         return self.widths()[pane]

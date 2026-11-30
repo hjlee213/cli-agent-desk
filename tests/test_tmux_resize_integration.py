@@ -42,11 +42,9 @@ class RealTmuxResizeTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def widths(self) -> dict[str, int]:
-        """Column widths; the composer shares the centre's column, so it is left out."""
+        """Column widths, keyed by pane id."""
         out = self.tmux.run("list-panes", "-t", tl.SESSION_NAME, "-F", "#{pane_id} #{pane_width}")
-        widths = {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
-        widths.pop(self.panes.composer, None)
-        return widths
+        return {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
 
     def test_fresh_workspace_is_at_the_default_widths(self) -> None:
         widths = self.widths()

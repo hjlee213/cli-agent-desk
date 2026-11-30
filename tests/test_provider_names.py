@@ -17,7 +17,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import composer as cp  # noqa: E402
 from agy_tui import gtk_host as gh  # noqa: E402
 from agy_tui import tmux_launcher as tl  # noqa: E402
 from agy_tui import ui as ui_mod  # noqa: E402
@@ -98,8 +97,8 @@ class FakeProvider:
 
 # Option values the fake tmux reports back, keyed by the full option name the launcher asks for.
 _OPTION_VALUES = {
-    "win": "@1", "left": "%0", "center": "%1", "right": "%2", "composer": "%3",
-    "left_w": "26", "right_w": "26", "win_w": "120", "composer_h": "5", "conv": "", "last_used": "0",
+    "win": "@1", "left": "%0", "center": "%1", "right": "%2",
+    "left_w": "26", "right_w": "26", "win_w": "120", "conv": "", "last_used": "0",
 }
 _TMUX_VALUES = {FAKE_TMUX.opt(name): value for name, value in _OPTION_VALUES.items()}
 
@@ -124,8 +123,6 @@ class Recorder:
                 out = "0"
             elif "#{window_width}" in fmt:
                 out = "120"
-            elif "#{window_height}" in fmt:
-                out = "35"
             elif "#{window_id}" in fmt:
                 out = "@1"
             else:
@@ -134,16 +131,12 @@ class Recorder:
             out = _TMUX_VALUES.get(args[-1], "")
         elif args[0] == "list-panes":
             if "-s" in args:
-                out = f"%1\t@1\t0\tabcdef12-0000\t100\n%2\t@1\t0\t\t0\n%3\t@1\t0\t\t0"
+                out = "%1\t@1\t0\tabcdef12-0000\t100\n%2\t@1\t0\t\t0"
             elif "#{pane_left}" in args[-1]:
                 out = "%0 0\n%1 27\n%2 95"
             else:
-                out = "%0 26 1 30\n%1 68 0 30\n%2 26 0 30\n%3 68 0 5"
+                out = "%0 26 1\n%1 68 0\n%2 26 0"
         return type("Proc", (), {"returncode": 0, "stdout": out, "stderr": ""})()
-
-    def input_runner(self, argv: list[str], data: str):
-        self.calls.append([*argv, f"<stdin:{data}>"])
-        return type("Proc", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
 
 def _leaked(argv: list[str]) -> list[str]:
@@ -180,14 +173,12 @@ class TmuxNameTests(unittest.TestCase):
         self.assertEqual(FAKE_TMUX.opt("left_w"), "@fake_left_w")
         self.assertEqual(AGY_TMUX.opt("conv"), "@agy_conv")
 
-    def test_tmux_wrapper_takes_socket_session_and_buffer_from_its_names(self) -> None:
+    def test_tmux_wrapper_takes_socket_and_session_from_its_names(self) -> None:
         recorder = Recorder()
-        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
         self.assertEqual(tmux.socket, "fake-sock")
         self.assertTrue(tmux.has_session())
         self.assertEqual(recorder.calls[-1], ["tmux", "-L", "fake-sock", "has-session", "-t", "fake-desk"])
-        tmux.load_buffer("text")
-        self.assertEqual(recorder.calls[-1][3:6], ["load-buffer", "-b", "fake-composer"])
 
 
 class LeakTests(unittest.TestCase):
@@ -198,7 +189,7 @@ class LeakTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         self.recorder = Recorder()
-        self.tmux = tl.Tmux(runner=self.recorder.runner, input_runner=self.recorder.input_runner, names=FAKE_TMUX)
+        self.tmux = tl.Tmux(runner=self.recorder.runner, names=FAKE_TMUX)
         self.state = self.tmp / "active.json"
         self.layout = self.tmp / "layout.json"
         self.prefs = self.tmp / "workspaces.json"
@@ -215,7 +206,6 @@ class LeakTests(unittest.TestCase):
         tl.ensure_workspace(self.tmux, 120, 35, 15, self.state, self.layout, self.prefs, provider=FakeProvider())
         tl.sync_collapsed_status(self.tmux)
         tl.toggle_pane(self.tmux, "left")
-        tl.toggle_pane(self.tmux, "composer")
         tl.reset_pane_widths(self.tmux, total_cols=120, layout_path=self.layout)
         tl.save_current_tmux_widths(self.tmux, self.layout)
 
@@ -230,21 +220,18 @@ class LeakTests(unittest.TestCase):
         self.assertIn("@fake_center", joined)
         self.assertNotIn("agy-desktop", joined)
 
-    def test_the_bridge_and_composer_send_use_the_injected_names(self) -> None:
+    def test_the_bridge_switch_uses_the_injected_names(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs,
                             provider=FakeProvider())
         self.recorder.calls.clear()
         bridge = tl.TmuxBridge(self.tmux, self.state, "%1", provider=FakeProvider())
         bridge.switch(CONVS[1], ALL_WORKSPACES, [conv.conversation_id for conv in CONVS])
-        cp.send_prompt_to_center(self.tmux, "hello", submit_delay=0)
 
         calls = self._all_argv()
         for argv in calls:
             self.assertEqual(_leaked(argv), [], argv)
         joined = [arg for argv in calls for arg in argv]
-        self.assertIn("fake-composer", joined)  # paste buffer for the composer send
         self.assertIn("@fake_last_used", joined)
-        self.assertFalse(any(arg == "agy-composer" for arg in joined))
 
     def test_state_config_and_layout_paths_follow_the_provider(self) -> None:
         fake = FakeProvider()
@@ -254,11 +241,7 @@ class LeakTests(unittest.TestCase):
         for path in (default_state_path(fake), default_layout_path(fake), default_workspaces_path(fake)):
             self.assertNotIn("agy", str(path))
 
-    def test_the_composer_hint_and_the_right_pane_use_the_injected_labels(self) -> None:
-        text, _cursor = cp.render_composer(cp.ComposerState(), 80, 6, now=0.0, labels=FAKE_LABELS)
-        self.assertIn("^G→fake", text)
-        self.assertNotIn("agy", text)
-
+    def test_the_right_pane_uses_the_injected_labels(self) -> None:
         state = ViewState(labels=FAKE_LABELS, quota=FakeProvider().load_quota(), pinned=CONVS[0])
         state.transcript = ([], ContextStats(conversation_id="abcdef12-0000"))
         frame = ui_mod.render_pane("right", state, 60, 30)

@@ -86,28 +86,20 @@ class BinNameTests(unittest.TestCase):
         self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "agy-tui")
 
     def test_workspace_errors_name_the_selected_provider(self) -> None:
-        from agy_tui import composer as composer_mod
         from agy_tui.providers.claude import CLAUDE_TMUX
 
         silent = tl.Tmux(runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""), names=CLAUDE_TMUX)
         with self.assertRaises(tl.TmuxError) as raised:
             tl.read_workspace_meta(silent)
         self.assertIn("start the workspace with claude-tui", str(raised.exception))
-        with self.assertRaises(tl.TmuxError) as raised:
-            composer_mod._center_pane(silent)
-        self.assertIn("start the workspace with claude-tui", str(raised.exception))
         self.assertNotIn("agy", str(raised.exception))
 
     def test_non_tty_refusals_name_the_selected_provider(self) -> None:
-        from agy_tui import composer as composer_mod
-        from agy_tui.providers.claude import ClaudeProvider, CLAUDE_TMUX
+        from agy_tui.providers.claude import ClaudeProvider
 
         read_fd, write_fd = os.pipe()
         self.addCleanup(os.close, read_fd)
         self.addCleanup(os.close, write_fd)
-        with self.assertRaises(SystemExit) as composer_exit:
-            composer_mod.ComposerApp(tmux=tl.Tmux(names=CLAUDE_TMUX), fd=read_fd).run()
-        self.assertIn("claude-tui --pane composer needs an interactive terminal", str(composer_exit.exception))
         with tempfile.TemporaryDirectory() as tmp:
             provider = ClaudeProvider(claude_dir=Path(tmp) / "c", state_dir=Path(tmp) / "s", quota_path=Path(tmp) / "q")
             with self.assertRaises(SystemExit) as app_exit:

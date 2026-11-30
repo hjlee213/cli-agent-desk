@@ -2,10 +2,10 @@
 
 ``agy-tui``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
 ``agy-tui --standalone``          single-screen TUI, the provider's CLI runs inline
-``agy-tui --pane left|right|composer``  the tmux sidebar, context monitor or pinned composer (used inside the workspace)
+``agy-tui --pane left|right``     the tmux sidebar or context monitor (used inside the workspace)
 ``agy-tui --center-runner``       the centre pane's CLI wrapper (used inside the workspace)
 ``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
-``agy-tui --toggle-pane T``       collapse/expand the left or right pane, zen, or the composer (run by tmux bindings)
+``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
 ``agy-tui --kill``                shut down the running agy-tui tmux workspace
 ``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
 
@@ -38,7 +38,6 @@ from .tmux_launcher import (
     tmux_available,
     toggle_pane,
 )
-from .composer import ComposerApp, ComposerState, render_composer
 from .providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names
 from .ui import render_pane, render_screen
 
@@ -69,12 +68,12 @@ def build_parser(bin_name: str | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=bin_name, description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
-    mode.add_argument("--pane", choices=("left", "right", "composer"),
-                      help="run one tmux pane (sidebar, context monitor or pinned composer)")
+    mode.add_argument("--pane", choices=("left", "right"),
+                      help="run one tmux pane (sidebar or context monitor)")
     mode.add_argument("--center-runner", action="store_true",
                       help="run the agent CLI in the centre pane and wait for Enter when it exits")
-    mode.add_argument("--toggle-pane", choices=("left", "right", "zen", "composer"),
-                      help="collapse or expand a side pane or the composer of the running workspace (bound to F2-F5 by tmux)")
+    mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
+                      help="collapse or expand a side pane, or both with zen, in the running workspace (bound to F2-F4 by tmux)")
     mode.add_argument("--kill", action="store_true",
                       help=f"shut down the running {bin_name} tmux workspace and all its panes")
     mode.add_argument("--restart", action="store_true",
@@ -237,17 +236,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"{provider.bin_name}: {exc}", file=sys.stderr)
             return 1
-
-    if args.pane == "composer":
-        if args.once:
-            cols, rows = _frame_size(args)
-            sys.stdout.write(render_composer(ComposerState(), cols, rows, labels=provider.labels)[0] + "\n")
-            return 0
-        try:
-            ComposerApp(tmux=Tmux(socket=args.tmux_socket, names=provider.tmux), labels=provider.labels).run()
-        except KeyboardInterrupt:
-            return 130
-        return 0
 
     if args.pane:
         if args.once:

@@ -1,4 +1,4 @@
-"""Single-window tmux workspace: Left sidebar | centre agy session (over a pinned Composer) | Right context monitor.
+"""Single-window tmux workspace: Left sidebar | centre agy session | Right context monitor.
 
 Everything runs on a private tmux socket (``tmux -L agy-tui``), so the user's
 ``~/.tmux.conf`` and any other tmux sessions are never touched.
@@ -44,10 +44,7 @@ WHEEL_SCROLL_LINES = 3
 TOUCH_SCROLL_KEYS = ("F6", "M-3")
 CENTER_SCROLLBAR_STYLE = "bg=themedarkgrey,fg=themelightgrey,width=2,pad=0"
 SCROLLBAR_TIMEOUT_MS = "2000"
-STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen · F5/M-4 Composer"
-COMPOSER_HEIGHT = 5  # rows of the pinned composer under the centre pane
-COMPOSER_MIN_HEIGHT = 3
-COMPOSER_BUFFER_NAME = AGY_TMUX.composer_buffer  # dedicated paste buffer, so the user's own tmux buffers are never touched
+STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen"
 # Root-table keys (no prefix) and status-bar clicks that drive toggle_pane.
 TOGGLE_BINDINGS = (
     ("F2", "left"),
@@ -56,8 +53,6 @@ TOGGLE_BINDINGS = (
     ("M-2", "right"),
     ("F4", "zen"),
     ("M-0", "zen"),
-    ("F5", "composer"),
-    ("M-4", "composer"),
     ("MouseDown1StatusLeft", "left"),
     ("MouseDown1StatusRight", "right"),
 )
@@ -72,7 +67,6 @@ class WorkspacePanes:
     left: str
     center: str
     right: str
-    composer: str = ""  # the pinned composer under the centre pane
 
 
 def project_root() -> Path:
@@ -153,10 +147,6 @@ def center_command(conv_id: str | None, cwd: str, provider: Provider | None = No
     return pane_shell_command(center_args(conv_id, cwd), provider=provider, socket=socket)
 
 
-def composer_args() -> list[str]:
-    return ["--pane", "composer"]
-
-
 def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int, int]:
     """Left, centre and right pane widths; separators take one column each.
 
@@ -189,13 +179,6 @@ def _default_runner(argv: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(argv, capture_output=True, text=True, check=False)
 
 
-InputRunner = Callable[[list[str], str], "subprocess.CompletedProcess[str]"]
-
-
-def _default_input_runner(argv: list[str], data: str) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(argv, input=data, capture_output=True, text=True, check=False)
-
-
 class Tmux:
     """Thin wrapper that always addresses one private tmux socket: ``names.socket`` unless ``socket`` is given."""
 
@@ -203,13 +186,11 @@ class Tmux:
         self,
         runner: Runner | None = None,
         socket: str | None = None,
-        input_runner: InputRunner | None = None,
         names: TmuxNames = AGY_TMUX,
     ) -> None:
         self.names = names
         self.socket = names.socket if socket is None else socket
         self._runner = runner or _default_runner
-        self._input_runner = input_runner or _default_input_runner
 
     def argv(self, *args: str) -> list[str]:
         return ["tmux", "-L", self.socket, *args]
@@ -226,14 +207,6 @@ class Tmux:
             raise TmuxError(f"tmux {args[0]} failed: {detail}")
         out = proc.stdout or ""
         return out.rstrip("\n") if raw else out.strip()
-
-    def load_buffer(self, text: str, buffer_name: str | None = None) -> None:
-        """Store ``text`` in the named tmux buffer (default: the composer's); it is passed on stdin, so no shell quoting is involved."""
-        buffer_name = self.names.composer_buffer if buffer_name is None else buffer_name
-        proc = self._input_runner(self.argv("load-buffer", "-b", buffer_name, "-"), text)
-        if proc.returncode != 0:
-            detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
-            raise TmuxError(f"tmux load-buffer failed: {detail}")
 
     def has_session(self, name: str | None = None) -> bool:
         name = self.names.session if name is None else name
@@ -269,23 +242,22 @@ def reset_pane_widths(
     """Set the three panes back to the default 26% / 48% / 26% widths; returns the new widths.
 
     Panes are matched by left edge, so the sidebar, centre and monitor are resized
-    whatever their pane ids are. The centre and the composer stacked under it share
-    a left edge, so they count as one column and one resize covers both. Left and
-    right are set first so the centre absorbs the remainder and lands exactly on
-    its target width. A given ``layout_path`` is cleared too, so the defaults stick
-    on the next launch.
+    whatever their pane ids are. Left and right are set first so the centre
+    absorbs the remainder and lands exactly on its target width. A given
+    ``layout_path`` is cleared too, so the defaults stick on the next launch.
     """
     session = tmux.names.session if session is None else session
-    columns: dict[int, str] = {}
+    panes = []
     for line in tmux.run("list-panes", "-t", session, "-F", "#{pane_id} #{pane_left}").splitlines():
         pane_id, left = line.split()
-        columns.setdefault(int(left), pane_id)
-    if len(columns) != 3:
-        raise TmuxError(f"expected 3 pane columns in {session}, found {len(columns)}")
+        panes.append((int(left), pane_id))
+    if len(panes) != 3:
+        raise TmuxError(f"expected 3 panes in {session}, found {len(panes)}")
+    panes.sort()
     if total_cols is None:
         total_cols = int(tmux.run("display-message", "-p", "-t", session, "#{window_width}"))
     left_w, centre_w, right_w = layout_widths(total_cols)
-    left_id, centre_id, right_id = (columns[left] for left in sorted(columns))
+    left_id, centre_id, right_id = (pane_id for _left, pane_id in panes)
     tmux.run("resize-pane", "-t", left_id, "-x", str(left_w))
     tmux.run("resize-pane", "-t", right_id, "-x", str(right_w))
     tmux.run("resize-pane", "-t", centre_id, "-x", str(centre_w))
@@ -374,8 +346,6 @@ class WorkspaceMeta:
     left_w: int
     right_w: int
     win_w: int | None = None
-    composer: str | None = None  # None for a workspace started before the composer existed
-    composer_h: int = COMPOSER_HEIGHT
 
     def pane(self, side: str) -> str:
         return self.left if side == "left" else self.right
@@ -388,14 +358,13 @@ class WorkspaceMeta:
 class PaneInfo:
     width: int
     active: bool
-    height: int = 0
 
 
 def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
     """All workspace options in one tmux call; an unset option is a clear error naming the first one missing."""
     opt = tmux.names.opt
     required = (opt("win"), opt("left"), opt("center"), opt("right"), opt("left_w"), opt("right_w"))
-    optional = (opt("win_w"), opt("composer"), opt("composer_h"))
+    optional = (opt("win_w"),)
     options = (*required, *optional)
     fmt = "\t".join("#{" + name + "}" for name in options)
     # raw keeps empty edge fields, which run() would otherwise strip and shift the rest.
@@ -405,7 +374,6 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
         if not values[name]:
             raise TmuxError(f"workspace option {name} is not set; start the workspace with {tmux.names.bin_name}")
     raw_win_w = values[opt("win_w")]
-    raw_composer_h = values[opt("composer_h")]
     return WorkspaceMeta(
         window=values[opt("win")],
         left=values[opt("left")],
@@ -414,31 +382,20 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
         left_w=int(values[opt("left_w")]),
         right_w=int(values[opt("right_w")]),
         win_w=int(raw_win_w) if raw_win_w.isdigit() else None,
-        composer=values[opt("composer")] or None,
-        composer_h=int(raw_composer_h) if raw_composer_h.isdigit() else COMPOSER_HEIGHT,
     )
 
 
 def _window_panes(tmux: Tmux, window: str) -> dict[str, PaneInfo]:
-    """Panes currently in the main window: pane id -> width, whether it is active, and height.
-
-    Height is read when tmux reports it; a 3-field listing (no height) gives 0.
-    """
+    """Panes currently in the main window: pane id -> width and whether it is active."""
     panes: dict[str, PaneInfo] = {}
-    out = tmux.run("list-panes", "-t", window, "-F", "#{pane_id} #{pane_width} #{pane_active} #{pane_height}")
-    for line in out.splitlines():
-        parts = line.split()
-        height = int(parts[3]) if len(parts) > 3 else 0
-        panes[parts[0]] = PaneInfo(int(parts[1]), parts[2] == "1", height)
+    for line in tmux.run("list-panes", "-t", window, "-F", "#{pane_id} #{pane_width} #{pane_active}").splitlines():
+        pane_id, width, active = line.split()
+        panes[pane_id] = PaneInfo(int(width), active == "1")
     return panes
 
 
 def _window_width(tmux: Tmux, window: str) -> int:
     return int(tmux.run("display-message", "-p", "-t", window, "#{window_width}"))
-
-
-def _window_height(tmux: Tmux, window: str) -> int:
-    return int(tmux.run("display-message", "-p", "-t", window, "#{window_height}"))
 
 
 def _fit_widths(window_w: int, wanted: dict[str, int], fixed: Sequence[str] = ()) -> dict[str, int]:
@@ -488,7 +445,7 @@ def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, 
     wanted.update({side: panes[meta.pane(side)].width for side in visible})  # on-screen panes keep their width
     widths = _fit_widths(window_w, {side: wanted[side] for side in SIDE_PANES if side in wanted}, fixed=visible)
     for side in sides:
-        # -f spans the whole window height, so the side pane runs alongside the centre column and the composer.
+        # -f spans the whole window height, so the side pane runs the full height of the centre column.
         argv = ["join-pane", "-d", "-f", "-h"]
         if side == "left":
             argv.append("-b")
@@ -498,42 +455,18 @@ def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, 
     tmux.run("select-pane", "-t", meta.center)
 
 
-def _toggle_composer(tmux: Tmux, meta: WorkspaceMeta, panes: dict[str, PaneInfo]) -> None:
-    """Hide or show the composer under the centre pane; a hidden composer keeps running in its own window."""
-    if not meta.composer:
-        raise TmuxError(f"workspace option {tmux.names.opt('composer')} is not set; restart {tmux.names.bin_name}")
-    if meta.composer in panes:
-        composer = panes[meta.composer]
-        if composer.height > 0:
-            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("composer_h"), str(composer.height))
-        if composer.active:
-            tmux.run("select-pane", "-t", meta.center)
-        tmux.run("break-pane", "-d", "-s", meta.composer, "-n", "hidden-composer")
-        return
-    window_h = _window_height(tmux, meta.window)
-    height = min(meta.composer_h or COMPOSER_HEIGHT, window_h - 4)  # leave the centre at least a few rows
-    height = max(COMPOSER_MIN_HEIGHT, height)
-    # No -f here: the composer belongs under the centre, not across the full window.
-    tmux.run("join-pane", "-d", "-v", "-t", meta.center, "-s", meta.composer, "-l", str(height))
-    tmux.run("select-pane", "-t", meta.composer)
-
-
 def toggle_pane(tmux: Tmux, target: str) -> None:
     """Collapse or expand the left/right side pane, or toggle both together with ``zen``.
 
     A collapsed pane is moved to a hidden window with ``break-pane`` rather than
     killed, so its process keeps running. Expanding joins it back beside the
     centre at its last width, clamped so the centre always keeps its minimum.
-    ``composer`` hides or shows the pinned composer under the centre; ``zen`` leaves
-    the centre column (and the composer) alone.
+    ``zen`` collapses both side panes, or expands both when neither is shown.
     """
-    if target not in (*SIDE_PANES, "zen", "composer"):
+    if target not in (*SIDE_PANES, "zen"):
         raise ValueError(f"unknown pane target: {target!r}")
     meta = read_workspace_meta(tmux)
     panes = _window_panes(tmux, meta.window)
-    if target == "composer":
-        _toggle_composer(tmux, meta, panes)
-        return
     window_w = _window_width(tmux, meta.window)
     visible = [side for side in SIDE_PANES if meta.pane(side) in panes]
     if target == "zen":
@@ -631,12 +564,7 @@ def create_workspace(
                          "-P", "-F", "#{pane_id}",
                          pane_shell_command(right_args(state_path, interval, layout_path),
                                             provider=provider, socket=tmux.socket))
-        composer_h = COMPOSER_HEIGHT if rows >= 12 else max(COMPOSER_MIN_HEIGHT, rows // 3)
-        composer = tmux.run("split-window", "-v", "-t", center, "-l", str(composer_h), "-c", home,
-                            "-P", "-F", "#{pane_id}",
-                            pane_shell_command(composer_args(), provider=provider, socket=tmux.socket))
-        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols,
-                          composer=composer, composer_h=composer_h)
+        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path),
                                     provider=provider, socket=tmux.socket))
@@ -648,7 +576,7 @@ def create_workspace(
         # A half-built session would be attached to on the next launch, so remove it before failing.
         _discard_session(tmux)
         raise
-    return WorkspacePanes(left=left, center=center, right=right, composer=composer)
+    return WorkspacePanes(left=left, center=center, right=right)
 
 
 def _discard_session(tmux: Tmux) -> None:
@@ -686,8 +614,6 @@ def _record_workspace(
     left_w: int,
     right_w: int,
     win_w: int | None = None,
-    composer: str | None = None,
-    composer_h: int | None = None,
 ) -> None:
     """Session user options that let later invocations find the panes and their last widths."""
     window = tmux.run("display-message", "-p", "-t", left, "#{window_id}")
@@ -701,10 +627,6 @@ def _record_workspace(
     ]
     if win_w is not None:
         options.append((tmux.names.opt("win_w"), str(win_w)))
-    if composer is not None:
-        options.append((tmux.names.opt("composer"), composer))
-    if composer_h is not None:
-        options.append((tmux.names.opt("composer_h"), str(composer_h)))
     for name, value in options:
         tmux.run("set-option", "-t", tmux.names.session, name, value)
 
@@ -982,7 +904,6 @@ class TmuxBridge:
         )
         left = _session_option(self.tmux, self.tmux.names.opt("left"))
         right = _session_option(self.tmux, self.tmux.names.opt("right"))
-        composer = _session_option(self.tmux, self.tmux.names.opt("composer"))  # pinned under the centre; never swapped or evicted
         main_window = _session_option(self.tmux, self.tmux.names.opt("win"))
 
         if conv_id is not None and current is not None and not current.dead and current.conv_id == conv_id:
@@ -993,7 +914,7 @@ class TmuxBridge:
         target = None
         if conv_id is not None:
             target = next((pane for pane in panes if not pane.dead and pane.conv_id == conv_id
-                           and pane.pane_id not in (current_center, left, right, composer)), None)
+                           and pane.pane_id not in (current_center, left, right)), None)
         if target is not None:
             new_center = target.pane_id
             self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("last_used"), now_ts)
@@ -1009,7 +930,7 @@ class TmuxBridge:
         if current is not None and current.dead:
             self.tmux.run("kill-pane", "-t", current_center)
         self.tmux.run("select-pane", "-t", new_center)
-        self._evict_stale(keep={new_center, left, right, composer} - {""}, main_window=main_window)
+        self._evict_stale(keep={new_center, left, right} - {""}, main_window=main_window)
 
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
