@@ -6,7 +6,12 @@ so each provider supplies its own ``TmuxNames``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from ..models import ConversationSummary, ContextStats, QuotaInfo, TranscriptMessage
 
 
 @dataclass(frozen=True)
@@ -34,3 +39,30 @@ class UiLabels:
     @property
     def new_session_hint(self) -> str:
         return f"Press Enter to start new {self.provider} session here, or o to open in new window."
+
+
+# Not wired yet: the TUI still calls the agy functions directly. Introduced so each provider can be checked against one shape.
+# ``Conversation`` is the existing record under the survey's name. It differs from the proposed dataclass: it has
+# ``project_id`` and ``status`` and derives ``running`` from ``status`` (``is_running``), instead of storing a ``running`` field.
+Conversation = ConversationSummary
+
+
+@runtime_checkable
+class Provider(Protocol):
+    name: str
+    tmux: TmuxNames
+    state_dir: Path
+    config_dir: Path
+    quota_path: Path
+    needs_discovery: bool  # agy True (its id appears after launch); claude False (--session-id)
+    labels: UiLabels
+
+    def list_conversations(self, limit: int = 200) -> list[Conversation]: ...
+    def running_ids(self) -> set[str]: ...
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]: ...
+    def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None: ...
+    def load_quota(self) -> QuotaInfo | None: ...
+    def new_argv(self, session_id: str | None) -> list[str]: ...
+    def resume_argv(self, conv_id: str) -> list[str]: ...
+    def child_env(self, base: Mapping[str, str] | None = None) -> dict[str, str]: ...
+    def clean_user_text(self, raw: str) -> str: ...

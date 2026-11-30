@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .._storage import cache_dir
+from .._storage import cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
 from .base import TmuxNames, UiLabels
 
@@ -355,3 +355,52 @@ def resolve_new_conversation(
         return (same_workspace, conv.is_running, newest)
 
     return max(candidates, key=rank)
+
+
+def transcript_stamp(conv_id: str, brain_dir: Path = BRAIN_DIR) -> tuple[int, int] | None:
+    """``(mtime_ns, size)`` of a conversation's transcript; None when it is missing or unreadable."""
+    path = Path(brain_dir) / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+class AgyProvider:
+    """agy implementation of ``base.Provider``. Each method delegates to the module functions above."""
+
+    name = "agy"
+    tmux = AGY_TMUX
+    labels = AGY_LABELS
+    state_dir = cache_dir() / "agy-tui"
+    config_dir = user_config_dir() / "agy-tui"
+    quota_path = AI_USAGE_CACHE
+    needs_discovery = True
+
+    def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
+        return load_conversations(limit=limit)
+
+    def running_ids(self) -> set[str]:
+        return {conv.conversation_id for conv in self.list_conversations() if conv.is_running}
+
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
+        return load_transcript(conv_id, stats_only=stats_only)
+
+    def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None:
+        return transcript_stamp(conv_id)
+
+    def load_quota(self) -> QuotaInfo | None:
+        return load_quota()
+
+    def new_argv(self, session_id: str | None = None) -> list[str]:
+        return ["agy"]  # agy has no session-id flag; the id shows up in the DB after launch
+
+    def resume_argv(self, conv_id: str) -> list[str]:
+        return ["agy", "-r", conv_id]
+
+    def child_env(self, base: Mapping[str, str] | None = None) -> dict[str, str]:
+        return agy_env(base)
+
+    def clean_user_text(self, raw: str) -> str:
+        return clean_user_text(raw)
