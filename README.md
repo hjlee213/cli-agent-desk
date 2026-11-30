@@ -1,118 +1,205 @@
-# agy-tui
+# claude-tui
 
-A zero-dependency Python 3 TUI launcher and live context monitor for **Google Antigravity CLI (`agy`)**, modeled after Antigravity Desktop's three-pane layout.
+A zero-dependency Python 3 TUI launcher and live context monitor for **Claude Code (`claude`)**: conversations on the left, a live `claude` session in the centre, a context monitor on the right.
 
-Designed for terminal and tablet/desktop environments (including Termux + X11 / XFCE), `agy-tui` gives you a single-window workspace with a conversation & workspace browser on the left, a live `agy` session in the center, and an auto-refreshing 15-second context usage monitor on the right.
+Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity CLI). Works in terminals and on tablets/desktops, including Termux with X11 / XFCE.
 
 ## Features
 
-- **Three-Pane `tmux` Workspace (Default)**
-  - **Left Pane**: Workspace/project dropdown filter, `+ New Conversation` action, search (`/`), and saved conversations read safely (read-only) from `~/.gemini/antigravity-cli/conversation_summaries.db`.
-  - **Center Pane**: Live `agy` / `agy -r <conversation-id>` session. Selecting a conversation on the left moves its session into the center pane and moves focus straight to `agy`.
-  - **Switching keeps sessions alive**: the conversation you leave keeps running `agy` in a hidden background window, and up to **8** other conversations stay alive this way. Switching back resumes that same live pane with its scrollback, rather than starting `agy` again. When more than 8 are parked, the least recently used are closed, and conversations `agy` is not running are closed first.
-  - **Right Pane**: Context Monitor polling `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` every **15 seconds** (and immediately on session switch) to display model name, run status, context usage bar (`input_tokens + cache_read_tokens` vs. estimated context window), token breakdown, step count, and optional quota info from `~/.cache/ai-usage/agy.json`.
-  - **Isolated Socket**: Runs on a dedicated tmux socket (`tmux -L agy-tui`, session `agy-desktop`) without modifying `~/.tmux.conf` or interfering with other tmux sessions.
-- **Standalone Fallback (`--standalone`)**
-  - Runs as a single-process 3-column TUI when `tmux` is unavailable, the terminal is narrower than 70 columns, or `--standalone` is passed.
-  - Shows a scrollable transcript preview in the center pane, launching `agy` inline (`Enter`) or in a detached `xfce4-terminal` window (`o`).
-  - Default side widths are **`28% / 44% / 28%`** (left / centre / right). The `tmux` workspace uses **`26% / 48% / 26%`** instead.
-- **Mouse & Tablet-Friendly Controls**
-  - SGR mouse tracking (`m` to toggle on/off): click panes to focus, click `Workspace: ... [▼]` for the dropdown, single-click to select, double-click (or `Enter`) to switch/launch, mouse wheel to scroll, and click `[Refresh]` or `[«]` / `[»]` collapse buttons.
-  - **Center Pane Selection, Clipboard & Touch Scroll (`tmux` 3.6+)**: Dragging in the center pane keeps the block selection highlighted on release and copies straight to the system clipboard (`xclip` / `xsel` / `wl-copy` / `pbcopy` / `termux-clipboard-set`). An overlay auto-hide scrollbar (`width=2`) appears on the center pane's right edge for touch dragging, `F6` / `Alt+3` toggles single-finger drag between **Select** and **Scroll** modes, and Termux:X11 2-finger vertical slides scroll 3 lines per wheel step.
-  - **Touch-Native GTK3+VTE Host (`--gtk`)**: When `PyGObject` (`Gtk 3.0` + `Vte 2.91`) is available, `agy-tui --gtk` (used automatically by the desktop launcher) hosts `Vte.Terminal` without `GtkScrolledWindow` so single-finger vertical slides scroll smoothly with kinetic inertia anywhere in the workspace, horizontal slides drag pane borders, and taps click—while physical mouse drag-to-select & copy works simultaneously without switching modes.
-- **Collapsible Side Panes & Zen Mode**
-  - Collapse/expand the Left (`F2` / `Alt+1` / `[«]`), Right (`F3` / `Alt+2` / `[»]`), or both sidebars (`F4` / `Alt+0`) to give the center `agy` pane full width.
-  - In `tmux` mode, collapsed panes stay alive in the background (`break-pane` / `join-pane`) and a clickable bottom status bar (`◀ Sidebar` / `Context ▶`) appears only while a side pane is hidden.
-- **Persistent Pane Widths**
-  - Resize side panes by dragging tmux pane borders with the mouse or pressing `[` / `]` (`=` resets to the defaults: `26% / 48% / 26%` in tmux, `28% / 44% / 28%` standalone).
-  - Widths are saved atomically to `~/.cache/agy-tui/layout.json` and restored on the next launch.
-- **Workspace Management**
-  - Add any folder as a workspace from the dropdown (type a path with `Tab` completion), remove folders you added, and hide workspaces you do not need. Hidden workspaces stay out of the list and the `←` / `→` cycle until you unhide them.
-  - Added and hidden workspaces are saved atomically to `~/.config/agy-tui/workspaces.json` (or `$XDG_CONFIG_HOME/agy-tui/workspaces.json`) and shared by every pane.
-- **CJK / Korean Alignment & Light/Dark Theme Safe**
-  - Uses `unicodedata.east_asian_width` for box alignment with Korean/CJK titles and standard 16-color ANSI codes + reverse-video highlights.
+- **Three-pane `tmux` workspace (default)** on a private server (`tmux -L claude-tui`, session `claude-desktop`). `~/.tmux.conf` is not modified.
+  - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`.
+  - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
+  - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 15) and when the active conversation changes.
+  - Switching leaves the old session running in a hidden window. Up to **8** stay parked; beyond that, non-running ones close first, then the least recently used.
+- **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
+- **Collapse, zen and widths**: `F2` / `F3` hide the left / right pane, `F4` both (hidden tmux panes keep running). `[` / `]` resize, `=` resets (tmux defaults 26% / 48% / 26%). Widths are saved atomically to `layout.json`.
+- **Workspaces**: add a folder by typed path (`Tab` completes), forget added folders, hide any workspace. Saved atomically to `workspaces.json`, shared by all panes.
+- **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll. In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
+- **`--gtk` touch host**: a `Vte.Terminal` window with inertial vertical scrolling, horizontal drag for pane borders and tap-to-click; mouse drag-to-select still works.
+- **CJK-safe alignment**: box widths use `unicodedata.east_asian_width`.
 
 ## Requirements
 
-- **Python** `>= 3.10` (pure standard library; zero `pip` packages required)
-- **`agy`** CLI available in `PATH`
-- **`tmux`** (optional, recommended for single-window 3-pane mode; falls back to `--standalone` if omitted)
+- **Python** 3.10 or later, standard library only (tested on 3.14).
+- **`claude`** in `PATH`.
+- **`tmux`** (optional; tested with 3.8). Without it, `claude-tui` runs standalone. Before tmux 3.2 there is no `copy-command`, so tmux keeps its own clipboard handling.
+- **`--gtk` only**: PyGObject with Gtk 3.0, Gdk 3.0 and Vte 2.91, and an X11 or Wayland display.
+- **Optional**: `xclip` / `xsel` / `wl-copy` for the clipboard; `xfce4-terminal` with `$DISPLAY` for `o`.
 
 ## Installation
 
 ```bash
-git clone https://github.com/hjlee213/agy-tui.git
-cd agy-tui
-chmod +x bin/agy-tui
+git clone <repo-url> claude-tui
+cd claude-tui
+chmod +x bin/claude-tui
 mkdir -p ~/.local/bin
-ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
+ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
 ```
 
-Make sure `~/.local/bin` is in your `PATH`, then run:
+Put `~/.local/bin` in `PATH`, then run `claude-tui`. The wrapper runs the checkout directly and passes `--provider claude`. Its first line is the Termux interpreter; elsewhere, change it to `#!/usr/bin/env python3`, or run `python3 -m agy_tui --provider claude` from the checkout.
 
-```bash
-agy-tui
+Desktop entry, for example `~/.local/share/applications/claude-tui.desktop`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Claude TUI
+Exec=/home/you/.local/bin/claude-tui --gtk --title "Claude TUI" --wm-class claude-tui
+Icon=/path/to/claude-tui/assets/agy-tui.svg
 ```
 
-*(Note: `bin/agy-tui` uses Termux's `#!/data/data/com.termux/files/usr/bin/python3` shebang by default. On standard Linux/macOS, either run `python3 -m agy_tui` from the repo or change line 1 of `bin/agy-tui` to `#!/usr/bin/env python3`.)*
+`assets/agy-tui.svg` is inherited from agy-tui. The GTK window's default icon name is `claude-tui`, which the repository does not install.
 
-An SVG icon is also included at `assets/agy-tui.svg` if you want to create a desktop shortcut or dock launcher.
-
-## Usage & CLI Flags
+## Usage and CLI flags
 
 ```text
-agy-tui                         Launch or re-attach to the 3-pane tmux workspace
-agy-tui --gtk                   Launch inside a touch-native GTK3+VTE window (requires PyGObject)
-agy-tui --kill                  Shut down the running tmux workspace and all its panes
-agy-tui --restart               Shut down any running tmux workspace and launch a fresh one
-agy-tui --standalone            Run the single-process 3-column TUI
-agy-tui --once                  Render one static frame to stdout and exit
-agy-tui --interval 15           Auto-refresh interval in seconds (default: 15)
-agy-tui --layout-file PATH      Custom path for saved pane widths
-agy-tui --state-file PATH       Custom path for active-conversation sync JSON
-agy-tui --workspaces-file PATH  Custom path for saved added/hidden workspaces JSON
-                                (default: ~/.config/agy-tui/workspaces.json)
-agy-tui --version               Print version and exit
+claude-tui                          Attach to, or create, the 3-pane tmux workspace
+claude-tui --standalone             Single-process TUI without tmux
+claude-tui --gtk                    Run the workspace in a touch-native GTK3+VTE window
+claude-tui --kill                   Stop the workspace server and all its panes
+claude-tui --restart                Stop the running workspace, then start a fresh one
+claude-tui --once                   Print one frame to stdout and exit (size: --cols / --rows)
+claude-tui --interval 15            Auto-refresh interval in seconds, minimum 1 (default 15)
+claude-tui --provider claude        Agent CLI (bin/claude-tui sets claude; agy also accepted)
+claude-tui --tmux-socket NAME       tmux socket to use (default: claude-tui)
+claude-tui --state-file PATH        Active-conversation JSON (default: ~/.cache/claude-tui/active.json)
+claude-tui --layout-file PATH       Saved pane widths (default: ~/.cache/claude-tui/layout.json)
+claude-tui --workspaces-file PATH   Added/hidden workspaces (default: ~/.config/claude-tui/workspaces.json)
+claude-tui --title/--font/--bg/--fg/--icon/--wm-class   Window options, used with --gtk
+claude-tui --version
 ```
 
-### Workspace Management
+`--restart` needs an interactive terminal and must not run inside the workspace. `--pane`, `--center-runner` and `--toggle-pane` are used by the panes and tmux key bindings.
 
-Open the dropdown with `w` (or click `Workspace: ... [▼]`). Inside it:
-
-| Key | What it does |
-|---|---|
-| `a`, or `+ Add workspace…` | Type a folder path and press `Enter` to add it. `Tab` completes directory names (several matches show their names; `Esc` goes back). Adding switches to that workspace, and `n` starts a session there. |
-| `d` / `x` | Forget a folder you added. If conversations or `~/Project` still provide it, it stays listed, so press `h` to hide it. |
-| `h` | Hide the highlighted workspace. `ALL` cannot be hidden. If the active workspace is hidden, the view falls back to `ALL`. |
-| `H`, or `Hidden (N)…` | Show the hidden workspaces. `Enter` or `h` unhides one; `d` removes a hidden folder you added; `Esc` goes back. |
-
-The path box keeps your text when a path is missing or not a directory, so you can fix it and press `Enter` again.
-
-### Controls
+## Controls
 
 | Action | Keyboard | Mouse |
 |---|---|---|
-| Select conversation | `↑` / `↓`, `j` / `k` | Click item / Wheel scroll |
-| Launch / switch session | `Enter` | Double-click item (single-click `+ New Conversation`) |
-| Start new conversation | `n` | Click `+ New Conversation` |
-| Workspace dropdown | `w` (or `←` / `→`, `p` to cycle) | Click `Workspace: ... [▼]` |
-| Add / remove / hide workspace | `w`, then `a` / `d` / `h` (see [Workspace Management](#workspace-management)) | Click `+ Add workspace…` / click a row |
-| Show hidden workspaces | `w`, then `H` | Click `Hidden (N)…` |
-| Search conversations | `/` (`Esc` to clear) | — |
-| Refresh now | `r` | Click `[r]` / header |
-| Resize pane widths | `[` / `]` (`=` to reset) | Drag `tmux` pane border |
-| Collapse / expand Left | `F2` / `Alt+1` | Click `[«]` / `◀ Sidebar` |
-| Collapse / expand Right | `F3` / `Alt+2` | Click `[»]` / `Context ▶` |
-| Zen mode (both sides) | `F4` / `Alt+0` | — |
-| Toggle touch drag mode (Select / Scroll) | `F6` / `Alt+3` | — |
-| Center scroll & copy | `Enter` / `y` / `Esc` (in copy-mode) | Drag / Wheel / Right-edge scrollbar slider |
-| Toggle SGR mouse | `m` | — |
-| Quit pane / TUI | `q` | — |
+| Move selection | `↑` `↓` / `k` `j` | Wheel |
+| Switch / launch | `Enter` | Double-click (tmux sidebar: single-click `+ New Conversation`) |
+| New conversation / new window | `n` / `o` | Click `+ New Conversation` |
+| Workspace menu | `w`; `←` `→` / `p` cycle | Click `Workspace: ... [▼]` |
+| Search | `/` (`Enter` keeps, `Esc` clears) | — |
+| Cycle focus / click pane | `Tab` | Click pane |
+| Refresh | `r` | Click `[r]` |
+| Resize / reset widths | `[` `]` / `=` | Drag tmux pane border |
+| Collapse left / right / zen | `F2` `Alt+1` / `F3` `Alt+2` / `F4` `Alt+0` | `[«]` `[»]`, or tmux status bar |
+| Touch Select / Scroll (tmux) | `F6` / `Alt+3` | — |
+| Scroll transcript (standalone) | `K` / `J` | Wheel |
+| Mouse on / off | `m` | — |
+| Quit pane or TUI | `q` / `Ctrl+C` | — |
 
-## Testing
+In the tmux centre pane, copy mode uses `Enter` or `y` to copy and exit, `Esc` to exit, and `Ctrl+C` to copy a selection or exit. Outside copy mode, the wheel goes to Claude when Claude has mouse reporting or its alternate screen on (tmux's default `WheelUpPane` binding); otherwise it enters copy mode.
 
-Run the full `unittest` suite (including real isolated-socket `tmux` integration tests when `tmux` is installed):
+Workspace menu (`w`): `↑`/`↓` move, `Enter` applies. `a` adds a folder (type a path, `Tab` completes, `Enter` saves and selects it; `n` then starts a session there). `d` / `x` forgets an added folder; if conversations or `~/Project` still provide it, press `h` to hide it. `h` hides the highlighted workspace (`ALL` cannot be hidden). `H` shows hidden ones: `Enter` or `h` unhides, `d` removes an added one. `Esc` goes back; `Esc` or `w` closes the menu.
+
+## How it reads data
+
+Claude's files are only read. claude-tui writes only its own cache and config files. It makes no network calls and does not read credentials.
+
+- **Root**: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
+- **Conversations**: `projects/<dir>/<uuid>.jsonl`, top level only (subagent logs are ignored). A session with no real user prompt is hidden. Title: custom title, then AI title, then the first prompt (120 characters). Workspace: the most frequent `cwd`. Steps: distinct assistant message IDs.
+- **Running**: a `sessions/<pid>.json` marker whose process is alive and whose `status` is `busy`.
+- **Context**: the last assistant message with `usage` (the `<synthetic>` model is ignored). Used tokens = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`. Window = `runtime.max_input_tokens` for the exact model ID in `cache/model-catalog/*.json`; unknown models use **1,000,000** and show "est.".
+- **Speed**: the monitor reads the last 256 KB of a session log (the whole file if that tail has no usage line). The list is cached per file by mtime and size. Malformed log lines are skipped.
+
+## Quota
+
+The Right pane reads `~/.cache/ai-usage/claude.json` (under `$XDG_CACHE_HOME`) on each refresh. The code expects:
+
+```json
+{
+  "updated_at": 1800000000,
+  "model": "Sonnet 5.5",
+  "five_hour": {"used_pct": 8, "resets_at": 1800010000},
+  "seven_day": {"used_pct": 26, "resets_at": 1800500000}
+}
+```
+
+`updated_at` (Unix seconds) and `model` are optional. `used_pct` is percent used; the block shows `100 - used_pct` as remaining, clamped. A window whose `resets_at` (Unix seconds) has passed counts as 100% remaining. A window without a usable `used_pct` is left out, and the block is hidden when neither window has a value.
+
+Claude Code gives statusLine `rate_limits` only to claude.ai Pro, Max and Ultra subscribers, and only after the first API response. Nothing else writes this file, and claude-tui never edits Claude settings, so add a hook yourself. Save this script, for example as `~/bin/statusline-usage.py`:
+
+```python
+#!/usr/bin/env python3
+"""Claude Code statusLine hook: copy rate-limit figures to ~/.cache/ai-usage/claude.json."""
+import json, os, sys, tempfile, time
+from pathlib import Path
+
+
+def num(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    data = {}
+if not isinstance(data, dict):
+    data = {}
+model = data.get("model") if isinstance(data.get("model"), dict) else {}
+name = model.get("display_name") if isinstance(model.get("display_name"), str) else ""
+print(name or "claude")  # the status line Claude Code shows
+limits = data.get("rate_limits") if isinstance(data.get("rate_limits"), dict) else {}
+windows = {}
+for key in ("five_hour", "seven_day"):
+    window = limits.get(key) if isinstance(limits.get(key), dict) else {}
+    entry = {}
+    if num(window.get("used_percentage")) is not None:
+        entry["used_pct"] = window["used_percentage"]
+    if num(window.get("resets_at")) is not None:
+        entry["resets_at"] = window["resets_at"]
+    if entry:
+        windows[key] = entry
+if windows:  # no rate_limits (API key, or no response yet): keep the last cache
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ai-usage"
+    cache.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=cache, prefix=".claude-", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"updated_at": int(time.time()), "model": name, **windows}, handle)
+    os.replace(tmp, cache / "claude.json")  # atomic: readers never see a partial file
+```
+
+Then add it to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`):
+
+```json
+{"statusLine": {"type": "command", "command": "python3 /path/to/statusline-usage.py"}}
+```
+
+Tested by piping sample statusLine JSON into the script (with `HOME` and `XDG_CACHE_HOME` in a temporary directory) and loading the result with `ClaudeProvider().load_quota()`. Not yet run inside a live Claude Code session.
+
+## State and config paths
+
+| Item | Default | Override |
+|---|---|---|
+| Claude data (read only) | `~/.claude` | `CLAUDE_CONFIG_DIR` |
+| Quota (read only) | `~/.cache/ai-usage/claude.json` | `XDG_CACHE_HOME` |
+| Session index | `~/.cache/claude-tui/index.json` | `XDG_CACHE_HOME` (other roots: `index-<hash>.json`) |
+| Active conversation | `~/.cache/claude-tui/active.json` | `--state-file` |
+| Pane widths | `~/.cache/claude-tui/layout.json` | `--layout-file` |
+| Added / hidden workspaces | `~/.config/claude-tui/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
+| tmux socket / session | `claude-tui` / `claude-desktop` | `--tmux-socket` (socket only) |
+
+`agy-tui` and `claude-tui` can run together: they use separate sockets, sessions (`agy-desktop`), env markers (`AGY_TUI_IN_TMUX` / `CLAUDE_TUI_IN_TMUX`) and directories. `claude-tui --kill` stops only the claude workspace.
+
+## Provider architecture
+
+Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` protocol), `claude.py`, `agy.py`, and `__init__.py`, the `--provider` registry (default `agy`). The package keeps the upstream name `agy_tui`.
+
+## Development
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -q
 ```
+
+Last run: 621 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+
+## Limitations
+
+- After an upgrade, an existing workspace keeps running the old pane code. Run `claude-tui --restart`, because a running session is reused.
+- The workspace's tmux server starts with your `~/.tmux.conf` applied; claude-tui does not pass `-f`.
+- Without `rate_limits`, the quota block stays hidden. Python 3.10 is the stated minimum; only 3.14 was tested.
+
+## License
+
+This repository has no LICENSE file. See [agy-tui](https://github.com/hjlee213/agy-tui) for the upstream terms.
