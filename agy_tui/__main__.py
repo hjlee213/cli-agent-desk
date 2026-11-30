@@ -1,13 +1,15 @@
 """Command-line entry point.
 
 ``agy-tui``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
-``agy-tui --standalone``          single-screen TUI, agy runs inline
+``agy-tui --standalone``          single-screen TUI, the provider's CLI runs inline
 ``agy-tui --pane left|right|composer``  the tmux sidebar, context monitor or pinned composer (used inside the workspace)
-``agy-tui --center-runner``       the centre pane's agy wrapper (used inside the workspace)
+``agy-tui --center-runner``       the centre pane's CLI wrapper (used inside the workspace)
 ``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
 ``agy-tui --toggle-pane T``       collapse/expand the left or right pane, zen, or the composer (run by tmux bindings)
 ``agy-tui --kill``                shut down the running agy-tui tmux workspace
 ``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
+
+``--provider NAME`` picks the agent CLI (default: the registry default, see ``agy_tui.providers``).
 """
 
 from __future__ import annotations
@@ -20,13 +22,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import __version__
-from .active_state import DEFAULT_STATE_PATH
-from .layout_store import DEFAULT_LAYOUT_PATH
-from .workspace_store import DEFAULT_WORKSPACES_PATH
+from .active_state import DEFAULT_STATE_PATH, default_state_path
+from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
+from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
     PANE_ENV,
-    TMUX_SOCKET,
     Tmux,
     TmuxBridge,
     TmuxError,
@@ -39,18 +40,20 @@ from .tmux_launcher import (
     toggle_pane,
 )
 from .composer import ComposerApp, ComposerState, render_composer
+from .providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names
 from .ui import render_pane, render_screen
 
 FALLBACK_SIZE = (120, 35)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agy-tui", description="Three-pane launcher for agy conversations.")
+    parser = argparse.ArgumentParser(prog="agy-tui", description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
     mode.add_argument("--pane", choices=("left", "right", "composer"),
                       help="run one tmux pane (sidebar, context monitor or pinned composer)")
-    mode.add_argument("--center-runner", action="store_true", help="run agy in the centre pane and wait for Enter when it exits")
+    mode.add_argument("--center-runner", action="store_true",
+                      help="run the agent CLI in the centre pane and wait for Enter when it exits")
     mode.add_argument("--toggle-pane", choices=("left", "right", "zen", "composer"),
                       help="collapse or expand a side pane or the composer of the running workspace (bound to F2-F5 by tmux)")
     mode.add_argument("--kill", action="store_true",
@@ -63,17 +66,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
+    parser.add_argument("--provider", choices=provider_names(), default=DEFAULT_PROVIDER,
+                        help=f"agent CLI to run (default: {DEFAULT_PROVIDER})")
     parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH,
-                        help="shared active-conversation JSON (default: ~/.cache/agy-tui/active.json)")
+                        help="shared active-conversation JSON (default: active.json in the provider's state directory)")
     parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
     parser.add_argument("--conv", help="conversation id for --center-runner (omit for a new session)")
     parser.add_argument("--cwd", help="working directory for --center-runner")
     parser.add_argument("--layout-file", type=Path, default=DEFAULT_LAYOUT_PATH,
-                        help="saved pane widths, kept across runs (default: ~/.cache/agy-tui/layout.json)")
+                        help="saved pane widths, kept across runs (default: layout.json in the provider's state directory)")
     parser.add_argument("--workspaces-file", type=Path, default=DEFAULT_WORKSPACES_PATH,
-                        help="saved added/hidden workspaces JSON (default: ~/.config/agy-tui/workspaces.json)")
-    parser.add_argument("--tmux-socket", default=TMUX_SOCKET,
-                        help=f"tmux socket for workspace commands (default: {TMUX_SOCKET})")
+                        help="saved added/hidden workspaces JSON (default: workspaces.json in the provider's config directory)")
+    parser.add_argument("--tmux-socket", default=None,
+                        help="tmux socket for workspace commands (default: the provider's own socket)")
     parser.add_argument("--title", help="window title for --gtk")
     parser.add_argument("--font", help="Pango font description for --gtk (e.g. 'D2Coding 13')")
     parser.add_argument("--bg", help="background colour for --gtk (e.g. '#ffffff')")
@@ -89,6 +94,19 @@ def _frame_size(args: argparse.Namespace) -> tuple[int, int]:
     return args.cols or default_cols, args.rows or default_rows
 
 
+def _apply_provider_paths(args: argparse.Namespace, provider: Provider) -> None:
+    """Point the default state, layout and workspace paths at the provider's own directories.
+
+    The parser defaults are agy's paths, so a value still equal to one of them counts as unset.
+    """
+    if args.state_file == DEFAULT_STATE_PATH:
+        args.state_file = default_state_path(provider)
+    if args.layout_file == DEFAULT_LAYOUT_PATH:
+        args.layout_file = default_layout_path(provider)
+    if args.workspaces_file == DEFAULT_WORKSPACES_PATH:
+        args.workspaces_file = default_workspaces_path(provider)
+
+
 def launch_tmux_workspace(
     args: argparse.Namespace,
     tmux: Tmux | None = None,
@@ -99,10 +117,11 @@ def launch_tmux_workspace(
     Returns False when the workspace could not be created, so the caller can fall back.
     """
     cols, rows = _frame_size(args)
-    tmux = tmux or Tmux(socket=args.tmux_socket)
+    provider = get_provider(args.provider)
+    tmux = tmux or Tmux(socket=args.tmux_socket, names=provider.tmux)
     try:
         ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
-                         workspaces_path=args.workspaces_file)
+                         workspaces_path=args.workspaces_file, provider=provider)
     except (TmuxError, ValueError) as exc:
         print(f"agy-tui: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
@@ -116,10 +135,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
+    provider = get_provider(args.provider)
+    _apply_provider_paths(args, provider)
 
     if args.toggle_pane:
         try:
-            toggle_pane(Tmux(socket=args.tmux_socket), args.toggle_pane)
+            toggle_pane(Tmux(socket=args.tmux_socket, names=provider.tmux), args.toggle_pane)
         except (TmuxError, ValueError) as exc:
             print(f"agy-tui: {exc}", file=sys.stderr)
             return 1
@@ -130,7 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("agy-tui: tmux is not installed", file=sys.stderr)
             return 1
         try:
-            stopped = kill_workspace(Tmux(socket=args.tmux_socket))
+            stopped = kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
         except TmuxError as exc:
             print(f"agy-tui: {exc}", file=sys.stderr)
             return 1
@@ -152,13 +173,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("agy-tui: --restart needs an interactive terminal", file=sys.stderr)
             return 1
         try:
-            kill_workspace(Tmux(socket=args.tmux_socket))
+            kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
         except TmuxError as exc:
             print(f"agy-tui: {exc}", file=sys.stderr)
             return 1
         if launch_tmux_workspace(args):
             return 0
-        return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file))
+        return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
+                        provider=provider))
 
     if args.center_runner:
         return run_center_runner(args.conv or None, args.cwd or str(Path.home()))
@@ -170,13 +192,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         child_args: list[str] = []
         if args.interval != 15.0:
             child_args += ["--interval", f"{args.interval:g}"]
-        if args.state_file != DEFAULT_STATE_PATH:
+        if args.provider != DEFAULT_PROVIDER:
+            child_args += ["--provider", args.provider]
+        if args.state_file != default_state_path(provider):
             child_args += ["--state-file", str(args.state_file)]
-        if args.layout_file != DEFAULT_LAYOUT_PATH:
+        if args.layout_file != default_layout_path(provider):
             child_args += ["--layout-file", str(args.layout_file)]
-        if args.workspaces_file != DEFAULT_WORKSPACES_PATH:
+        if args.workspaces_file != default_workspaces_path(provider):
             child_args += ["--workspaces-file", str(args.workspaces_file)]
-        if args.tmux_socket != TMUX_SOCKET:
+        if args.tmux_socket is not None:
             child_args += ["--tmux-socket", args.tmux_socket]
         from .gtk_host import launch_gtk_host
         try:
@@ -199,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(render_composer(ComposerState(), cols, rows)[0] + "\n")
             return 0
         try:
-            ComposerApp(tmux=Tmux(socket=args.tmux_socket)).run()
+            ComposerApp(tmux=Tmux(socket=args.tmux_socket, names=provider.tmux), labels=provider.labels).run()
         except KeyboardInterrupt:
             return 130
         return 0
@@ -208,7 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.once:
             cols, rows = _frame_size(args)
             state = build_pane_snapshot(args.pane, args.interval, args.state_file,
-                                        workspaces_path=args.workspaces_file)
+                                        workspaces_path=args.workspaces_file, provider=provider)
             sys.stdout.write(render_pane(args.pane, state, cols, rows) + "\n")
             return 0
         bridge = None
@@ -216,14 +240,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.pane == "left":
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
-            bridge = TmuxBridge(Tmux(), args.state_file, args.center_pane)
+            bridge = TmuxBridge(Tmux(socket=args.tmux_socket, names=provider.tmux), args.state_file, args.center_pane,
+                                provider=provider)
             workspaces_path = args.workspaces_file
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
-                         layout_path=args.layout_file, workspaces_path=workspaces_path))
+                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider))
 
     if args.once:
         cols, rows = _frame_size(args)
-        state = build_snapshot(args.interval, workspaces_path=args.workspaces_file)
+        state = build_snapshot(args.interval, workspaces_path=args.workspaces_file, provider=provider)
         sys.stdout.write(render_screen(state, cols, rows) + "\n")
         return 0
 
@@ -231,7 +256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.standalone and not in_workspace and tmux_available() and _stdin_is_tty():
         if launch_tmux_workspace(args):
             return 0
-    return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file))
+    return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
+                    provider=provider))
 
 
 def _stdin_is_tty() -> bool:
