@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+import pty
+import select
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import unittest
 from pathlib import Path
@@ -57,10 +63,26 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
     def test_three_panes_have_the_brief_widths_at_120_columns(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
         panes = self.panes()
-        self.assertEqual([p[2] for p in panes], [31, 56, 31])
-        self.assertEqual([p[1] for p in panes], [0, 32, 89])  # separators sit at columns 31 and 88
-        self.assertEqual(sum(p[2] for p in panes) + 2, 120)
+        self.assertEqual(self.column_widths(), [31, 56, 31])
+        columns = [p for p in panes if p[0] != self.composer_pane()]
+        self.assertEqual([p[1] for p in columns], [0, 32, 89])  # separators sit at columns 31 and 88
+        self.assertEqual(sum(p[2] for p in columns) + 2, 120)
         self.assertTrue(all(p[3] == 0 for p in panes))  # none has exited
+
+    def test_composer_sits_under_the_centre_at_its_full_width(self) -> None:
+        panes = tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
+        self.assertEqual(self.composer_pane(), panes.composer)
+        fmt = "#{pane_left} #{pane_top} #{pane_width} #{pane_height}"
+        centre = self.tmux.run("display-message", "-p", "-t", panes.center, fmt).split()
+        composer = self.tmux.run("display-message", "-p", "-t", panes.composer, fmt).split()
+        self.assertEqual(composer[0], centre[0])  # same column as the centre
+        self.assertEqual(composer[2], centre[2])  # same width
+        self.assertGreater(int(composer[1]), int(centre[1]))  # below it
+        self.assertEqual(composer[3], str(tl.COMPOSER_HEIGHT))
+        self.assertEqual(self.option_value("@agy_composer_h"), str(tl.COMPOSER_HEIGHT))
+
+    def option_value(self, name: str) -> str:
+        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, name)
 
     def test_session_options_are_applied_on_the_private_socket(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
@@ -72,7 +94,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertTrue(tl.ensure_workspace(self.tmux, 120, 35, 15, self.state_path))
         self.assertTrue(self.tmux.has_session())
         self.assertFalse(tl.ensure_workspace(self.tmux, 120, 35, 15, self.state_path))
-        self.assertEqual(len(self.panes()), 3)
+        self.assertEqual(len(self.panes()), 4)  # left, centre, right and the composer under the centre
 
     def start_with(self, conv_id: str) -> tl.WorkspacePanes:
         panes = tl.create_workspace(self.tmux, 120, 35, conv_id, str(Path.home()), self.state_path, 15)
@@ -112,6 +134,14 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
     def session_pane_count(self) -> int:
         return len(self.tmux.run("list-panes", "-s", "-t", tl.SESSION_NAME, "-F", "#{pane_id}").splitlines())
 
+    def composer_pane(self) -> str:
+        return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "@agy_composer")
+
+    def column_widths(self) -> list[int]:
+        """Left, centre and right widths in screen order; the composer shares the centre's column, so it is skipped."""
+        composer = self.composer_pane()
+        return [row[2] for row in self.panes() if row[0] != composer]
+
     @staticmethod
     def process_alive(pid: int) -> bool:
         try:
@@ -130,7 +160,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertNotEqual(new_centre, panes.center)
         self.assertEqual(read_active_state(self.state_path).conversation_id, "conv-b")
         self.assertEqual(self.bridge.center_pane, new_centre)
-        self.assertEqual([row[2] for row in self.panes()], [31, 56, 31])
+        self.assertEqual(self.column_widths(), [31, 56, 31])
         self.assertEqual(self.panes()[1][0], new_centre)  # the middle column is the centre
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", tl.SESSION_NAME, "#{pane_id}"), new_centre)
         self.assertNotEqual(self.window_of(panes.center), self.main_window_id())  # parked in a hidden window
@@ -145,25 +175,25 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
 
         self.assertEqual(self.centre_pane_id(), panes.center)
         self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
-        self.assertEqual([row[2] for row in self.panes()], [31, 56, 31])
-        self.assertEqual(self.session_pane_count(), 4)  # three on screen plus conv-b, still running
+        self.assertEqual(self.column_widths(), [31, 56, 31])
+        self.assertEqual(self.session_pane_count(), 5)  # four on screen plus conv-b, still running
         self.assertEqual(self.tmux.run("display-message", "-p", "-t", tl.SESSION_NAME, "#{pane_id}"), panes.center)
 
     def test_switching_works_in_zen_mode_and_the_status_hint_is_not_repeated(self) -> None:
         panes = self.start_with("conv-a")
         conv_a_pid = self.pane_pid(panes.center)
         tl.toggle_pane(self.tmux, "zen")
-        self.assertEqual(len(self.panes()), 1)
+        self.assertEqual({row[0] for row in self.panes()}, {panes.center, panes.composer})
 
         self.switch("conv-b")
         new_centre = self.centre_pane_id()
-        self.assertEqual(self.panes(), [(new_centre, 0, 120, 0)])
+        self.assertEqual({row[0] for row in self.panes()}, {new_centre, panes.composer})
         self.assertTrue(self.process_alive(conv_a_pid))
 
         self.switch("conv-a")
         self.assertEqual(self.centre_pane_id(), panes.center)
         self.assertEqual(self.pane_pid(panes.center), conv_a_pid)
-        self.assertEqual(self.panes(), [(panes.center, 0, 120, 0)])
+        self.assertEqual({row[0] for row in self.panes()}, {panes.center, panes.composer})
 
         self.assertEqual(self.window_option("window-status-format"), "")
         self.assertEqual(self.window_option("window-status-current-format"), tl.STATUS_HINT)
@@ -223,6 +253,132 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("no running workspace", second.stdout)
+
+    def test_copy_mode_bindings_and_clipboard_keep_selection_and_pipe_text(self) -> None:
+        def centre_command(_args: list[str]) -> str:
+            return "echo COPY_MARKER_12345; sleep 300"
+
+        with mock.patch.object(tl, "pane_shell_command", side_effect=centre_command):
+            panes = self.start_with("conv-copy")
+        self.wait_for_text(panes.center, "COPY_MARKER_12345")
+
+        self.assertEqual(self.tmux.run("show-options", "-s", "-v", "set-clipboard"), "on")
+        expected_copy_cmd = tl.detect_clipboard_command()
+        if expected_copy_cmd is not None:
+            self.assertEqual(self.tmux.run("show-options", "-s", "-v", "copy-command"), expected_copy_cmd)
+
+        for table in ("copy-mode", "copy-mode-vi"):
+            keys = self.tmux.run("list-keys", "-T", table)
+            self.assertTrue(
+                any("MouseDragEnd1Pane" in line and "copy-pipe-no-clear" in line for line in keys.splitlines()),
+                f"{table} missing copy-pipe-no-clear on MouseDragEnd1Pane",
+            )
+
+        clip_file = Path(self._tmp.name) / "clipboard.txt"
+        self.tmux.run("set-option", "-s", "copy-command", f"cat > {shlex.quote(str(clip_file))}")
+
+        self.tmux.run("copy-mode", "-t", panes.center)
+        self.tmux.run("send-keys", "-t", panes.center, "-X", "history-top")
+        self.tmux.run("send-keys", "-t", panes.center, "-X", "select-line")
+        self.tmux.run("send-keys", "-t", panes.center, "-X", "copy-pipe-no-clear")
+
+        flags = self.tmux.run("display-message", "-p", "-t", panes.center, "#{pane_in_mode} #{selection_present}")
+        self.assertEqual(flags, "1 1")
+
+        deadline = time.monotonic() + 2.0
+        copied = ""
+        while time.monotonic() < deadline:
+            if clip_file.exists():
+                copied = clip_file.read_text(encoding="utf-8")
+                if "COPY_MARKER_12345" in copied:
+                    break
+            time.sleep(0.05)
+        self.assertIn("COPY_MARKER_12345", copied)
+
+        self.tmux.run("send-keys", "-t", panes.center, "-X", "cancel")
+        self.assertEqual(self.tmux.run("display-message", "-p", "-t", panes.center, "#{pane_in_mode}"), "0")
+
+    def test_scrollbars_and_touch_scroll_toggle_preserve_pane_widths(self) -> None:
+        panes = self.start_with("conv-a")
+        self.assertEqual(self.column_widths(), [31, 56, 31])
+        self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars"), "auto-hide")
+        self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars-position"), "right")
+        self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars-timeout"), tl.SCROLLBAR_TIMEOUT_MS)
+        self.assertEqual(
+            self.tmux.run("show-options", "-p", "-t", panes.center, "-v", "pane-scrollbars-style"),
+            tl.CENTER_SCROLLBAR_STYLE,
+        )
+
+        self.switch("conv-b")
+        centre_b = self.centre_pane_id()
+        self.assertEqual(self.column_widths(), [31, 56, 31])
+        self.assertEqual(
+            self.tmux.run("show-options", "-p", "-t", centre_b, "-v", "pane-scrollbars-style"),
+            tl.CENTER_SCROLLBAR_STYLE,
+        )
+        self.assertEqual(self.tmux.run("show-options", "-t", tl.SESSION_NAME, "-v", "@agy_touch_scroll"), "0")
+
+        root_keys = self.tmux.run("list-keys", "-T", "root")
+        self.assertIn("MouseDrag1ScrollbarSlider", root_keys)
+        self.assertTrue(any("MouseDrag1Pane" in line and "@agy_touch_scroll" in line for line in root_keys.splitlines()))
+        for key in ("F6", "M-3"):
+            self.assertTrue(any(f" {key} " in line and "@agy_touch_scroll" in line for line in root_keys.splitlines()))
+
+        for table in ("copy-mode", "copy-mode-vi"):
+            keys = self.tmux.run("list-keys", "-T", table)
+            self.assertTrue(any("MouseDrag1Pane" in line and "scroll-to-mouse" in line
+                                and "scroll-to-mouse -e" not in line for line in keys.splitlines()))
+            self.assertTrue(any("WheelUpPane" in line and f"-N {tl.WHEEL_SCROLL_LINES}" in line for line in keys.splitlines()))
+            self.assertTrue(any("WheelDownPane" in line and f"-N {tl.WHEEL_SCROLL_LINES}" in line for line in keys.splitlines()))
+
+    def test_dragging_visible_scrollbar_slider_does_not_crash_tmux(self) -> None:
+        def centre_command(_args: list[str]) -> str:
+            return "seq 1 200; sleep 300"
+
+        with mock.patch.object(tl, "pane_shell_command", side_effect=centre_command):
+            panes = self.start_with("conv-sb")
+        self.wait_for_text(panes.center, "200")
+
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 35, 120, 0, 0))
+        env = {**os.environ, "TERM": "xterm-256color"}
+        proc = subprocess.Popen(
+            ["tmux", "-L", self.socket, "attach-session", "-t", tl.SESSION_NAME],
+            stdin=slave, stdout=slave, stderr=slave, env=env,
+        )
+        os.close(slave)
+        try:
+            time.sleep(0.4)
+            while select.select([master], [], [], 0.05)[0]:
+                os.read(master, 8192)
+            # Scroll up so the right-edge scrollbar is visible in copy-mode.
+            for _ in range(5):
+                os.write(master, b"\x1b[<64;60;15M")
+                time.sleep(0.05)
+            # Drag the 2-column scrollbar slider (cols 87-88) down to bottom and back up.
+            for col in (88, 87):
+                for seq in (
+                    f"\x1b[<0;{col};30M".encode(),
+                    f"\x1b[<32;{col};20M".encode(),
+                    f"\x1b[<32;{col};35M".encode(),
+                    f"\x1b[<32;{col};25M".encode(),
+                    f"\x1b[<32;{col};35M".encode(),
+                    f"\x1b[<0;{col};35m".encode(),
+                ):
+                    os.write(master, seq)
+                    time.sleep(0.05)
+            time.sleep(0.2)
+            self.assertTrue(self.tmux.has_session())
+            self.assertIsNone(proc.poll())
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
 
 
 if __name__ == "__main__":

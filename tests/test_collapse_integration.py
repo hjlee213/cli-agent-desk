@@ -45,8 +45,11 @@ class RealTmuxCollapseTests(unittest.TestCase):
     # ----- helpers ---------------------------------------------------------
 
     def visible(self) -> dict[str, int]:
+        """Widths of the on-screen columns; the composer shares the centre's column, so it is left out."""
         out = self.tmux.run("list-panes", "-t", self.main, "-F", "#{pane_id} #{pane_width}")
-        return {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
+        widths = {pane: int(width) for pane, width in (line.split() for line in out.splitlines())}
+        widths.pop(self.panes.composer, None)
+        return widths
 
     def status(self) -> str:
         return self.tmux.run("show-options", "-v", "-t", tl.SESSION_NAME, "status")

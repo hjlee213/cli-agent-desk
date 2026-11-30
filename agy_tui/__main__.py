@@ -2,10 +2,10 @@
 
 ``agy-tui``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
 ``agy-tui --standalone``          single-screen TUI, agy runs inline
-``agy-tui --pane left|right``     the tmux sidebar or context monitor (used inside the workspace)
+``agy-tui --pane left|right|composer``  the tmux sidebar, context monitor or pinned composer (used inside the workspace)
 ``agy-tui --center-runner``       the centre pane's agy wrapper (used inside the workspace)
 ``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
-``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
+``agy-tui --toggle-pane T``       collapse/expand the left or right pane, zen, or the composer (run by tmux bindings)
 ``agy-tui --kill``                shut down the running agy-tui tmux workspace
 ``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
 """
@@ -38,6 +38,7 @@ from .tmux_launcher import (
     tmux_available,
     toggle_pane,
 )
+from .composer import ComposerApp, ComposerState, render_composer
 from .ui import render_pane, render_screen
 
 FALLBACK_SIZE = (120, 35)
@@ -47,14 +48,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agy-tui", description="Three-pane launcher for agy conversations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
-    mode.add_argument("--pane", choices=("left", "right"), help="run one tmux pane (sidebar or context monitor)")
+    mode.add_argument("--pane", choices=("left", "right", "composer"),
+                      help="run one tmux pane (sidebar, context monitor or pinned composer)")
     mode.add_argument("--center-runner", action="store_true", help="run agy in the centre pane and wait for Enter when it exits")
-    mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
-                      help="collapse or expand a side pane of the running workspace (bound to F2-F4 by tmux)")
+    mode.add_argument("--toggle-pane", choices=("left", "right", "zen", "composer"),
+                      help="collapse or expand a side pane or the composer of the running workspace (bound to F2-F5 by tmux)")
     mode.add_argument("--kill", action="store_true",
                       help="shut down the running agy-tui tmux workspace and all its panes")
     mode.add_argument("--restart", action="store_true",
                       help="shut down any running agy-tui tmux workspace, then launch a fresh one")
+    mode.add_argument("--gtk", action="store_true",
+                      help="launch inside the touch-native GTK3+VTE terminal window")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
@@ -70,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
                         help="saved added/hidden workspaces JSON (default: ~/.config/agy-tui/workspaces.json)")
     parser.add_argument("--tmux-socket", default=TMUX_SOCKET,
                         help=f"tmux socket for workspace commands (default: {TMUX_SOCKET})")
+    parser.add_argument("--title", help="window title for --gtk")
+    parser.add_argument("--font", help="Pango font description for --gtk (e.g. 'D2Coding 13')")
+    parser.add_argument("--bg", help="background colour for --gtk (e.g. '#ffffff')")
+    parser.add_argument("--fg", help="foreground colour for --gtk (e.g. '#000000')")
+    parser.add_argument("--icon", help="window icon name for --gtk")
+    parser.add_argument("--wm-class", help="window WM_CLASS for --gtk")
     parser.add_argument("--version", action="version", version=f"agy-tui {__version__}")
     return parser
 
@@ -152,6 +162,47 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.center_runner:
         return run_center_runner(args.conv or None, args.cwd or str(Path.home()))
+
+    if args.gtk:
+        if os.environ.get(PANE_ENV):
+            print("agy-tui: cannot --gtk from inside the workspace", file=sys.stderr)
+            return 1
+        child_args: list[str] = []
+        if args.interval != 15.0:
+            child_args += ["--interval", f"{args.interval:g}"]
+        if args.state_file != DEFAULT_STATE_PATH:
+            child_args += ["--state-file", str(args.state_file)]
+        if args.layout_file != DEFAULT_LAYOUT_PATH:
+            child_args += ["--layout-file", str(args.layout_file)]
+        if args.workspaces_file != DEFAULT_WORKSPACES_PATH:
+            child_args += ["--workspaces-file", str(args.workspaces_file)]
+        if args.tmux_socket != TMUX_SOCKET:
+            child_args += ["--tmux-socket", args.tmux_socket]
+        from .gtk_host import launch_gtk_host
+        try:
+            return launch_gtk_host(
+                agy_tui_args=child_args,
+                title=args.title,
+                font=args.font,
+                bg=args.bg,
+                fg=args.fg,
+                icon=args.icon,
+                wm_class=args.wm_class,
+            )
+        except RuntimeError as exc:
+            print(f"agy-tui: {exc}", file=sys.stderr)
+            return 1
+
+    if args.pane == "composer":
+        if args.once:
+            cols, rows = _frame_size(args)
+            sys.stdout.write(render_composer(ComposerState(), cols, rows)[0] + "\n")
+            return 0
+        try:
+            ComposerApp(tmux=Tmux(socket=args.tmux_socket)).run()
+        except KeyboardInterrupt:
+            return 130
+        return 0
 
     if args.pane:
         if args.once:
