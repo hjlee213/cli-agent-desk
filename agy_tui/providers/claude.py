@@ -9,6 +9,7 @@ unknown types and malformed lines, and a session that cannot be read is left out
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -46,7 +47,7 @@ SYNTHETIC_MODEL = "<synthetic>"  # placeholder model Claude Code writes for erro
 TAIL_BYTES = 256 * 1024  # stats_only reads only this much from the end of a session file
 TITLE_MAX = 120
 PREVIEW_MAX = 300
-INDEX_VERSION = 1
+INDEX_VERSION = 2  # 2 records the claude root in the index; version 1 files are rebuilt
 # Bulky bookkeeping lines. Their ``type`` is the first key, so a prefix test drops them before json.loads.
 SKIP_PREFIXES = (
     '{"type":"api-request',
@@ -219,14 +220,32 @@ def _scan_session(path: Path) -> dict | None:
     }
 
 
-def _read_index(index_path: Path | None) -> dict:
+def _root_key(claude_dir: Path) -> str:
+    """Absolute claude root as recorded in the index. An index written for another root is never reused."""
+    return os.path.abspath(Path(claude_dir))
+
+
+def index_file_name(claude_dir: Path) -> str:
+    """``index.json`` for the default ``~/.claude`` root; any other root gets its own ``index-<hash>.json``."""
+    root = _root_key(claude_dir)
+    if root == os.path.abspath(Path.home() / ".claude"):
+        return "index.json"
+    return f"index-{hashlib.sha256(root.encode('utf-8')).hexdigest()[:12]}.json"
+
+
+def _read_index(index_path: Path | None, root: str) -> dict:
     if index_path is None:
         return {}
     try:
         data = json.loads(Path(index_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(data, dict) or data.get("version") != INDEX_VERSION or not isinstance(data.get("files"), dict):
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != INDEX_VERSION
+        or data.get("root") != root
+        or not isinstance(data.get("files"), dict)
+    ):
         return {}
     return data["files"]
 
@@ -237,7 +256,8 @@ def index_sessions(claude_dir: Path, index_path: Path | None = None) -> list[tup
     A record is reused while the file's ``(mtime_ns, size)`` is unchanged, so only changed logs
     are parsed. The index is rewritten only when it differs, and it drops entries for deleted files.
     """
-    cached = _read_index(index_path)
+    root = _root_key(claude_dir)
+    cached = _read_index(index_path, root)
     fresh: dict[str, dict] = {}
     found: list[tuple[Path, int, dict]] = []
     for path in session_files(claude_dir):
@@ -257,7 +277,7 @@ def index_sessions(claude_dir: Path, index_path: Path | None = None) -> list[tup
         found.append((path, st.st_mtime_ns, record))
     if index_path is not None and fresh != cached:
         try:
-            atomic_write_json(Path(index_path), {"version": INDEX_VERSION, "files": fresh}, prefix="index-")
+            atomic_write_json(Path(index_path), {"version": INDEX_VERSION, "root": root, "files": fresh}, prefix="index-")
         except OSError:
             pass  # a cache that cannot be written must not break the listing
     return found
@@ -640,11 +660,12 @@ class ClaudeProvider:
     ) -> None:
         self.claude_dir = Path(claude_dir) if claude_dir is not None else claude_root()
         self.state_dir = Path(state_dir) if state_dir is not None else cache_dir() / "claude-tui"
+        self.index_path = self.state_dir / index_file_name(self.claude_dir)  # one index per claude root
         self.config_dir = user_config_dir() / "claude-tui"
         self.quota_path = Path(quota_path) if quota_path is not None else AI_USAGE_CACHE
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
-        return load_conversations(self.claude_dir, self.state_dir / "index.json", limit=limit)
+        return load_conversations(self.claude_dir, self.index_path, limit=limit)
 
     def running_ids(self) -> set[str]:
         return busy_session_ids(self.claude_dir)

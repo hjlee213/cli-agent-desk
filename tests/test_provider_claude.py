@@ -360,7 +360,7 @@ class IndexCacheTests(ProviderTestCase):
     def test_unchanged_files_are_reused_and_changed_files_are_reparsed(self) -> None:
         path_a = write_session(self.root, [user_line("alpha")], sid=SID)
         write_session(self.root, [user_line("beta")], sid=SID2)
-        index_file = self.state / "index.json"
+        index_file = self.provider.index_path
         with mock.patch.object(claude_mod, "_scan_session", wraps=claude_mod._scan_session) as scan:
             self.provider.list_conversations()
             self.assertEqual(scan.call_count, 2)
@@ -382,13 +382,13 @@ class IndexCacheTests(ProviderTestCase):
         self.provider.list_conversations()
         gone.unlink()
         self.assertEqual([c.conversation_id for c in self.provider.list_conversations()], [SID])
-        stored = json.loads((self.state / "index.json").read_text(encoding="utf-8"))
+        stored = json.loads(self.provider.index_path.read_text(encoding="utf-8"))
         self.assertEqual(list(stored["files"]), [f"projects/-w-project/{SID}.jsonl"])
 
     def test_corrupt_index_is_rebuilt(self) -> None:
         write_session(self.root, [user_line("alpha")], sid=SID)
         self.state.mkdir(parents=True)
-        (self.state / "index.json").write_text("{not json", encoding="utf-8")
+        self.provider.index_path.write_text("{not json", encoding="utf-8")
         self.assertEqual([c.title for c in self.provider.list_conversations()], ["alpha"])
 
     def test_unwritable_index_does_not_break_the_listing(self) -> None:
@@ -398,6 +398,58 @@ class IndexCacheTests(ProviderTestCase):
 
     def test_scan_of_a_missing_file_returns_none(self) -> None:
         self.assertIsNone(claude_mod._scan_session(self.root / "nope.jsonl"))
+
+    def test_each_config_dir_keeps_its_own_index_file(self) -> None:
+        # Regression: every claude root used to write state_dir/index.json, so switching CLAUDE_CONFIG_DIR
+        # overwrote the default root's index with a smaller one.
+        write_session(self.root, [user_line("alpha")], sid=SID)
+        other_root = self.root.parent / "other-claude"
+        write_session(other_root, [user_line("beta")], sid=SID2)
+        other = ClaudeProvider(claude_dir=other_root, state_dir=self.state, quota_path=self.quota)
+        self.assertNotEqual(self.provider.index_path, other.index_path)
+        self.assertEqual(self.provider.index_path.parent, self.state)
+        self.provider.list_conversations()
+        before = self.provider.index_path.read_bytes()
+        self.assertEqual([c.title for c in other.list_conversations()], ["beta"])
+        self.assertEqual(self.provider.index_path.read_bytes(), before)
+        self.assertEqual([c.title for c in self.provider.list_conversations()], ["alpha"])
+
+    def test_default_root_keeps_the_plain_index_name(self) -> None:
+        default = ClaudeProvider(claude_dir=Path.home() / ".claude", state_dir=self.state, quota_path=self.quota)
+        self.assertEqual(default.index_path, self.state / "index.json")
+        self.assertEqual(self.provider.index_path.parent, self.state)
+        self.assertNotEqual(self.provider.index_path.name, "index.json")
+
+    def test_index_recorded_for_another_root_is_discarded(self) -> None:
+        path = write_session(self.root, [user_line("alpha")], sid=SID)
+        st = path.stat()
+        forged = {
+            "version": claude_mod.INDEX_VERSION,
+            "root": "/some/other/claude",
+            "files": {f"projects/-w-project/{SID}.jsonl": {
+                "mtime_ns": st.st_mtime_ns, "size": st.st_size, "custom_title": "", "ai_title": "",
+                "first_prompt": "BOGUS", "steps": 0, "cwds": {},
+            }},
+        }
+        self.state.mkdir(parents=True)
+        self.provider.index_path.write_text(json.dumps(forged), encoding="utf-8")
+        self.assertEqual([c.title for c in self.provider.list_conversations()], ["alpha"])
+        stored = json.loads(self.provider.index_path.read_text(encoding="utf-8"))
+        self.assertEqual(stored["root"], claude_mod._root_key(self.root))
+
+    def test_version_one_index_is_rebuilt(self) -> None:
+        path = write_session(self.root, [user_line("alpha")], sid=SID)
+        st = path.stat()
+        old = {
+            "version": 1,
+            "files": {f"projects/-w-project/{SID}.jsonl": {
+                "mtime_ns": st.st_mtime_ns, "size": st.st_size, "custom_title": "", "ai_title": "",
+                "first_prompt": "BOGUS", "steps": 0, "cwds": {},
+            }},
+        }
+        self.state.mkdir(parents=True)
+        self.provider.index_path.write_text(json.dumps(old), encoding="utf-8")
+        self.assertEqual([c.title for c in self.provider.list_conversations()], ["alpha"])
 
 
 class TranscriptTests(ProviderTestCase):
