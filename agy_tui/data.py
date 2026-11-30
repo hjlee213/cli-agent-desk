@@ -13,11 +13,11 @@ import re
 import sqlite3
 import urllib.parse
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ._storage import cache_dir
+from .models import ALL_WORKSPACES, DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DATA_DIR / "conversation_summaries.db"
@@ -26,8 +26,6 @@ AI_USAGE_CACHE = cache_dir() / "ai-usage" / "agy.json"
 PROJECT_ROOT = Path.home() / "Project"
 TERMUX_PREFIX = Path("/data/data/com.termux/files/usr")
 
-ALL_WORKSPACES = "ALL"
-DEFAULT_WINDOW = 1_000_000
 # Context-window estimates by model-name prefix; anything else uses DEFAULT_WINDOW.
 MODEL_WINDOWS: tuple[tuple[str, int], ...] = (
     ("claude-", 200_000),
@@ -45,55 +43,6 @@ LIMIT ?
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
 _WRAPPER_RE = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SYSTEM_MESSAGE)>.*?</\1>", re.DOTALL)
 _TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$")
-
-
-@dataclass(frozen=True)
-class ConversationSummary:
-    conversation_id: str
-    title: str
-    preview: str
-    step_count: int
-    last_modified_time: datetime | None
-    workspace_path: str
-    project_id: str
-    status: str
-    parent_conversation_id: str
-
-    @property
-    def is_running(self) -> bool:
-        return "RUNNING" in self.status
-
-
-@dataclass(frozen=True)
-class TranscriptMessage:
-    step_index: int
-    role: str  # "user" | "assistant" | "tool"
-    text: str
-    timestamp: datetime | None
-    tool_names: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class ContextStats:
-    conversation_id: str
-    model: str = ""
-    input_tokens: int = 0
-    cache_read_tokens: int = 0
-    output_tokens: int = 0
-    context_tokens: int = 0
-    estimated_window: int = DEFAULT_WINDOW
-    usage_pct: float = 0.0
-    turn_count: int = 0
-    last_turn_at: datetime | None = None
-    has_data: bool = False
-
-
-@dataclass(frozen=True)
-class QuotaInfo:
-    model: str | None
-    five_hour_remaining_pct: float | None
-    weekly_remaining_pct: float | None
-    updated_at: datetime | None
 
 
 def parse_time(value: object) -> datetime | None:
