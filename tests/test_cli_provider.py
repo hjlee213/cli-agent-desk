@@ -85,6 +85,23 @@ class BinNameTests(unittest.TestCase):
         # The visible name changed; what a pane executes did not.
         self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "agy-tui")
 
+    def test_pane_re_invocation_runs_the_selected_providers_wrapper(self) -> None:
+        from agy_tui.providers.claude import ClaudeProvider
+
+        claude = ClaudeProvider()
+        self.assertEqual(tl.self_command(claude)[-1].rsplit("/", 1)[-1], "claude-tui")
+        self.assertIn("/bin/claude-tui", tl.pane_shell_command(["--pane", "right"], claude))
+        self.assertIn("/bin/claude-tui", tl.toggle_command("%1", "claude-tui", claude))
+        self.assertEqual(tl.self_command(providers.get_provider())[-1].rsplit("/", 1)[-1], "agy-tui")
+
+    def test_a_provider_without_a_wrapper_falls_back_to_the_agy_wrapper(self) -> None:
+        self.assertFalse((tl.project_root() / "bin" / FakeProvider.bin_name).exists())
+        self.assertEqual(tl.self_command(FakeProvider())[-1].rsplit("/", 1)[-1], "agy-tui")
+
+    def test_help_shows_the_default_provider_of_the_launcher_that_was_run(self) -> None:
+        self.assertIn("(default: claude)", self._run_main(["--provider", "claude", "--help"])[1])
+        self.assertIn("(default: agy)", self._run_main(["--help"])[1])
+
     def test_workspace_errors_name_the_selected_provider(self) -> None:
         from agy_tui.providers.claude import CLAUDE_TMUX
 

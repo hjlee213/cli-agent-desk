@@ -321,9 +321,9 @@ class TouchScrollController:
         return out, keep_going
 
 
-def build_child_argv(agy_tui_args: Sequence[str] = ()) -> list[str]:
+def build_child_argv(agy_tui_args: Sequence[str] = (), provider: Provider | None = None) -> list[str]:
     """Command executed inside the VTE PTY, loading interactive shell PATH when available."""
-    cmd = shlex.join([*self_command(), *agy_tui_args])
+    cmd = shlex.join([*self_command(provider), *agy_tui_args])
     shell = os.environ.get("SHELL") or shutil.which("zsh") or shutil.which("bash")
     if shell:
         name = Path(shell).name
@@ -332,7 +332,7 @@ def build_child_argv(agy_tui_args: Sequence[str] = ()) -> list[str]:
         else:
             script = f"{cmd} || {{ echo; printf 'Exited with error. Press Enter...'; read -r _; }}"
         return [shell, "-i", "-c", script]
-    return [*self_command(), *agy_tui_args]
+    return [*self_command(provider), *agy_tui_args]
 
 
 def _child_env(bg: str, provider: Provider | None = None) -> list[str]:
@@ -592,7 +592,7 @@ def launch_gtk_host(
     _spawn_terminal(
         terminal,
         os.getcwd(),
-        build_child_argv(agy_tui_args),
+        build_child_argv(agy_tui_args, provider),
         _child_env(resolved_bg, provider),
         on_spawned,
         Vte,

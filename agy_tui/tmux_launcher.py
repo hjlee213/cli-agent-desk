@@ -1,7 +1,8 @@
-"""Single-window tmux workspace: Left sidebar | centre agy session | Right context monitor.
+"""Single-window tmux workspace: Left sidebar | centre agent session | Right context monitor.
 
-Everything runs on a private tmux socket (``tmux -L agy-tui``), so the user's
-``~/.tmux.conf`` and any other tmux sessions are never touched.
+Everything runs on a private tmux socket (``tmux -L <socket>``, one per provider), so other tmux
+sessions are never touched and ``~/.tmux.conf`` is never modified. The private server does read it
+when it starts, because no ``-f`` is passed.
 """
 
 from __future__ import annotations
@@ -73,9 +74,13 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def self_command() -> list[str]:
-    """Interpreter plus the bin wrapper, so pane commands do not depend on the caller's cwd."""
-    return [sys.executable, str(project_root() / "bin" / "agy-tui")]
+def self_command(provider: Provider | None = None) -> list[str]:
+    """Interpreter plus the provider's bin wrapper (agy-tui's when it has none), so pane commands do not depend on the caller's cwd."""
+    bin_dir = project_root() / "bin"
+    wrapper = bin_dir / (provider.bin_name if provider is not None else "agy-tui")
+    if not wrapper.exists():
+        wrapper = bin_dir / "agy-tui"
+    return [sys.executable, str(wrapper)]
 
 
 def _provider_flags(provider: Provider) -> list[str]:
@@ -95,7 +100,7 @@ def pane_shell_command(args: Sequence[str], provider: Provider | None = None, so
     outlives the process that started it, so the pane cannot rely on that process's defaults.
     """
     provider = get_provider() if provider is None else provider
-    return shlex.join(["env", f"{provider.tmux.in_tmux_env}=1", *self_command(), *args,
+    return shlex.join(["env", f"{provider.tmux.in_tmux_env}=1", *self_command(provider), *args,
                        *_provider_flags(provider), *_socket_flags(provider, socket)])
 
 
@@ -590,7 +595,7 @@ def _discard_session(tmux: Tmux) -> None:
 def toggle_command(target: str, socket: str, provider: Provider | None = None) -> str:
     """Shell command a tmux binding runs to collapse or expand a pane."""
     provider = get_provider() if provider is None else provider
-    return shlex.join([*self_command(), "--toggle-pane", target, "--tmux-socket", socket, *_provider_flags(provider)])
+    return shlex.join([*self_command(provider), "--toggle-pane", target, "--tmux-socket", socket, *_provider_flags(provider)])
 
 
 def _configure_status_bar(tmux: Tmux) -> None:

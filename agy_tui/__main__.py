@@ -63,7 +63,7 @@ def _bin_name_for(argv: Sequence[str]) -> str:
         return get_provider().bin_name
 
 
-def build_parser(bin_name: str | None = None) -> argparse.ArgumentParser:
+def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PROVIDER) -> argparse.ArgumentParser:
     bin_name = get_provider().bin_name if bin_name is None else bin_name
     parser = argparse.ArgumentParser(prog=bin_name, description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
@@ -84,8 +84,8 @@ def build_parser(bin_name: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
-    parser.add_argument("--provider", choices=provider_names(), default=DEFAULT_PROVIDER,
-                        help=f"agent CLI to run (default: {DEFAULT_PROVIDER})")
+    parser.add_argument("--provider", choices=provider_names(), default=default_provider,
+                        help=f"agent CLI to run (default: {default_provider})")
     parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH,
                         help="shared active-conversation JSON (default: active.json in the provider's state directory)")
     parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
@@ -150,7 +150,7 @@ def launch_tmux_workspace(
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
-    parser = build_parser(_bin_name_for(argv_list))
+    parser = build_parser(_bin_name_for(argv_list), _requested_provider(argv_list))
     args = parser.parse_args(argv_list)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
