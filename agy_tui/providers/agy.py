@@ -374,6 +374,9 @@ class AgyProvider:
     command = "agy"
     tmux = AGY_TMUX
     labels = AGY_LABELS
+    window_title = "Antigravity TUI"
+    wm_class = "agy-tui-terminal"
+    icon_name = "agy-tui"
     state_dir = cache_dir() / "agy-tui"
     config_dir = user_config_dir() / "agy-tui"
     quota_path = AI_USAGE_CACHE

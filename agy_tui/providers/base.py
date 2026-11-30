@@ -23,6 +23,10 @@ class TmuxNames:
     composer_buffer: str  # dedicated paste buffer for the composer
     option_prefix: str  # session/pane options are named ``@<prefix>_<name>``
 
+    def opt(self, name: str) -> str:
+        """Full name of a user option on this workspace's session or panes: ``@<option_prefix>_<name>``."""
+        return f"@{self.option_prefix}_{name}"
+
 
 @dataclass(frozen=True)
 class UiLabels:
@@ -57,6 +61,9 @@ class Provider(Protocol):
     quota_path: Path
     needs_discovery: bool  # agy True (its id appears after launch); claude False (--session-id)
     labels: UiLabels
+    window_title: str  # GTK host window title
+    wm_class: str  # GTK host WM_CLASS
+    icon_name: str  # GTK host icon name
 
     def list_conversations(self, limit: int = 200) -> list[Conversation]: ...
     def running_ids(self) -> set[str]: ...

@@ -22,13 +22,15 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from .providers import Provider, get_provider
 from .tmux_launcher import self_command
 
-DEFAULT_TITLE = "Antigravity TUI"
+_DEFAULT_PROVIDER = get_provider()
+DEFAULT_TITLE = _DEFAULT_PROVIDER.window_title
 DEFAULT_BG = "#ffffff"
 DEFAULT_FG = "#000000"
-DEFAULT_ICON = "agy-tui"
-DEFAULT_WM_CLASS = "agy-tui-terminal"
+DEFAULT_ICON = _DEFAULT_PROVIDER.icon_name
+DEFAULT_WM_CLASS = _DEFAULT_PROVIDER.wm_class
 DEFAULT_FONT = "monospace 12"
 TERMINALRC_PATH = Path.home() / ".config" / "xfce4" / "terminal" / "terminalrc"
 
@@ -333,10 +335,10 @@ def build_child_argv(agy_tui_args: Sequence[str] = ()) -> list[str]:
     return [*self_command(), *agy_tui_args]
 
 
-def _child_env(bg: str) -> list[str]:
+def _child_env(bg: str, provider: Provider | None = None) -> list[str]:
     env = dict(os.environ)
     env.pop("TMUX", None)
-    env.pop("AGY_TUI_IN_TMUX", None)
+    env.pop((get_provider() if provider is None else provider).tmux.in_tmux_env, None)
     if Path("/data/data/com.termux").exists():
         env.setdefault("TERMUX_VERSION", "1")
     if bg.lower() in ("#fff", "#ffffff", "white"):
@@ -352,8 +354,10 @@ def launch_gtk_host(
     fg: str | None = None,
     icon: str | None = None,
     wm_class: str | None = None,
+    provider: Provider | None = None,
 ) -> int:
     """Open a GTK3 + VTE 2.91 window running ``agy-tui`` with native touch scrolling."""
+    provider = get_provider() if provider is None else provider
     try:
         import gi
         gi.require_version("Gtk", "3.0")
@@ -367,11 +371,11 @@ def launch_gtk_host(
     if not ok:
         raise RuntimeError("cannot open X11/Wayland display for GTK host")
 
-    resolved_title = title or DEFAULT_TITLE
+    resolved_title = title or provider.window_title
     resolved_bg = bg or DEFAULT_BG
     resolved_fg = fg or DEFAULT_FG
-    resolved_icon = icon or DEFAULT_ICON
-    resolved_wm = wm_class or DEFAULT_WM_CLASS
+    resolved_icon = icon or provider.icon_name
+    resolved_wm = wm_class or provider.wm_class
     resolved_font = font or read_terminalrc_font() or DEFAULT_FONT
 
     window = Gtk.Window(title=resolved_title)
@@ -407,7 +411,7 @@ def launch_gtk_host(
             inertia_id[0] = None
 
     debug_touch = os.environ.get("AGY_TUI_DEBUG_TOUCH") == "1"
-    debug_log_path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "agy-tui" / "touch.log"
+    debug_log_path = provider.state_dir / "touch.log"
 
     def log_touch(msg: str) -> None:
         if not debug_touch:
@@ -589,7 +593,7 @@ def launch_gtk_host(
         terminal,
         os.getcwd(),
         build_child_argv(agy_tui_args),
-        _child_env(resolved_bg),
+        _child_env(resolved_bg, provider),
         on_spawned,
         Vte,
         GLib,

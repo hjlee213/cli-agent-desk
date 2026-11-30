@@ -1,14 +1,158 @@
-"""Provider registry and name parameterization: an injected provider never leaks agy names."""
+"""Provider registry and name parameterization: an injected provider never leaks agy names.
+
+Every tmux call goes through a recording fake runner, so no real tmux server is started.
+The pane command strings still carry the launcher's bin name and the in-tmux marker
+(``agy-tui``, ``AGY_TUI_IN_TMUX``), which are not per-provider yet; the leak checks skip them.
+"""
 
 from __future__ import annotations
 
+import os
+import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.providers import DEFAULT_PROVIDER, get_provider, provider_names  # noqa: E402
+from agy_tui import app as app_mod  # noqa: E402
+from agy_tui import composer as cp  # noqa: E402
+from agy_tui import gtk_host as gh  # noqa: E402
+from agy_tui import tmux_launcher as tl  # noqa: E402
+from agy_tui import ui as ui_mod  # noqa: E402
+from agy_tui.active_state import default_state_path  # noqa: E402
+from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
+from agy_tui.layout_store import default_layout_path  # noqa: E402
+from agy_tui.models import ContextStats, QuotaInfo  # noqa: E402
+from agy_tui.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
+from agy_tui.providers.agy import AGY_TMUX  # noqa: E402
+from agy_tui.providers.base import TmuxNames, UiLabels  # noqa: E402
+from agy_tui.ui import ViewState  # noqa: E402
+from agy_tui.workspace_store import default_workspaces_path  # noqa: E402
+
+FAKE_TMUX = TmuxNames(
+    socket="fake-sock",
+    session="fake-desk",
+    in_tmux_env="FAKE_IN_TMUX",
+    new_title="new fake session",
+    composer_buffer="fake-composer",
+    option_prefix="fake",
+)
+FAKE_LABELS = UiLabels(
+    provider="fake",
+    quota_title="Quota (fake.json)",
+    run_status="Fake status",
+    cache_read="Fake cache",
+    switch_hint="^G→fake",
+)
+FAKE_DIR = Path("/nonexistent/fake-home/fake-tui")  # only paths are computed, nothing is read or written
+CONVS = [
+    ConversationSummary("abcdef12-0000", "Fake title", "p", 3, None, "/w/one", "", "RUNNING", ""),
+    ConversationSummary("ffffff12-0000", "Other", "p", 1, None, "/w/two", "", "IDLE", ""),
+]
+
+
+class FakeProvider:
+    name = "fake"
+    command = "fake-cli"
+    tmux = FAKE_TMUX
+    labels = FAKE_LABELS
+    state_dir = FAKE_DIR / "state"
+    config_dir = FAKE_DIR / "config"
+    quota_path = FAKE_DIR / "quota.json"
+    needs_discovery = False
+    window_title = "Fake TUI"
+    wm_class = "fake-tui"
+    icon_name = "fake-tui"
+
+    def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
+        return list(CONVS)
+
+    def running_ids(self) -> set[str]:
+        return {conv.conversation_id for conv in CONVS if conv.is_running}
+
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False):
+        return [], ContextStats(conversation_id=conv_id)
+
+    def transcript_stamp(self, conv_id: str):
+        return None
+
+    def load_quota(self) -> QuotaInfo | None:
+        return QuotaInfo(model="fake", five_hour_remaining_pct=50.0, weekly_remaining_pct=None, updated_at=None)
+
+    def new_argv(self, session_id: str | None = None) -> list[str]:
+        return ["fake-cli"]
+
+    def resume_argv(self, conv_id: str) -> list[str]:
+        return ["fake-cli", "--resume", conv_id]
+
+    def child_env(self, base=None) -> dict[str, str]:
+        return dict(os.environ if base is None else base)
+
+    def clean_user_text(self, raw: str) -> str:
+        return raw
+
+
+# Option values the fake tmux reports back, keyed by the full option name the launcher asks for.
+_OPTION_VALUES = {
+    "win": "@1", "left": "%0", "center": "%1", "right": "%2", "composer": "%3",
+    "left_w": "26", "right_w": "26", "win_w": "120", "composer_h": "5", "conv": "", "last_used": "0",
+}
+_TMUX_VALUES = {FAKE_TMUX.opt(name): value for name, value in _OPTION_VALUES.items()}
+
+
+class Recorder:
+    """Stands in for both tmux runners: records each argv and answers with plausible output."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self._next_pane = 10
+
+    def runner(self, argv: list[str]):
+        self.calls.append(argv)
+        args = argv[3:]
+        out = ""
+        if "-P" in args:
+            self._next_pane += 1
+            out = f"%{self._next_pane}"
+        elif args[0] == "display-message" and "-p" in args:
+            fmt = args[-1]
+            if "#{pane_in_mode}" in fmt:
+                out = "0"
+            elif "#{window_width}" in fmt:
+                out = "120"
+            elif "#{window_height}" in fmt:
+                out = "35"
+            elif "#{window_id}" in fmt:
+                out = "@1"
+            else:
+                out = "\t".join(_TMUX_VALUES.get(token, "") for token in re.findall(r"#\{([^}]+)\}", fmt))
+        elif args[0] == "show-options":
+            out = _TMUX_VALUES.get(args[-1], "")
+        elif args[0] == "list-panes":
+            if "-s" in args:
+                out = f"%1\t@1\t0\tabcdef12-0000\t100\n%2\t@1\t0\t\t0\n%3\t@1\t0\t\t0"
+            elif "#{pane_left}" in args[-1]:
+                out = "%0 0\n%1 27\n%2 95"
+            else:
+                out = "%0 26 1 30\n%1 68 0 30\n%2 26 0 30\n%3 68 0 5"
+        return type("Proc", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+
+    def input_runner(self, argv: list[str], data: str):
+        self.calls.append([*argv, f"<stdin:{data}>"])
+        return type("Proc", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+
+def _leaked(argv: list[str]) -> list[str]:
+    """Arguments that carry an agy name where the injected provider should have supplied its own."""
+    bad = []
+    for arg in argv:
+        if "agy-tui" in arg or "AGY_TUI_IN_TMUX" in arg:  # pane command strings: bin name and marker, see module docstring
+            continue
+        if "agy" in arg.lower():
+            bad.append(arg)
+    return bad
 
 
 class RegistryTests(unittest.TestCase):
@@ -23,6 +167,124 @@ class RegistryTests(unittest.TestCase):
             get_provider("nope")
         self.assertIn("'nope'", str(caught.exception))
         self.assertIn("agy", str(caught.exception))
+
+    def test_fake_provider_satisfies_the_protocol(self) -> None:
+        self.assertIsInstance(FakeProvider(), Provider)
+
+
+class TmuxNameTests(unittest.TestCase):
+    def test_option_names_come_from_the_prefix(self) -> None:
+        self.assertEqual(FAKE_TMUX.opt("conv"), "@fake_conv")
+        self.assertEqual(FAKE_TMUX.opt("left_w"), "@fake_left_w")
+        self.assertEqual(AGY_TMUX.opt("conv"), "@agy_conv")
+
+    def test_tmux_wrapper_takes_socket_session_and_buffer_from_its_names(self) -> None:
+        recorder = Recorder()
+        tmux = tl.Tmux(runner=recorder.runner, input_runner=recorder.input_runner, names=FAKE_TMUX)
+        self.assertEqual(tmux.socket, "fake-sock")
+        self.assertTrue(tmux.has_session())
+        self.assertEqual(recorder.calls[-1], ["tmux", "-L", "fake-sock", "has-session", "-t", "fake-desk"])
+        tmux.load_buffer("text")
+        self.assertEqual(recorder.calls[-1][3:6], ["load-buffer", "-b", "fake-composer"])
+
+
+class LeakTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.recorder = Recorder()
+        self.tmux = tl.Tmux(runner=self.recorder.runner, input_runner=self.recorder.input_runner, names=FAKE_TMUX)
+        self.state = self.tmp / "active.json"
+        self.layout = self.tmp / "layout.json"
+        self.prefs = self.tmp / "workspaces.json"
+        patch = mock.patch.object(tl, "load_conversations", side_effect=lambda *a, **k: list(CONVS))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _all_argv(self) -> list[list[str]]:
+        return [call for call in self.recorder.calls if call and call[0] == "tmux"]
+
+    def test_a_full_workspace_lifecycle_uses_only_the_injected_names(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs)
+        tl.ensure_workspace(self.tmux, 120, 35, 15, self.state, self.layout, self.prefs, provider=FakeProvider())
+        tl.sync_collapsed_status(self.tmux)
+        tl.toggle_pane(self.tmux, "left")
+        tl.toggle_pane(self.tmux, "composer")
+        tl.reset_pane_widths(self.tmux, total_cols=120, layout_path=self.layout)
+        tl.save_current_tmux_widths(self.tmux, self.layout)
+
+        calls = self._all_argv()
+        self.assertTrue(calls)
+        for argv in calls:
+            self.assertEqual(argv[2], "fake-sock", argv)
+            self.assertEqual(_leaked(argv), [], argv)
+        joined = [arg for argv in calls for arg in argv]
+        self.assertIn("fake-desk", joined)
+        self.assertIn("@fake_win", joined)
+        self.assertIn("@fake_center", joined)
+        self.assertNotIn("agy-desktop", joined)
+
+    def test_the_bridge_and_composer_send_use_the_injected_names(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs)
+        self.recorder.calls.clear()
+        bridge = tl.TmuxBridge(self.tmux, self.state, "%1", provider=FakeProvider())
+        bridge.switch(CONVS[1], ALL_WORKSPACES, [conv.conversation_id for conv in CONVS])
+        cp.send_prompt_to_center(self.tmux, "hello", submit_delay=0)
+
+        calls = self._all_argv()
+        for argv in calls:
+            self.assertEqual(_leaked(argv), [], argv)
+        joined = [arg for argv in calls for arg in argv]
+        self.assertIn("fake-composer", joined)  # paste buffer for the composer send
+        self.assertIn("@fake_last_used", joined)
+        self.assertFalse(any(arg == "agy-composer" for arg in joined))
+
+    def test_state_config_and_layout_paths_follow_the_provider(self) -> None:
+        fake = FakeProvider()
+        self.assertEqual(default_state_path(fake), FAKE_DIR / "state" / "active.json")
+        self.assertEqual(default_layout_path(fake), FAKE_DIR / "state" / "layout.json")
+        self.assertEqual(default_workspaces_path(fake), FAKE_DIR / "config" / "workspaces.json")
+        for path in (default_state_path(fake), default_layout_path(fake), default_workspaces_path(fake)):
+            self.assertNotIn("agy", str(path))
+
+    def test_the_composer_hint_and_the_right_pane_use_the_injected_labels(self) -> None:
+        text, _cursor = cp.render_composer(cp.ComposerState(), 80, 6, now=0.0, labels=FAKE_LABELS)
+        self.assertIn("^G→fake", text)
+        self.assertNotIn("agy", text)
+
+        state = ViewState(labels=FAKE_LABELS, quota=FakeProvider().load_quota(), pinned=CONVS[0])
+        state.transcript = ([], ContextStats(conversation_id="abcdef12-0000"))
+        frame = ui_mod.render_pane("right", state, 60, 30)
+        self.assertIn("Quota (fake.json)", frame)
+        self.assertIn("Fake status", frame)
+        self.assertNotIn("agy", frame.lower())
+
+    def test_app_launches_the_injected_cli_and_names_its_state_file(self) -> None:
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        app = app_mod.App(interval=15.0, fd=slave, provider=FakeProvider(), tmux=self.tmux)
+        self.assertEqual(app.state_path, FAKE_DIR / "state" / "active.json")
+        self.assertEqual(app.state.labels, FAKE_LABELS)
+        self.assertIs(app._tmux_client(), self.tmux)
+
+        with mock.patch.object(app_mod.subprocess, "run") as run, \
+                mock.patch.object(app_mod.App, "_leave_screen"), mock.patch.object(app_mod.App, "_enter_screen"):
+            app.state.conversations = list(CONVS)
+            app.state.workspaces = [ALL_WORKSPACES, "/w/one"]
+            app._activate(None)
+            app._activate(CONVS[0])
+        self.assertEqual(run.call_args_list[0][0][0], ["fake-cli"])
+        self.assertEqual(run.call_args_list[1][0][0], ["fake-cli", "--resume", "abcdef12-0000"])
+
+    def test_gtk_child_env_drops_the_injected_in_tmux_marker(self) -> None:
+        with mock.patch.dict(os.environ, {"FAKE_IN_TMUX": "1", "TMUX": "x"}, clear=True):
+            env = gh._child_env("#000000", FakeProvider())
+        self.assertFalse(any(item.startswith("FAKE_IN_TMUX=") for item in env))
+        self.assertFalse(any(item.startswith("TMUX=") for item in env))
 
 
 if __name__ == "__main__":

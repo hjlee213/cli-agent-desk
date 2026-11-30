@@ -106,7 +106,7 @@ def launch_tmux_workspace(
     except (TmuxError, ValueError) as exc:
         print(f"agy-tui: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
-    argv = attach_argv(socket=tmux.socket)
+    argv = attach_argv(socket=tmux.socket, session=tmux.names.session)
     exec_fn(argv[0], argv, attach_env())
     return True  # pragma: no cover - exec_fn replaces the process
 

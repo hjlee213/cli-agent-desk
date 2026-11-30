@@ -12,9 +12,16 @@ import os
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from ._storage import atomic_write_json, cache_dir
+from ._storage import atomic_write_json
+from .providers import Provider, get_provider
 
-DEFAULT_LAYOUT_PATH = cache_dir() / "agy-tui" / "layout.json"
+
+def default_layout_path(provider: Provider | None = None) -> Path:
+    """``layout.json`` inside the provider's state directory (agy's by default)."""
+    return (get_provider() if provider is None else provider).state_dir / "layout.json"
+
+
+DEFAULT_LAYOUT_PATH = default_layout_path()
 
 
 @dataclass(frozen=True)

@@ -14,10 +14,17 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ._storage import atomic_write_json, cache_dir
+from ._storage import atomic_write_json
+from .providers import Provider, get_provider
 from .providers.agy import resolve_new_conversation  # noqa: F401  (agy discovery, re-exported)
 
-DEFAULT_STATE_PATH = cache_dir() / "agy-tui" / "active.json"
+
+def default_state_path(provider: Provider | None = None) -> Path:
+    """``active.json`` inside the provider's state directory (agy's by default)."""
+    return (get_provider() if provider is None else provider).state_dir / "active.json"
+
+
+DEFAULT_STATE_PATH = default_state_path()
 
 
 @dataclass(frozen=True)

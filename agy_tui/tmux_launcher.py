@@ -21,8 +21,10 @@ from .data import ConversationSummary, existing_dir
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .providers import Provider, get_provider
 from .providers.agy import AGY_TMUX
+from .providers.base import TmuxNames
 from .ui import RESIZE_STEP
 
+# Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
 TMUX_SOCKET = AGY_TMUX.socket
 SESSION_NAME = AGY_TMUX.session
 PANE_ENV = AGY_TMUX.in_tmux_env
@@ -182,15 +184,17 @@ def _default_input_runner(argv: list[str], data: str) -> "subprocess.CompletedPr
 
 
 class Tmux:
-    """Thin wrapper that always addresses the private agy-tui socket."""
+    """Thin wrapper that always addresses one private tmux socket: ``names.socket`` unless ``socket`` is given."""
 
     def __init__(
         self,
         runner: Runner | None = None,
-        socket: str = TMUX_SOCKET,
+        socket: str | None = None,
         input_runner: InputRunner | None = None,
+        names: TmuxNames = AGY_TMUX,
     ) -> None:
-        self.socket = socket
+        self.names = names
+        self.socket = names.socket if socket is None else socket
         self._runner = runner or _default_runner
         self._input_runner = input_runner or _default_input_runner
 
@@ -210,14 +214,16 @@ class Tmux:
         out = proc.stdout or ""
         return out.rstrip("\n") if raw else out.strip()
 
-    def load_buffer(self, text: str, buffer_name: str = COMPOSER_BUFFER_NAME) -> None:
-        """Store ``text`` in the named tmux buffer; it is passed on stdin, so no shell quoting is involved."""
+    def load_buffer(self, text: str, buffer_name: str | None = None) -> None:
+        """Store ``text`` in the named tmux buffer (default: the composer's); it is passed on stdin, so no shell quoting is involved."""
+        buffer_name = self.names.composer_buffer if buffer_name is None else buffer_name
         proc = self._input_runner(self.argv("load-buffer", "-b", buffer_name, "-"), text)
         if proc.returncode != 0:
             detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
             raise TmuxError(f"tmux load-buffer failed: {detail}")
 
-    def has_session(self, name: str = SESSION_NAME) -> bool:
+    def has_session(self, name: str | None = None) -> bool:
+        name = self.names.session if name is None else name
         return self._runner(self.argv("has-session", "-t", name)).returncode == 0
 
     def kill_server(self) -> bool:
@@ -244,7 +250,7 @@ class Tmux:
 def reset_pane_widths(
     tmux: Tmux,
     total_cols: int | None = None,
-    session: str = SESSION_NAME,
+    session: str | None = None,
     layout_path: Path | None = None,
 ) -> tuple[int, int, int]:
     """Set the three panes back to the default 26% / 48% / 26% widths; returns the new widths.
@@ -256,6 +262,7 @@ def reset_pane_widths(
     its target width. A given ``layout_path`` is cleared too, so the defaults stick
     on the next launch.
     """
+    session = tmux.names.session if session is None else session
     columns: dict[int, str] = {}
     for line in tmux.run("list-panes", "-t", session, "-F", "#{pane_id} #{pane_left}").splitlines():
         pane_id, left = line.split()
@@ -324,18 +331,18 @@ def apply_saved_tmux_widths(
     saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
     if saved.left_width is None and saved.right_width is None:
         if meta.win_w is not None and meta.win_w != window_w:
-            tmux.run("set-option", "-t", SESSION_NAME, "@agy_win_w", str(window_w))
+            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
         return None
     left_w, centre_w, right_w = layout_widths(window_w, saved)
     if meta.win_w != window_w:
-        tmux.run("set-option", "-t", SESSION_NAME, "@agy_win_w", str(window_w))
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
     if (panes[meta.left].width, panes[meta.right].width) == (left_w, right_w):
         return left_w, centre_w, right_w
     tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
     tmux.run("resize-pane", "-t", meta.right, "-x", str(right_w))
     tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
-    tmux.run("set-option", "-t", SESSION_NAME, "@agy_left_w", str(left_w))
-    tmux.run("set-option", "-t", SESSION_NAME, "@agy_right_w", str(right_w))
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("left_w"), str(left_w))
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("right_w"), str(right_w))
     return left_w, centre_w, right_w
 
 
@@ -371,31 +378,30 @@ class PaneInfo:
     height: int = 0
 
 
-WORKSPACE_OPTIONS = ("@agy_win", "@agy_left", "@agy_center", "@agy_right", "@agy_left_w", "@agy_right_w")
-OPTIONAL_WORKSPACE_OPTIONS = ("@agy_win_w", "@agy_composer", "@agy_composer_h")
-
-
 def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
     """All workspace options in one tmux call; an unset option is a clear error naming the first one missing."""
-    options = (*WORKSPACE_OPTIONS, *OPTIONAL_WORKSPACE_OPTIONS)
+    opt = tmux.names.opt
+    required = (opt("win"), opt("left"), opt("center"), opt("right"), opt("left_w"), opt("right_w"))
+    optional = (opt("win_w"), opt("composer"), opt("composer_h"))
+    options = (*required, *optional)
     fmt = "\t".join("#{" + name + "}" for name in options)
     # raw keeps empty edge fields, which run() would otherwise strip and shift the rest.
-    fields = tmux.run("display-message", "-p", "-t", SESSION_NAME, fmt, raw=True).split("\t")
+    fields = tmux.run("display-message", "-p", "-t", tmux.names.session, fmt, raw=True).split("\t")
     values = dict(zip(options, fields + [""] * len(options)))
-    for name in WORKSPACE_OPTIONS:
+    for name in required:
         if not values[name]:
             raise TmuxError(f"workspace option {name} is not set; start the workspace with agy-tui")
-    raw_win_w = values["@agy_win_w"]
-    raw_composer_h = values["@agy_composer_h"]
+    raw_win_w = values[opt("win_w")]
+    raw_composer_h = values[opt("composer_h")]
     return WorkspaceMeta(
-        window=values["@agy_win"],
-        left=values["@agy_left"],
-        center=values["@agy_center"],
-        right=values["@agy_right"],
-        left_w=int(values["@agy_left_w"]),
-        right_w=int(values["@agy_right_w"]),
+        window=values[opt("win")],
+        left=values[opt("left")],
+        center=values[opt("center")],
+        right=values[opt("right")],
+        left_w=int(values[opt("left_w")]),
+        right_w=int(values[opt("right_w")]),
         win_w=int(raw_win_w) if raw_win_w.isdigit() else None,
-        composer=values["@agy_composer"] or None,
+        composer=values[opt("composer")] or None,
         composer_h=int(raw_composer_h) if raw_composer_h.isdigit() else COMPOSER_HEIGHT,
     )
 
@@ -453,7 +459,7 @@ def _settle(tmux: Tmux, meta: WorkspaceMeta, widths: dict[str, int], window_w: i
 def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneInfo], window_w: int) -> None:
     pane = meta.pane(side)
     width = panes[pane].width
-    tmux.run("set-option", "-t", SESSION_NAME, f"@agy_{side}_w", str(width))
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt(f"{side}_w"), str(width))
     if panes[pane].active:
         tmux.run("select-pane", "-t", meta.center)
     kept = {other: panes[meta.pane(other)].width for other in SIDE_PANES
@@ -482,11 +488,11 @@ def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, 
 def _toggle_composer(tmux: Tmux, meta: WorkspaceMeta, panes: dict[str, PaneInfo]) -> None:
     """Hide or show the composer under the centre pane; a hidden composer keeps running in its own window."""
     if not meta.composer:
-        raise TmuxError("workspace option @agy_composer is not set; restart agy-tui")
+        raise TmuxError(f"workspace option {tmux.names.opt('composer')} is not set; restart agy-tui")
     if meta.composer in panes:
         composer = panes[meta.composer]
         if composer.height > 0:
-            tmux.run("set-option", "-t", SESSION_NAME, "@agy_composer_h", str(composer.height))
+            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("composer_h"), str(composer.height))
         if composer.active:
             tmux.run("select-pane", "-t", meta.center)
         tmux.run("break-pane", "-d", "-s", meta.composer, "-n", "hidden-composer")
@@ -542,13 +548,13 @@ def sync_collapsed_status(tmux: Tmux, meta: WorkspaceMeta | None = None) -> None
     left_hidden = meta.left not in panes
     right_hidden = meta.right not in panes
     if not left_hidden and not right_hidden:
-        tmux.run("set-option", "-t", SESSION_NAME, "status", "off")
+        tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         return
-    tmux.run("set-option", "-t", SESSION_NAME, "status", "on")
+    tmux.run("set-option", "-t", tmux.names.session, "status", "on")
     left_text = "#[reverse] ◀ Sidebar #[noreverse] " if left_hidden else " [« Left] "
     right_text = "#[reverse] Context ▶ #[noreverse]" if right_hidden else " [Right »] "
-    tmux.run("set-option", "-t", SESSION_NAME, "status-left", left_text)
-    tmux.run("set-option", "-t", SESSION_NAME, "status-right", right_text)
+    tmux.run("set-option", "-t", tmux.names.session, "status-left", left_text)
+    tmux.run("set-option", "-t", tmux.names.session, "status-right", right_text)
 
 
 def tmux_available() -> bool:
@@ -587,22 +593,22 @@ def create_workspace(
     saved = read_layout(layout_path) if layout_path is not None else None
     left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
-    left = tmux.run("new-session", "-d", "-s", SESSION_NAME, "-x", str(cols), "-y", str(rows),
+    left = tmux.run("new-session", "-d", "-s", tmux.names.session, "-x", str(cols), "-y", str(rows),
                     "-c", home, "-P", "-F", "#{pane_id}")
     try:
         tmux.run("set-option", "-s", "escape-time", "10")
         tmux.run("set-option", "-s", "focus-events", "on")
-        tmux.run("set-option", "-t", SESSION_NAME, "mouse", "on")
-        tmux.run("set-option", "-t", SESSION_NAME, "status", "off")
-        tmux.run("set-option", "-w", "-t", SESSION_NAME, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", SESSION_NAME, "pane-active-border-style", "fg=cyan")
+        tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
+        tmux.run("set-option", "-t", tmux.names.session, "status", "off")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", "fg=cyan")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
         center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
                           "-P", "-F", "#{pane_id}", center_command(conv_id, start))
-        tmux.run("set-option", "-p", "-t", center, "@agy_conv", conv_id or "")
-        tmux.run("set-option", "-p", "-t", center, "@agy_last_used", str(int(time.time())))
+        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id or "")
+        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
         _configure_center_pane(tmux, center)
         right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
@@ -629,7 +635,7 @@ def create_workspace(
 def _discard_session(tmux: Tmux) -> None:
     """Best-effort removal of the workspace session after a failed build; the original error still propagates."""
     try:
-        tmux.run("kill-session", "-t", SESSION_NAME)
+        tmux.run("kill-session", "-t", tmux.names.session)
     except TmuxError:
         pass
 
@@ -641,15 +647,15 @@ def toggle_command(target: str, socket: str) -> str:
 
 def _configure_status_bar(tmux: Tmux) -> None:
     """Static status options; the text and on/off state are set by ``sync_collapsed_status``."""
-    tmux.run("set-option", "-t", SESSION_NAME, "status-style", "bg=default,fg=default")
-    tmux.run("set-option", "-t", SESSION_NAME, "status-justify", "centre")
-    tmux.run("set-option", "-t", SESSION_NAME, "status-left-length", "40")
-    tmux.run("set-option", "-t", SESSION_NAME, "status-right-length", "40")
-    tmux.run("set-option", "-w", "-t", SESSION_NAME, "window-status-separator", "")
+    tmux.run("set-option", "-t", tmux.names.session, "status-style", "bg=default,fg=default")
+    tmux.run("set-option", "-t", tmux.names.session, "status-justify", "centre")
+    tmux.run("set-option", "-t", tmux.names.session, "status-left-length", "40")
+    tmux.run("set-option", "-t", tmux.names.session, "status-right-length", "40")
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "window-status-separator", "")
     # The window list is the only thing in the centre of the bar, so the hint lives there.
     # Hidden conversation windows stay blank so the hint is not repeated for each of them.
-    tmux.run("set-option", "-w", "-t", SESSION_NAME, "window-status-format", "")
-    tmux.run("set-option", "-w", "-t", SESSION_NAME, "window-status-current-format", STATUS_HINT)
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "window-status-format", "")
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "window-status-current-format", STATUS_HINT)
 
 
 def _record_workspace(
@@ -666,21 +672,21 @@ def _record_workspace(
     """Session user options that let later invocations find the panes and their last widths."""
     window = tmux.run("display-message", "-p", "-t", left, "#{window_id}")
     options: list[tuple[str, str]] = [
-        ("@agy_win", window),
-        ("@agy_left", left),
-        ("@agy_center", center),
-        ("@agy_right", right),
-        ("@agy_left_w", str(left_w)),
-        ("@agy_right_w", str(right_w)),
+        (tmux.names.opt("win"), window),
+        (tmux.names.opt("left"), left),
+        (tmux.names.opt("center"), center),
+        (tmux.names.opt("right"), right),
+        (tmux.names.opt("left_w"), str(left_w)),
+        (tmux.names.opt("right_w"), str(right_w)),
     ]
     if win_w is not None:
-        options.append(("@agy_win_w", str(win_w)))
+        options.append((tmux.names.opt("win_w"), str(win_w)))
     if composer is not None:
-        options.append(("@agy_composer", composer))
+        options.append((tmux.names.opt("composer"), composer))
     if composer_h is not None:
-        options.append(("@agy_composer_h", str(composer_h)))
+        options.append((tmux.names.opt("composer_h"), str(composer_h)))
     for name, value in options:
-        tmux.run("set-option", "-t", SESSION_NAME, name, value)
+        tmux.run("set-option", "-t", tmux.names.session, name, value)
 
 
 def _bind_toggles(tmux: Tmux) -> None:
@@ -743,7 +749,7 @@ def _configure_scrollbars(tmux: Tmux) -> None:
 def _configure_copy_mode(tmux: Tmux) -> None:
     """Keep mouse drag selections highlighted, copy on release, and wire touch-scroll toggle."""
     tmux.run("set-option", "-s", "set-clipboard", "on")
-    tmux.run("set-option", "-t", SESSION_NAME, "@agy_touch_scroll", "0")
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("touch_scroll"), "0")
     copy_cmd = detect_clipboard_command()
     if copy_cmd:
         try:
@@ -753,11 +759,12 @@ def _configure_copy_mode(tmux: Tmux) -> None:
             if "option" not in str(exc).lower():
                 raise
 
+    touch = tmux.names.opt("touch_scroll")
     toggle_touch_cmd = (
-        f'if-shell -F "#{{==:#{{@agy_touch_scroll}},1}}" '
-        f'"set-option -t {SESSION_NAME} @agy_touch_scroll 0 ; '
+        f'if-shell -F "#{{==:#{{{touch}}},1}}" '
+        f'"set-option -t {tmux.names.session} {touch} 0 ; '
         f"display-message 'Touch mode: Select (drag to select & copy)'\" "
-        f'"set-option -t {SESSION_NAME} @agy_touch_scroll 1 ; '
+        f'"set-option -t {tmux.names.session} {touch} 1 ; '
         f"display-message 'Touch mode: Scroll (drag to scroll)'\""
     )
     for key in TOUCH_SCROLL_KEYS:
@@ -767,7 +774,7 @@ def _configure_copy_mode(tmux: Tmux) -> None:
         "bind-key", "-T", "root", "MouseDrag1Pane",
         'if-shell -F -t = "#{||:#{pane_in_mode},#{mouse_any_flag}}" '
         '"send-keys -M" '
-        '"if-shell -F -t = \'#{==:#{@agy_touch_scroll},1}\' \'copy-mode -S\' \'copy-mode -M\'"',
+        f'"if-shell -F -t = \'#{{==:#{{{touch}}},1}}\' \'copy-mode -S\' \'copy-mode -M\'"',
     )
 
     for event, selector in (("DoubleClick1Pane", "select-word"), ("TripleClick1Pane", "select-line")):
@@ -780,7 +787,7 @@ def _configure_copy_mode(tmux: Tmux) -> None:
     for table in COPY_MODE_TABLES:
         tmux.run(
             "bind-key", "-T", table, "MouseDrag1Pane",
-            'select-pane ; if-shell -F "#{==:#{@agy_touch_scroll},1}" '
+            f'select-pane ; if-shell -F "#{{==:#{{{touch}}},1}}" '
             '"send-keys -X scroll-to-mouse" "send-keys -X begin-selection"',
         )
         tmux.run(
@@ -819,10 +826,12 @@ def load_conversations(limit: int = 200, *, provider: Provider | None = None) ->
     return (get_provider() if provider is None else provider).list_conversations(limit=limit)
 
 
-def initial_target(conversations: list[ConversationSummary]) -> tuple[str | None, str, str]:
+def initial_target(
+    conversations: list[ConversationSummary], new_title: str = NEW_TITLE,
+) -> tuple[str | None, str, str]:
     """Most recent conversation (or a fresh session in home): (conversation_id, workspace, title)."""
     if not conversations:
-        return None, str(Path.home()), NEW_TITLE
+        return None, str(Path.home()), new_title
     newest = conversations[0]
     return newest.conversation_id, newest.workspace_path, newest.title
 
@@ -841,7 +850,7 @@ def ensure_workspace(
     if tmux.has_session():
         return False
     conversations = load_conversations(provider=provider)
-    conv_id, workspace, title = initial_target(conversations)
+    conv_id, workspace, title = initial_target(conversations, tmux.names.new_title)
     write_active_state(
         ActiveState(
             conversation_id=conv_id,
@@ -856,8 +865,8 @@ def ensure_workspace(
     return True
 
 
-def attach_argv(socket: str = TMUX_SOCKET) -> list[str]:
-    return ["tmux", "-L", socket, "attach-session", "-t", SESSION_NAME]
+def attach_argv(socket: str = TMUX_SOCKET, session: str = SESSION_NAME) -> list[str]:
+    return ["tmux", "-L", socket, "attach-session", "-t", session]
 
 
 def attach_env(base: dict[str, str] | None = None) -> dict[str, str]:
@@ -879,8 +888,9 @@ class ConvPane:
 
 
 def _session_panes(tmux: Tmux) -> list[ConvPane]:
-    out = tmux.run("list-panes", "-s", "-t", SESSION_NAME, "-F",
-                   "#{pane_id}\t#{window_id}\t#{pane_dead}\t#{@agy_conv}\t#{@agy_last_used}")
+    conv, last_used = tmux.names.opt("conv"), tmux.names.opt("last_used")
+    out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
+                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
@@ -890,9 +900,9 @@ def _session_panes(tmux: Tmux) -> list[ConvPane]:
 
 
 def _session_option(tmux: Tmux, name: str) -> str:
-    """A session option such as ``@agy_center``; empty when it is not set."""
+    """A session option by its full name (see ``TmuxNames.opt``); empty when it is not set."""
     try:
-        return tmux.run("show-options", "-v", "-t", SESSION_NAME, name)
+        return tmux.run("show-options", "-v", "-t", tmux.names.session, name)
     except TmuxError:
         return ""
 
@@ -906,7 +916,7 @@ class TmuxBridge:
 
     Every conversation keeps running in its own hidden window. A switch parks the
     current centre pane there and swaps the chosen pane into the centre slot, so
-    its process survives. Panes carry ``@agy_conv`` and ``@agy_last_used`` user
+    its process survives. Panes carry the ``conv`` and ``last_used`` user
     options so a later switch can find a conversation that is still running.
     """
 
@@ -924,17 +934,17 @@ class TmuxBridge:
         else:
             conv_id = None
             recorded_workspace = workspace
-            title = NEW_TITLE
+            title = self.tmux.names.new_title
         cwd = existing_dir(recorded_workspace)
         now_ts = str(int(time.time()))
 
-        current_center = _session_option(self.tmux, "@agy_center") or self.center_pane
+        current_center = _session_option(self.tmux, self.tmux.names.opt("center")) or self.center_pane
         prev_active = read_active_state(self.state_path)
         panes = _session_panes(self.tmux)
         current = next((pane for pane in panes if pane.pane_id == current_center), None)
         if prev_active is not None and prev_active.conversation_id and current is not None and not current.conv_id:
             # A fresh session gets its id from the Right pane after it starts; remember it on the pane.
-            self.tmux.run("set-option", "-p", "-t", current_center, "@agy_conv", prev_active.conversation_id)
+            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("conv"), prev_active.conversation_id)
             current = replace(current, conv_id=prev_active.conversation_id)
 
         write_active_state(
@@ -947,13 +957,13 @@ class TmuxBridge:
             ),
             self.state_path,
         )
-        left = _session_option(self.tmux, "@agy_left")
-        right = _session_option(self.tmux, "@agy_right")
-        composer = _session_option(self.tmux, "@agy_composer")  # pinned under the centre; never swapped or evicted
-        main_window = _session_option(self.tmux, "@agy_win")
+        left = _session_option(self.tmux, self.tmux.names.opt("left"))
+        right = _session_option(self.tmux, self.tmux.names.opt("right"))
+        composer = _session_option(self.tmux, self.tmux.names.opt("composer"))  # pinned under the centre; never swapped or evicted
+        main_window = _session_option(self.tmux, self.tmux.names.opt("win"))
 
         if conv_id is not None and current is not None and not current.dead and current.conv_id == conv_id:
-            self.tmux.run("set-option", "-p", "-t", current_center, "@agy_last_used", now_ts)
+            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
             self.tmux.run("select-pane", "-t", current_center)
             return
 
@@ -963,15 +973,15 @@ class TmuxBridge:
                            and pane.pane_id not in (current_center, left, right, composer)), None)
         if target is not None:
             new_center = target.pane_id
-            self.tmux.run("set-option", "-p", "-t", new_center, "@agy_last_used", now_ts)
+            self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("last_used"), now_ts)
         else:
             new_center = self._start_background_pane(conv_id, cwd, now_ts)
 
         if current is not None and not current.dead:
             # The pane being left was in use until now; stamp it so eviction does not see it as stale.
-            self.tmux.run("set-option", "-p", "-t", current_center, "@agy_last_used", now_ts)
+            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
         self.tmux.run("swap-pane", "-d", "-s", new_center, "-t", current_center)
-        self.tmux.run("set-option", "-t", SESSION_NAME, "@agy_center", new_center)
+        self.tmux.run("set-option", "-t", self.tmux.names.session, self.tmux.names.opt("center"), new_center)
         self.center_pane = new_center
         if current is not None and current.dead:
             self.tmux.run("kill-pane", "-t", current_center)
@@ -980,10 +990,10 @@ class TmuxBridge:
 
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
-        pane_id = self.tmux.run("new-window", "-d", "-t", SESSION_NAME, "-n", bg_name, "-c", cwd,
+        pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", bg_name, "-c", cwd,
                                 "-P", "-F", "#{pane_id}", center_command(conv_id, cwd))
-        self.tmux.run("set-option", "-p", "-t", pane_id, "@agy_conv", conv_id or "")
-        self.tmux.run("set-option", "-p", "-t", pane_id, "@agy_last_used", now_ts)
+        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("conv"), conv_id or "")
+        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
         _configure_center_pane(self.tmux, pane_id)
         return pane_id
 

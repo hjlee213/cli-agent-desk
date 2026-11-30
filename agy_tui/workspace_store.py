@@ -13,10 +13,17 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._storage import atomic_write_json, config_dir
+from ._storage import atomic_write_json
 from .data import ALL_WORKSPACES
+from .providers import Provider, get_provider
 
-DEFAULT_WORKSPACES_PATH = config_dir() / "agy-tui" / "workspaces.json"
+
+def default_workspaces_path(provider: Provider | None = None) -> Path:
+    """``workspaces.json`` inside the provider's config directory (agy's by default)."""
+    return (get_provider() if provider is None else provider).config_dir / "workspaces.json"
+
+
+DEFAULT_WORKSPACES_PATH = default_workspaces_path()
 
 
 @dataclass(frozen=True)

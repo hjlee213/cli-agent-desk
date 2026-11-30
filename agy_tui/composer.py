@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail
 from .providers.base import UiLabels
-from .tmux_launcher import COMPOSER_BUFFER_NAME, SESSION_NAME, Tmux, TmuxError
+from .tmux_launcher import Tmux, TmuxError
 from .ui import BOLD, CYAN, DIM, GREEN, RED, LABELS, char_width, display_width, emit, fit_line, truncate_width
 
 PASTE_START = "\x1b[200~"
@@ -423,9 +423,10 @@ def render_composer(
 
 
 def _center_pane(tmux: Tmux) -> str:
-    center = tmux.run("show-options", "-v", "-t", SESSION_NAME, "@agy_center")
+    center_opt = tmux.names.opt("center")
+    center = tmux.run("show-options", "-v", "-t", tmux.names.session, center_opt)
     if not center:
-        raise TmuxError("workspace option @agy_center is not set; start the workspace with agy-tui")
+        raise TmuxError(f"workspace option {center_opt} is not set; start the workspace with agy-tui")
     return center
 
 
@@ -440,8 +441,8 @@ def send_prompt_to_center(tmux: Tmux, text: str, *, submit_delay: float = 0.05, 
     center = _center_pane(tmux)
     if tmux.run("display-message", "-p", "-t", center, "#{pane_in_mode}") == "1":
         tmux.run("copy-mode", "-q", "-t", center)
-    tmux.load_buffer(text, buffer_name=COMPOSER_BUFFER_NAME)
-    tmux.run("paste-buffer", "-p", "-d", "-r", "-b", COMPOSER_BUFFER_NAME, "-t", center)
+    tmux.load_buffer(text)
+    tmux.run("paste-buffer", "-p", "-d", "-r", "-b", tmux.names.composer_buffer, "-t", center)
     if submit_delay > 0:
         time.sleep(submit_delay)
     tmux.run("send-keys", "-t", center, "Enter")

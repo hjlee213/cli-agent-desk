@@ -2,7 +2,7 @@
 
 One loop serves three modes:
 
-* ``standalone`` - the full screen; ``agy`` runs inline with the terminal restored.
+* ``standalone`` - the full screen; the provider's CLI (``agy`` by default) runs inline with the terminal restored.
 * ``left`` - the tmux sidebar; switching conversations goes through ``bridge``,
   which rewrites the shared state file and respawns the centre pane.
 * ``right`` - the tmux context monitor, pinned to the conversation in the shared
@@ -29,8 +29,8 @@ from subprocess import DEVNULL
 from typing import Callable, Protocol
 
 from .active_state import (
-    DEFAULT_STATE_PATH,
     ActiveState,
+    default_state_path,
     read_active_state,
     resolve_new_conversation,
     write_active_state,
@@ -213,7 +213,7 @@ def build_pane_snapshot(
     reload_state(state, provider)
     state.now = datetime.now(timezone.utc)
     if pane == "right":
-        active = read_active_state(state_path or DEFAULT_STATE_PATH) or ActiveState()
+        active = read_active_state(state_path or default_state_path(provider)) or ActiveState()
         state.pinned = pinned_for(active, state.conversations)
         if state.pinned is None:
             state.pinned_note = "Waiting for a new conversation…"
@@ -261,7 +261,7 @@ class App:
         self.bridge = bridge
         self.provider = _resolve(provider)
         self._tmux = tmux
-        self.state_path = state_path or DEFAULT_STATE_PATH
+        self.state_path = state_path or default_state_path(self.provider)
         # None keeps widths in memory only; the CLI always passes the real layout file.
         self.layout_path = layout_path
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
@@ -923,7 +923,7 @@ class App:
 
     def _tmux_client(self) -> Tmux:
         if self._tmux is None:
-            self._tmux = Tmux()
+            self._tmux = Tmux(names=self.provider.tmux)
         return self._tmux
 
     def _resize_tmux_pane(self, key: str) -> None:
@@ -1096,7 +1096,7 @@ class App:
         except (OSError, RuntimeError) as exc:
             self._notify(f"switch failed: {exc}")
             return
-        title = item.title if item is not None else "new agy session"
+        title = item.title if item is not None else self.provider.tmux.new_title
         self._notify(f"centre pane: {title}")
 
     def _run_agy(self, args: list[str], workspace: str) -> None:
@@ -1157,7 +1157,7 @@ class App:
         except OSError as exc:
             self._notify(f"could not open window: {exc.strerror or exc}")
             return
-        self._notify(f"opened agy in a new window ({Path(cwd).name})")
+        self._notify(f"opened {self.provider.name} in a new window ({Path(cwd).name})")
 
     def _notify(self, text: str) -> None:
         self.state.message = text
