@@ -9,7 +9,6 @@ Designed for terminal and tablet/desktop environments (including Termux + X11 / 
 - **Three-Pane `tmux` Workspace (Default)**
   - **Left Pane**: Workspace/project dropdown filter, `+ New Conversation` action, search (`/`), and saved conversations read safely (read-only) from `~/.gemini/antigravity-cli/conversation_summaries.db`.
   - **Center Pane**: Live `agy` / `agy -r <conversation-id>` session. Selecting a conversation on the left moves its session into the center pane and moves focus straight to `agy`.
-  - **Pinned Composer (`F5` / `Alt+4`)**: a 5-row multiline prompt box stays at the bottom of the center column, so it is still there when you scroll the `agy` conversation up. Type a prompt and press `Enter` to paste it into the live center session (`Alt+Enter` or `Ctrl+J` adds a line, `↑`/`↓` recall earlier prompts, `Ctrl+G` jumps to `agy`). The prompt goes through its own tmux paste buffer (`agy-composer`), so your own tmux buffers are never touched. Text is kept if a send fails. `F5` hides it and shows it again; while hidden it keeps running.
   - **Switching keeps sessions alive**: the conversation you leave keeps running `agy` in a hidden background window, and up to **8** other conversations stay alive this way. Switching back resumes that same live pane with its scrollback, rather than starting `agy` again. When more than 8 are parked, the least recently used are closed, and conversations `agy` is not running are closed first.
   - **Right Pane**: Context Monitor polling `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` every **15 seconds** (and immediately on session switch) to display model name, run status, context usage bar (`input_tokens + cache_read_tokens` vs. estimated context window), token breakdown, step count, and optional quota info from `~/.cache/ai-usage/agy.json`.
   - **Isolated Socket**: Runs on a dedicated tmux socket (`tmux -L agy-tui`, session `agy-desktop`) without modifying `~/.tmux.conf` or interfering with other tmux sessions.
@@ -105,12 +104,6 @@ The path box keeps your text when a path is missing or not a directory, so you c
 | Collapse / expand Left | `F2` / `Alt+1` | Click `[«]` / `◀ Sidebar` |
 | Collapse / expand Right | `F3` / `Alt+2` | Click `[»]` / `Context ▶` |
 | Zen mode (both sides) | `F4` / `Alt+0` | — |
-| Show / hide the pinned Composer | `F5` / `Alt+4` | — |
-| Send prompt from Composer to `agy` | `Enter` (in the Composer) | — |
-| New line in Composer | `Alt+Enter` / `Ctrl+J` (`Shift+Enter` where the terminal sends it) | Wheel moves the cursor |
-| Recall earlier prompts in Composer | `↑` / `↓` | — |
-| Clear Composer text | `Ctrl+C` (or `Ctrl+U`) | — |
-| Jump from Composer to `agy` | `Ctrl+G` | — |
 | Toggle touch drag mode (Select / Scroll) | `F6` / `Alt+3` | — |
 | Center scroll & copy | `Enter` / `y` / `Esc` (in copy-mode) | Drag / Wheel / Right-edge scrollbar slider |
 | Toggle SGR mouse | `m` | — |
