@@ -78,6 +78,18 @@ class LayoutFileTests(unittest.TestCase):
         self.path.write_text(json.dumps({"left_width": 33, "right_width": 0, "left_delta": -6}), encoding="utf-8")
         self.assertEqual(read_layout(self.path), SavedLayout(left_width=33, left_delta=-6))
 
+    def test_keys_left_by_the_removed_composer_are_ignored_and_dropped_on_write(self) -> None:
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({
+            "left_width": 36, "right_width": 30,
+            "composer": "%3", "composer_h": 5, "composer_height": 5,
+        }), encoding="utf-8")
+        loaded = read_layout(self.path)
+        self.assertEqual(loaded, SavedLayout(left_width=36, right_width=30))
+        write_layout(loaded, self.path)
+        self.assertEqual(set(json.loads(self.path.read_text(encoding="utf-8"))),
+                         {"left_width", "right_width", "left_delta", "right_delta"})
+
     def test_round_trip_keeps_every_field(self) -> None:
         original = SavedLayout(left_width=36, right_width=30, left_delta=3, right_delta=-3)
         write_layout(original, self.path)
