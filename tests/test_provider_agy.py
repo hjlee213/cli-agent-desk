@@ -18,16 +18,15 @@ class AgyProviderTests(unittest.TestCase):
 
     def test_tmux_names_match_the_agy_literals(self) -> None:
         self.assertEqual(
-            (AGY_TMUX.socket, AGY_TMUX.session, AGY_TMUX.in_tmux_env, AGY_TMUX.new_title,
-             AGY_TMUX.composer_buffer, AGY_TMUX.option_prefix),
-            ("agy-tui", "agy-desktop", "AGY_TUI_IN_TMUX", "new agy session", "agy-composer", "agy"),
+            (AGY_TMUX.socket, AGY_TMUX.session, AGY_TMUX.in_tmux_env, AGY_TMUX.new_title, AGY_TMUX.option_prefix),
+            ("agy-tui", "agy-desktop", "AGY_TUI_IN_TMUX", "new agy session", "agy"),
         )
 
     def test_ui_labels_match_the_agy_literals(self) -> None:
         self.assertEqual(
             (AGY_LABELS.provider, AGY_LABELS.quota_title, AGY_LABELS.run_status, AGY_LABELS.cache_read,
-             AGY_LABELS.switch_hint, AGY_LABELS.new_session_title),
-            ("agy", "Quota (agy.json)", "Run status", "Cache read", "^G→agy", "New agy session"),
+             AGY_LABELS.new_session_title),
+            ("agy", "Quota (agy.json)", "Run status", "Cache read", "New agy session"),
         )
         self.assertEqual(
             AGY_LABELS.new_session_hint,

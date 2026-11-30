@@ -21,7 +21,6 @@ class TmuxNames:
     session: str  # workspace session on that server
     in_tmux_env: str  # env var marking panes the launcher started
     new_title: str  # window title for a brand-new conversation
-    composer_buffer: str  # dedicated paste buffer for the composer
     option_prefix: str  # session/pane options are named ``@<prefix>_<name>``
     bin_name: str  # launcher program name the user sees and types (``agy-tui``); pane commands do not use it
 
@@ -36,7 +35,6 @@ class UiLabels:
     quota_title: str  # heading of the quota block in the Right pane
     run_status: str  # label before RUNNING / IDLE
     cache_read: str  # label of the cache-read token row
-    switch_hint: str  # composer hint for the key that moves focus to the centre pane
 
     @property
     def new_session_title(self) -> str:

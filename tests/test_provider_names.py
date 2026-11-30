@@ -35,7 +35,6 @@ FAKE_TMUX = TmuxNames(
     session="fake-desk",
     in_tmux_env="FAKE_IN_TMUX",
     new_title="new fake session",
-    composer_buffer="fake-composer",
     option_prefix="fake",
     bin_name="fake-tui",
 )
@@ -44,7 +43,6 @@ FAKE_LABELS = UiLabels(
     quota_title="Quota (fake.json)",
     run_status="Fake status",
     cache_read="Fake cache",
-    switch_hint="^G→fake",
 )
 FAKE_DIR = Path("/nonexistent/fake-home/fake-tui")  # only paths are computed, nothing is read or written
 CONVS = [

@@ -148,8 +148,8 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         self.assertEqual(self.provider.command, "claude")
         self.assertEqual(
             (self.provider.tmux.socket, self.provider.tmux.session, self.provider.tmux.in_tmux_env,
-             self.provider.tmux.new_title, self.provider.tmux.composer_buffer, self.provider.tmux.option_prefix),
-            ("claude-tui", "claude-desktop", "CLAUDE_TUI_IN_TMUX", "new claude session", "claude-composer", "claude"),
+             self.provider.tmux.new_title, self.provider.tmux.option_prefix),
+            ("claude-tui", "claude-desktop", "CLAUDE_TUI_IN_TMUX", "new claude session", "claude"),
         )
 
     def test_bin_name_is_the_claude_launcher(self) -> None:
@@ -159,9 +159,9 @@ class ProtocolAndRegistryTests(ProviderTestCase):
     def test_ui_labels_and_window_identity(self) -> None:
         labels = self.provider.labels
         self.assertEqual(
-            (labels.provider, labels.quota_title, labels.run_status, labels.cache_read, labels.switch_hint,
+            (labels.provider, labels.quota_title, labels.run_status, labels.cache_read,
              labels.new_session_title),
-            ("claude", "Quota (claude.json)", "Run status", "Cache read", "^G→claude", "New claude session"),
+            ("claude", "Quota (claude.json)", "Run status", "Cache read", "New claude session"),
         )
         self.assertEqual(
             (self.provider.window_title, self.provider.wm_class, self.provider.icon_name),

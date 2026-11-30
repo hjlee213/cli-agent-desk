@@ -28,7 +28,6 @@ CLAUDE_TMUX = TmuxNames(
     session="claude-desktop",
     in_tmux_env="CLAUDE_TUI_IN_TMUX",
     new_title="new claude session",
-    composer_buffer="claude-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
     option_prefix="claude",
     bin_name="claude-tui",
 )
@@ -38,7 +37,6 @@ CLAUDE_LABELS = UiLabels(
     quota_title="Quota (claude.json)",
     run_status="Run status",
     cache_read="Cache read",
-    switch_hint="^G→claude",
 )
 
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "claude.json"

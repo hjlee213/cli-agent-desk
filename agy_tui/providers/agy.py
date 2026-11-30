@@ -31,7 +31,6 @@ AGY_TMUX = TmuxNames(
     session="agy-desktop",
     in_tmux_env="AGY_TUI_IN_TMUX",
     new_title="new agy session",
-    composer_buffer="agy-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
     option_prefix="agy",
     bin_name="agy-tui",
 )
@@ -41,7 +40,6 @@ AGY_LABELS = UiLabels(
     quota_title="Quota (agy.json)",
     run_status="Run status",
     cache_read="Cache read",
-    switch_hint="^G→agy",
 )
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
