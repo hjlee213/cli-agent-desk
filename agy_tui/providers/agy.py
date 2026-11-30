@@ -21,9 +21,19 @@ from typing import TYPE_CHECKING
 
 from .._storage import cache_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
+from .base import TmuxNames
 
 if TYPE_CHECKING:
     from ..active_state import ActiveState
+
+AGY_TMUX = TmuxNames(
+    socket="agy-tui",
+    session="agy-desktop",
+    in_tmux_env="AGY_TUI_IN_TMUX",
+    new_title="new agy session",
+    composer_buffer="agy-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
+    option_prefix="agy",
+)
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DATA_DIR / "conversation_summaries.db"

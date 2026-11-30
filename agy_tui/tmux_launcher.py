@@ -19,17 +19,18 @@ from pathlib import Path
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, agy_env, existing_dir, load_conversations
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
+from .providers.agy import AGY_TMUX
 from .ui import RESIZE_STEP
 
-TMUX_SOCKET = "agy-tui"
-SESSION_NAME = "agy-desktop"
-PANE_ENV = "AGY_TUI_IN_TMUX"
+TMUX_SOCKET = AGY_TMUX.socket
+SESSION_NAME = AGY_TMUX.session
+PANE_ENV = AGY_TMUX.in_tmux_env
 LEFT_PCT = 26
 RIGHT_PCT = 26
 SIDE_MIN = 24
 CENTER_MIN = 20
 MIN_COLUMNS = 2 * SIDE_MIN + CENTER_MIN + 2  # two separator columns
-NEW_TITLE = "new agy session"
+NEW_TITLE = AGY_TMUX.new_title
 MAX_BG_CONVERSATIONS = 8  # conversations kept running in hidden windows besides the centre
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
@@ -43,7 +44,7 @@ SCROLLBAR_TIMEOUT_MS = "2000"
 STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen · F5/M-4 Composer"
 COMPOSER_HEIGHT = 5  # rows of the pinned composer under the centre pane
 COMPOSER_MIN_HEIGHT = 3
-COMPOSER_BUFFER_NAME = "agy-composer"  # dedicated paste buffer, so the user's own tmux buffers are never touched
+COMPOSER_BUFFER_NAME = AGY_TMUX.composer_buffer  # dedicated paste buffer, so the user's own tmux buffers are never touched
 # Root-table keys (no prefix) and status-bar clicks that drive toggle_pane.
 TOGGLE_BINDINGS = (
     ("F2", "left"),
