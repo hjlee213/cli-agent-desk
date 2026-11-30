@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ._storage import atomic_write_json, cache_dir
-from .data import ConversationSummary, parse_time
+from .providers.agy import resolve_new_conversation  # noqa: F401  (agy discovery, re-exported)
 
 DEFAULT_STATE_PATH = cache_dir() / "agy-tui" / "active.json"
 
@@ -57,33 +57,3 @@ def write_active_state(state: ActiveState, path: Path = DEFAULT_STATE_PATH) -> N
     payload = asdict(state)
     payload["known_ids"] = list(state.known_ids)
     atomic_write_json(Path(path), payload, prefix=".active-", replace_fn=os.replace)
-
-
-def resolve_new_conversation(
-    conversations: list[ConversationSummary],
-    state: ActiveState,
-) -> ConversationSummary | None:
-    """Pick the conversation a fresh ``agy`` session created after ``launched_at``.
-
-    Candidates are conversations not in ``known_ids`` and touched at or after
-    ``launched_at``. Ranking prefers the launched workspace, then RUNNING status,
-    then the newest activity.
-    """
-    launched = parse_time(state.launched_at)
-    known = set(state.known_ids)
-    candidates = []
-    for conv in conversations:
-        if conv.conversation_id in known or conv.parent_conversation_id:
-            continue
-        if launched is not None and (conv.last_modified_time is None or conv.last_modified_time < launched):
-            continue
-        candidates.append(conv)
-    if not candidates:
-        return None
-
-    def rank(conv: ConversationSummary) -> tuple[bool, bool, datetime]:
-        same_workspace = bool(state.workspace_path) and conv.workspace_path == state.workspace_path
-        newest = conv.last_modified_time or datetime.min.replace(tzinfo=timezone.utc)
-        return (same_workspace, conv.is_running, newest)
-
-    return max(candidates, key=rank)

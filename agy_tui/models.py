@@ -6,11 +6,13 @@ knows where a conversation came from.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 ALL_WORKSPACES = "ALL"
 DEFAULT_WINDOW = 1_000_000
+_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$")
 
 
 @dataclass(frozen=True)
@@ -60,3 +62,24 @@ class QuotaInfo:
     five_hour_remaining_pct: float | None
     weekly_remaining_pct: float | None
     updated_at: datetime | None
+
+
+def parse_time(value: object) -> datetime | None:
+    """Parse ISO-8601 timestamps (including 'Z' and nanosecond fractions) to aware UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    match = _TIME_RE.match(text)
+    if match:
+        digits = (match.group(3) or "")[:6]
+        frac = f".{(digits + '000000')[:6]}" if digits else ""
+        text = f"{match.group(1)}T{match.group(2)}{frac}{match.group(4)}"
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed

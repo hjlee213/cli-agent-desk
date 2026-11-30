@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import data  # noqa: E402
+from agy_tui.providers import agy as agy_provider  # noqa: E402
 from agy_tui.data import (  # noqa: E402
     ALL_WORKSPACES,
     agy_env,
@@ -381,8 +382,8 @@ class StatsOnlyTranscriptTests(unittest.TestCase):
         self.assertEqual(len(full_messages), 2)
 
     def test_stats_only_skips_the_text_and_tool_helpers(self) -> None:
-        with mock.patch.object(data, "clean_user_text", side_effect=AssertionError("built a message")), \
-                mock.patch.object(data, "_tool_names", side_effect=AssertionError("built a message")):
+        with mock.patch.object(agy_provider, "clean_user_text", side_effect=AssertionError("built a message")), \
+                mock.patch.object(agy_provider, "_tool_names", side_effect=AssertionError("built a message")):
             _messages, stats = load_transcript("c1", brain_dir=self.brain, stats_only=True)
         self.assertTrue(stats.has_data)
 
