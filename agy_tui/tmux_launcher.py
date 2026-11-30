@@ -403,7 +403,7 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
     values = dict(zip(options, fields + [""] * len(options)))
     for name in required:
         if not values[name]:
-            raise TmuxError(f"workspace option {name} is not set; start the workspace with agy-tui")
+            raise TmuxError(f"workspace option {name} is not set; start the workspace with {tmux.names.bin_name}")
     raw_win_w = values[opt("win_w")]
     raw_composer_h = values[opt("composer_h")]
     return WorkspaceMeta(
@@ -501,7 +501,7 @@ def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, 
 def _toggle_composer(tmux: Tmux, meta: WorkspaceMeta, panes: dict[str, PaneInfo]) -> None:
     """Hide or show the composer under the centre pane; a hidden composer keeps running in its own window."""
     if not meta.composer:
-        raise TmuxError(f"workspace option {tmux.names.opt('composer')} is not set; restart agy-tui")
+        raise TmuxError(f"workspace option {tmux.names.opt('composer')} is not set; restart {tmux.names.bin_name}")
     if meta.composer in panes:
         composer = panes[meta.composer]
         if composer.height > 0:

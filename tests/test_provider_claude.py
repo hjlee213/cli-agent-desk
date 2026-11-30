@@ -152,6 +152,10 @@ class ProtocolAndRegistryTests(ProviderTestCase):
             ("claude-tui", "claude-desktop", "CLAUDE_TUI_IN_TMUX", "new claude session", "claude-composer", "claude"),
         )
 
+    def test_bin_name_is_the_claude_launcher(self) -> None:
+        self.assertEqual(self.provider.bin_name, "claude-tui")
+        self.assertEqual(self.provider.tmux.bin_name, "claude-tui")
+
     def test_ui_labels_and_window_identity(self) -> None:
         labels = self.provider.labels
         self.assertEqual(

@@ -577,7 +577,7 @@ def launch_gtk_host(
     def on_spawned(_term: object, pid: int, error: object, *_user: object) -> None:
         if error is not None or pid < 0:
             if error is not None:
-                print(f"agy-tui: failed to spawn terminal child: {error}", file=sys.stderr)
+                print(f"{provider.bin_name}: failed to spawn terminal child: {error}", file=sys.stderr)
             exit_code[0] = 1
             window.destroy()
 

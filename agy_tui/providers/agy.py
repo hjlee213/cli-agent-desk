@@ -33,6 +33,7 @@ AGY_TMUX = TmuxNames(
     new_title="new agy session",
     composer_buffer="agy-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
     option_prefix="agy",
+    bin_name="agy-tui",
 )
 
 AGY_LABELS = UiLabels(
@@ -372,6 +373,7 @@ class AgyProvider:
 
     name = "agy"
     command = "agy"
+    bin_name = AGY_TMUX.bin_name
     tmux = AGY_TMUX
     labels = AGY_LABELS
     window_title = "Antigravity TUI"

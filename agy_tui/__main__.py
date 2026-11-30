@@ -45,8 +45,28 @@ from .ui import render_pane, render_screen
 FALLBACK_SIZE = (120, 35)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agy-tui", description="Three-pane launcher for agent CLI conversations.")
+def _requested_provider(argv: Sequence[str]) -> str:
+    """Provider named by ``--provider`` in ``argv`` (the last one wins, as in argparse), else the default."""
+    name = DEFAULT_PROVIDER
+    for position, token in enumerate(argv):
+        if token == "--provider" and position + 1 < len(argv):
+            name = argv[position + 1]
+        elif token.startswith("--provider="):
+            name = token.partition("=")[2]
+    return name
+
+
+def _bin_name_for(argv: Sequence[str]) -> str:
+    """Launcher name for help, ``--version`` and messages. It is needed before argparse has parsed ``--provider``."""
+    try:
+        return get_provider(_requested_provider(argv)).bin_name
+    except ValueError:  # unknown provider: argparse reports the bad choice itself
+        return get_provider().bin_name
+
+
+def build_parser(bin_name: str | None = None) -> argparse.ArgumentParser:
+    bin_name = get_provider().bin_name if bin_name is None else bin_name
+    parser = argparse.ArgumentParser(prog=bin_name, description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
     mode.add_argument("--pane", choices=("left", "right", "composer"),
@@ -56,9 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--toggle-pane", choices=("left", "right", "zen", "composer"),
                       help="collapse or expand a side pane or the composer of the running workspace (bound to F2-F5 by tmux)")
     mode.add_argument("--kill", action="store_true",
-                      help="shut down the running agy-tui tmux workspace and all its panes")
+                      help=f"shut down the running {bin_name} tmux workspace and all its panes")
     mode.add_argument("--restart", action="store_true",
-                      help="shut down any running agy-tui tmux workspace, then launch a fresh one")
+                      help=f"shut down any running {bin_name} tmux workspace, then launch a fresh one")
     mode.add_argument("--gtk", action="store_true",
                       help="launch inside the touch-native GTK3+VTE terminal window")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
@@ -84,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fg", help="foreground colour for --gtk (e.g. '#000000')")
     parser.add_argument("--icon", help="window icon name for --gtk")
     parser.add_argument("--wm-class", help="window WM_CLASS for --gtk")
-    parser.add_argument("--version", action="version", version=f"agy-tui {__version__}")
+    parser.add_argument("--version", action="version", version=f"{bin_name} {__version__}")
     return parser
 
 
@@ -122,7 +142,7 @@ def launch_tmux_workspace(
         ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
                          workspaces_path=args.workspaces_file, provider=provider)
     except (TmuxError, ValueError) as exc:
-        print(f"agy-tui: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
+        print(f"{provider.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
     argv = attach_argv(socket=tmux.socket, session=tmux.names.session)
     exec_fn(argv[0], argv, attach_env())
@@ -130,8 +150,9 @@ def launch_tmux_workspace(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    argv_list = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser(_bin_name_for(argv_list))
+    args = parser.parse_args(argv_list)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
     provider = get_provider(args.provider)
@@ -141,40 +162,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             toggle_pane(Tmux(socket=args.tmux_socket, names=provider.tmux), args.toggle_pane)
         except (TmuxError, ValueError) as exc:
-            print(f"agy-tui: {exc}", file=sys.stderr)
+            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
             return 1
         return 0
 
     if args.kill:
         if not tmux_available():
-            print("agy-tui: tmux is not installed", file=sys.stderr)
+            print(f"{provider.bin_name}: tmux is not installed", file=sys.stderr)
             return 1
         try:
             stopped = kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
         except TmuxError as exc:
-            print(f"agy-tui: {exc}", file=sys.stderr)
+            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
             return 1
-        print("agy-tui: workspace stopped" if stopped else "agy-tui: no running workspace")
+        print(f"{provider.bin_name}: workspace stopped" if stopped else f"{provider.bin_name}: no running workspace")
         return 0
 
     if args.restart:
         if os.environ.get(provider.tmux.in_tmux_env):
             print(
-                "agy-tui: cannot --restart from inside the workspace; "
-                "run 'agy-tui --kill' first or run 'agy-tui --restart' from an external terminal",
+                f"{provider.bin_name}: cannot --restart from inside the workspace; "
+                f"run '{provider.bin_name} --kill' first or run '{provider.bin_name} --restart' from an external terminal",
                 file=sys.stderr,
             )
             return 1
         if not tmux_available():
-            print("agy-tui: --restart requires tmux", file=sys.stderr)
+            print(f"{provider.bin_name}: --restart requires tmux", file=sys.stderr)
             return 1
         if not _stdin_is_tty():
-            print("agy-tui: --restart needs an interactive terminal", file=sys.stderr)
+            print(f"{provider.bin_name}: --restart needs an interactive terminal", file=sys.stderr)
             return 1
         try:
             kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
         except TmuxError as exc:
-            print(f"agy-tui: {exc}", file=sys.stderr)
+            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
             return 1
         if launch_tmux_workspace(args):
             return 0
@@ -186,7 +207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.gtk:
         if os.environ.get(provider.tmux.in_tmux_env):
-            print("agy-tui: cannot --gtk from inside the workspace", file=sys.stderr)
+            print(f"{provider.bin_name}: cannot --gtk from inside the workspace", file=sys.stderr)
             return 1
         child_args: list[str] = []
         if args.interval != 15.0:
@@ -214,7 +235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 provider=provider,
             )
         except RuntimeError as exc:
-            print(f"agy-tui: {exc}", file=sys.stderr)
+            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
             return 1
 
     if args.pane == "composer":

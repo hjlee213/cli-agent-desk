@@ -34,6 +34,10 @@ class AgyProviderTests(unittest.TestCase):
             "Press Enter to start new agy session here, or o to open in new window.",
         )
 
+    def test_bin_name_is_the_agy_launcher(self) -> None:
+        self.assertEqual(AgyProvider().bin_name, "agy-tui")
+        self.assertEqual(AGY_TMUX.bin_name, "agy-tui")
+
     def test_argv_delegates_to_the_agy_commands(self) -> None:
         provider = AgyProvider()
         self.assertEqual(provider.new_argv(None), ["agy"])

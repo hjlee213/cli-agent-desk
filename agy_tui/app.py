@@ -185,7 +185,8 @@ def build_snapshot(
 ) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
     provider = _resolve(provider)
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels)
+    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels,
+                      bin_name=provider.bin_name)
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, provider)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
@@ -209,7 +210,8 @@ def build_pane_snapshot(
     monitor shows only token stats, so it skips building the messages.
     """
     provider = _resolve(provider)
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels)
+    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels,
+                      bin_name=provider.bin_name)
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, provider)
     state.now = datetime.now(timezone.utc)
@@ -268,7 +270,8 @@ class App:
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
-        self.state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=self.provider.labels)
+        self.state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=self.provider.labels,
+                               bin_name=self.provider.bin_name)
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -296,7 +299,7 @@ class App:
 
     def run(self) -> None:
         if not os.isatty(self.fd):
-            raise SystemExit("agy-tui needs an interactive terminal; use --once for a static frame")
+            raise SystemExit(f"{self.provider.bin_name} needs an interactive terminal; use --once for a static frame")
         self._saved_attrs = termios.tcgetattr(self.fd)
         previous = self._install_signals()
         # Signals write a byte here (via set_wakeup_fd), so select() wakes at once instead of

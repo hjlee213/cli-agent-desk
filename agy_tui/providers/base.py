@@ -23,6 +23,7 @@ class TmuxNames:
     new_title: str  # window title for a brand-new conversation
     composer_buffer: str  # dedicated paste buffer for the composer
     option_prefix: str  # session/pane options are named ``@<prefix>_<name>``
+    bin_name: str  # launcher program name the user sees and types (``agy-tui``); pane commands do not use it
 
     def opt(self, name: str) -> str:
         """Full name of a user option on this workspace's session or panes: ``@<option_prefix>_<name>``."""
@@ -56,6 +57,7 @@ Conversation = ConversationSummary
 class Provider(Protocol):
     name: str
     command: str  # executable that runs the agent CLI, e.g. ``agy``
+    bin_name: str  # launcher program name shown to the user, e.g. ``agy-tui``
     tmux: TmuxNames
     state_dir: Path
     config_dir: Path

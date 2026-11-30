@@ -105,6 +105,7 @@ class ViewState:
     show_left: bool = True  # standalone: False collapses the sidebar and gives its columns to the centre
     show_right: bool = True  # standalone: False collapses the context monitor likewise
     labels: UiLabels = LABELS  # wording for the provider in use; set from the provider by the app layer
+    bin_name: str = "agy-tui"  # launcher name in the top bar; set from the provider by the app layer
 
     @property
     def workspace(self) -> str:
@@ -918,7 +919,7 @@ def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str) -
 def _top_bar(state: ViewState, cols: int) -> list[Seg]:
     mouse = "on" if state.mouse_enabled else "off"
     parts = [
-        f" agy-tui {__version__}",
+        f" {state.bin_name} {__version__}",
         f"ws: {workspace_label(state.workspace)}",
         f"focus: {FOCUS_NAMES[state.focus]}",
         f"mouse: {mouse}",

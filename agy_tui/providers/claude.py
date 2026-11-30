@@ -30,6 +30,7 @@ CLAUDE_TMUX = TmuxNames(
     new_title="new claude session",
     composer_buffer="claude-composer",  # dedicated paste buffer, so the user's own tmux buffers are never touched
     option_prefix="claude",
+    bin_name="claude-tui",
 )
 
 CLAUDE_LABELS = UiLabels(
@@ -661,6 +662,7 @@ class ClaudeProvider:
 
     name = "claude"
     command = "claude"
+    bin_name = CLAUDE_TMUX.bin_name
     tmux = CLAUDE_TMUX
     labels = CLAUDE_LABELS
     window_title = "Claude TUI"

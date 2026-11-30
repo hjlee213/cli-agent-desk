@@ -426,7 +426,7 @@ def _center_pane(tmux: Tmux) -> str:
     center_opt = tmux.names.opt("center")
     center = tmux.run("show-options", "-v", "-t", tmux.names.session, center_opt)
     if not center:
-        raise TmuxError(f"workspace option {center_opt} is not set; start the workspace with agy-tui")
+        raise TmuxError(f"workspace option {center_opt} is not set; start the workspace with {tmux.names.bin_name}")
     return center
 
 
@@ -504,7 +504,8 @@ class ComposerApp:
 
     def run(self) -> None:
         if not os.isatty(self.fd):
-            raise SystemExit("agy-tui --pane composer needs an interactive terminal; use --once for a static frame")
+            raise SystemExit(f"{self.tmux.names.bin_name} --pane composer needs an interactive terminal; "
+                             "use --once for a static frame")
         self._saved_attrs = termios.tcgetattr(self.fd)
         previous = self._install_signals()
         # Signals write a byte here (via set_wakeup_fd), so select() wakes at once instead of waiting out its timeout.

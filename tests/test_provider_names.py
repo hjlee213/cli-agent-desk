@@ -38,6 +38,7 @@ FAKE_TMUX = TmuxNames(
     new_title="new fake session",
     composer_buffer="fake-composer",
     option_prefix="fake",
+    bin_name="fake-tui",
 )
 FAKE_LABELS = UiLabels(
     provider="fake",
@@ -56,6 +57,7 @@ CONVS = [
 class FakeProvider:
     name = "fake"
     command = "fake-cli"
+    bin_name = FAKE_TMUX.bin_name
     tmux = FAKE_TMUX
     labels = FAKE_LABELS
     state_dir = FAKE_DIR / "state"

@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import __main__ as cli  # noqa: E402
+from agy_tui import __version__  # noqa: E402
+from agy_tui import app as app_mod  # noqa: E402
+from agy_tui import tmux_launcher as tl  # noqa: E402
 from agy_tui import providers  # noqa: E402
 from agy_tui.active_state import default_state_path  # noqa: E402
 from agy_tui.providers.agy import AGY_TMUX  # noqa: E402
@@ -36,6 +41,87 @@ class ProviderFlagTests(unittest.TestCase):
         with mock.patch.object(cli, "App") as app, redirect_stderr(err), self.assertRaises(SystemExit):
             cli.main(["--standalone", "--provider", "nope"])
         app.assert_not_called()
+
+
+class BinNameTests(unittest.TestCase):
+    """Visible program name follows --provider; agy output stays exactly as before."""
+
+    def _run_main(self, argv: list[str]) -> tuple[int | None, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        code: int | None = None
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = cli.main(argv)
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+        return code, out.getvalue(), err.getvalue()
+
+    def test_version_names_the_selected_provider(self) -> None:
+        self.assertEqual(self._run_main(["--version"]), (0, f"agy-tui {__version__}\n", ""))
+        self.assertEqual(self._run_main(["--version", "--provider", "claude"]), (0, f"claude-tui {__version__}\n", ""))
+        self.assertEqual(self._run_main(["--provider=claude", "--version"])[1], f"claude-tui {__version__}\n")
+
+    def test_help_usage_names_the_selected_provider(self) -> None:
+        code, out, _ = self._run_main(["--help", "--provider", "claude"])
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("usage: claude-tui "), out[:40])
+        self.assertTrue(self._run_main(["--help"])[1].startswith("usage: agy-tui "))
+
+    def test_wrapper_style_prepended_provider_gives_the_claude_name(self) -> None:
+        # bin/claude-tui calls main(["--provider", "claude", *argv]); the name must come from that prefix.
+        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--version"]), "claude-tui")
+        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--provider", "agy"]), "agy-tui")
+
+    def test_unknown_provider_falls_back_to_the_agy_name(self) -> None:
+        self.assertEqual(cli._bin_name_for(["--provider", "nope"]), "agy-tui")
+        self.assertEqual(cli._bin_name_for([]), "agy-tui")
+
+    def test_messages_use_the_selected_provider_name(self) -> None:
+        with mock.patch.object(cli, "tmux_available", return_value=False):
+            self.assertEqual(self._run_main(["--kill", "--provider", "claude"])[2], "claude-tui: tmux is not installed\n")
+            self.assertEqual(self._run_main(["--kill"])[2], "agy-tui: tmux is not installed\n")
+
+    def test_pane_re_invocation_still_runs_the_agy_wrapper(self) -> None:
+        # The visible name changed; what a pane executes did not.
+        self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "agy-tui")
+
+    def test_workspace_errors_name_the_selected_provider(self) -> None:
+        from agy_tui import composer as composer_mod
+        from agy_tui.providers.claude import CLAUDE_TMUX
+
+        silent = tl.Tmux(runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""), names=CLAUDE_TMUX)
+        with self.assertRaises(tl.TmuxError) as raised:
+            tl.read_workspace_meta(silent)
+        self.assertIn("start the workspace with claude-tui", str(raised.exception))
+        with self.assertRaises(tl.TmuxError) as raised:
+            composer_mod._center_pane(silent)
+        self.assertIn("start the workspace with claude-tui", str(raised.exception))
+        self.assertNotIn("agy", str(raised.exception))
+
+    def test_non_tty_refusals_name_the_selected_provider(self) -> None:
+        from agy_tui import composer as composer_mod
+        from agy_tui.providers.claude import ClaudeProvider, CLAUDE_TMUX
+
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        with self.assertRaises(SystemExit) as composer_exit:
+            composer_mod.ComposerApp(tmux=tl.Tmux(names=CLAUDE_TMUX), fd=read_fd).run()
+        self.assertIn("claude-tui --pane composer needs an interactive terminal", str(composer_exit.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = ClaudeProvider(claude_dir=Path(tmp) / "c", state_dir=Path(tmp) / "s", quota_path=Path(tmp) / "q")
+            with self.assertRaises(SystemExit) as app_exit:
+                app_mod.App(provider=provider, fd=read_fd).run()
+        self.assertEqual(str(app_exit.exception), "claude-tui needs an interactive terminal; use --once for a static frame")
+
+    def test_header_names_the_selected_provider(self) -> None:
+        from agy_tui.providers.claude import CLAUDE_LABELS
+        from agy_tui.ui import ViewState, render_screen
+
+        claude_frame = render_screen(ViewState(bin_name="claude-tui", labels=CLAUDE_LABELS), 120, 8)
+        self.assertIn(f" claude-tui {__version__}", claude_frame.splitlines()[0])
+        self.assertNotIn("agy", claude_frame)
+        self.assertIn(f" agy-tui {__version__}", render_screen(ViewState(), 120, 8).splitlines()[0])
 
 
 class TmuxSocketTests(unittest.TestCase):
