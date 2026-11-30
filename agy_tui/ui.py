@@ -1,0 +1,846 @@
+"""Pure stdlib ANSI renderer for the agy-tui panels.
+
+Rendering and mouse hit-testing both read the same ``compute_geometry``
+result, so a click can never land on a different region than the one drawn.
+Frames are plain text with ``\\n`` separators and never touch the terminal,
+so the layout can be checked directly in tests. Colours are the standard
+16-colour SGR codes only (no hardcoded white or black), so light and dark
+terminal themes both stay readable.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import __version__
+from .data import (
+    ALL_WORKSPACES,
+    ContextStats,
+    ConversationSummary,
+    QuotaInfo,
+    TranscriptMessage,
+    filter_conversations,
+    workspace_label,
+)
+
+BOLD = "1"
+DIM = "2"
+REVERSE = "7"
+RED = "31"
+GREEN = "32"
+YELLOW = "33"
+CYAN = "36"
+
+RESET = "\x1b[0m"
+ELLIPSIS = "…"
+HLINE = "─"
+VLINE = "│"
+FOOTER_KEYS = (
+    "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
+    "o NewWin  n NewChat  m Mouse  r Refresh  q Quit"
+)
+PANE_LEFT_KEYS = (
+    "↑/↓ Select  Enter/dbl-click Switch centre  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh  q Quit"
+)
+PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse  q Quit"
+SEARCH_KEYS = "Type to filter  Enter keep  Esc clear  ↑/↓ Select"
+DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  Esc/w Close  click an item to pick it"
+FOCUS_NAMES = {"list": "conversations", "center": "transcript", "right": "context"}
+WIDE_LAYOUT_COLS = 95
+TWO_PANEL_COLS = 60
+RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
+MIN_PANE_WIDTH = 20
+PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
+PANE_MODES = ("pane-left", "pane-right")
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# A segment is (text, SGR parameters); a row is (segments, row-wide base style).
+Seg = tuple[str, str]
+Row = tuple[list[Seg], str]
+
+
+@dataclass
+class ViewState:
+    """Everything the renderer needs; the app layer owns and mutates it."""
+
+    conversations: list[ConversationSummary] = field(default_factory=list)
+    workspaces: list[str] = field(default_factory=lambda: [ALL_WORKSPACES])
+    workspace_index: int = 0
+    selected: int = 0
+    list_offset: int = 0
+    transcript_scroll: int = 0
+    focus: str = "list"  # list | center | right
+    query: str = ""
+    search_mode: bool = False
+    quota: QuotaInfo | None = None
+    transcript: tuple[list[TranscriptMessage], ContextStats] | None = None
+    message: str = ""
+    refresh_in: int = 15
+    interval: float = 15.0
+    now: datetime | None = None
+    dropdown_open: bool = False
+    dropdown_cursor: int = 0
+    dropdown_offset: int = 0
+    mouse_enabled: bool = True
+    pinned: ConversationSummary | None = None  # Right pane target from the tmux state file
+    pinned_note: str = ""  # shown while the Right pane waits for a new conversation
+    left_delta: int = 0  # columns added to the default left width (standalone 3-column layout)
+    right_delta: int = 0  # columns added to the default right width (standalone 3-column layout)
+    show_left: bool = True  # standalone: False collapses the sidebar and gives its columns to the centre
+    show_right: bool = True  # standalone: False collapses the context monitor likewise
+
+    @property
+    def workspace(self) -> str:
+        if 0 <= self.workspace_index < len(self.workspaces):
+            return self.workspaces[self.workspace_index]
+        return ALL_WORKSPACES
+
+
+# --------------------------------------------------------------------------
+# Width helpers (display columns, not code points)
+# --------------------------------------------------------------------------
+
+def strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
+
+
+def sanitize(text: str) -> str:
+    """Make arbitrary transcript text safe to place in a single cell."""
+    return _CONTROL_RE.sub("", text.replace("\r", "").replace("\t", "    ")).replace("\n", " ")
+
+
+def char_width(ch: str) -> int:
+    if not ch:
+        return 0
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Cc", "Cf", "Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def display_width(text: str) -> int:
+    """Terminal columns occupied by ``text``; ANSI escape sequences count as zero."""
+    return sum(char_width(ch) for ch in strip_ansi(text))
+
+
+def truncate_width(text: str, max_w: int, ellipsis: str = ELLIPSIS) -> str:
+    """Cut plain ``text`` to at most ``max_w`` columns, adding ``ellipsis`` when cut."""
+    if max_w <= 0:
+        return ""
+    if display_width(text) <= max_w:
+        return text
+    tail = ellipsis if display_width(ellipsis) <= max_w else ""
+    budget = max_w - display_width(tail)
+    kept: list[str] = []
+    used = 0
+    for ch in text:
+        cw = char_width(ch)
+        if used + cw > budget:
+            break
+        kept.append(ch)
+        used += cw
+    return "".join(kept) + tail
+
+
+def pad_width(text: str, target_w: int) -> str:
+    """Truncate or right-pad plain ``text`` to exactly ``target_w`` columns."""
+    if target_w <= 0:
+        return ""
+    text = truncate_width(text, target_w)
+    return text + " " * (target_w - display_width(text))
+
+
+def _break_index(text: str, max_w: int) -> int:
+    """Index at which to split ``text`` so the head fits in ``max_w`` columns."""
+    width = 0
+    fit = 0
+    for i, ch in enumerate(text):
+        width += char_width(ch)
+        if width > max_w:
+            break
+        fit = i + 1
+    fit = max(fit, 1)
+    if fit >= len(text):
+        return len(text)
+    if text[fit] == " ":
+        return fit
+    space = text.rfind(" ", 1, fit)
+    return space if space > 0 else fit
+
+
+def wrap_width(text: str, max_w: int) -> list[str]:
+    """Word-wrap plain ``text`` to ``max_w`` columns; hard-breaks words that are too long."""
+    if max_w <= 0:
+        return [""]
+    lines: list[str] = []
+    for para in text.split("\n"):
+        rest = para.rstrip()
+        if not rest:
+            lines.append("")
+            continue
+        while display_width(rest) > max_w:
+            cut = _break_index(rest, max_w)
+            lines.append(rest[:cut].rstrip())
+            rest = rest[cut:].lstrip(" ")
+        lines.append(rest)
+    return lines or [""]
+
+
+# --------------------------------------------------------------------------
+# Cell composition
+# --------------------------------------------------------------------------
+
+def _join_codes(*codes: str) -> str:
+    return ";".join(code for code in codes if code)
+
+
+def fit_line(segs: list[Seg], width: int, base: str = "") -> list[Seg]:
+    """Fit styled segments to exactly ``width`` columns, ending with ``…`` when cut."""
+    if width <= 0:
+        return []
+    chars: list[tuple[str, str]] = []
+    for text, codes in segs:
+        merged = _join_codes(base, codes)
+        chars.extend((ch, merged) for ch in text)
+    total = sum(char_width(ch) for ch, _ in chars)
+    if total > width:
+        budget = width - display_width(ELLIPSIS)
+        kept: list[tuple[str, str]] = []
+        used = 0
+        for ch, codes in chars:
+            cw = char_width(ch)
+            if used + cw > budget:
+                break
+            kept.append((ch, codes))
+            used += cw
+        tail_codes = kept[-1][1] if kept else _join_codes(base)
+        chars = kept + [(ELLIPSIS, tail_codes)]
+        used += display_width(ELLIPSIS)
+    else:
+        used = total
+    if used < width:
+        chars.append((" " * (width - used), base))
+    grouped: list[Seg] = []
+    for ch, codes in chars:
+        if grouped and grouped[-1][1] == codes:
+            grouped[-1] = (grouped[-1][0] + ch, codes)
+        else:
+            grouped.append((ch, codes))
+    return grouped
+
+
+def emit(segs: list[Seg]) -> str:
+    return "".join(f"\x1b[{codes}m{text}{RESET}" if codes else text for text, codes in segs)
+
+
+def _text(text: str, codes: str = "", base: str = "") -> Row:
+    return ([(sanitize(text), codes)], base)
+
+
+def _line(segs: list[tuple[str, str]], base: str = "") -> Row:
+    return ([(sanitize(text), codes) for text, codes in segs], base)
+
+
+def _compose(columns: list[tuple[list[Row], int]], height: int) -> list[str]:
+    separator = emit([(VLINE, DIM)])
+    lines: list[str] = []
+    for i in range(height):
+        parts: list[str] = []
+        for n, (rows, width) in enumerate(columns):
+            segs, base = rows[i] if i < len(rows) else ([], "")
+            parts.append(emit(fit_line(segs, width, base)))
+            if n < len(columns) - 1:
+                parts.append(separator)
+        lines.append("".join(parts))
+    return lines
+
+
+# --------------------------------------------------------------------------
+# Domain helpers shared with the app layer
+# --------------------------------------------------------------------------
+
+def visible_items(state: ViewState) -> list[ConversationSummary | None]:
+    """Left-panel items: ``None`` is the ``[+ New Conversation]`` entry at index 0."""
+    return [None, *filter_conversations(state.conversations, state.workspace, state.query)]
+
+
+def clamp_selection(state: ViewState) -> int:
+    count = len(visible_items(state))
+    state.selected = min(max(0, state.selected), count - 1)
+    return state.selected
+
+
+def selected_item(state: ViewState) -> ConversationSummary | None:
+    return visible_items(state)[clamp_selection(state)]
+
+
+def target_workspace(state: ViewState) -> str:
+    """Directory a new agy session starts in: the filtered workspace, else home."""
+    if state.workspace != ALL_WORKSPACES:
+        return state.workspace
+    return str(Path.home())
+
+
+def list_window(selected: int, offset: int, visible: int, total: int) -> int:
+    """First item index to show so that ``selected`` stays on screen."""
+    if visible <= 0 or total <= 0:
+        return 0
+    offset = min(max(0, offset), max(0, total - visible))
+    if selected < offset:
+        offset = selected
+    elif selected >= offset + visible:
+        offset = selected - visible + 1
+    return max(0, min(offset, max(0, total - visible)))
+
+
+def relative_time(when: datetime | None, now: datetime) -> str:
+    if when is None:
+        return "unknown"
+    seconds = int((now - when).total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    if seconds < 30 * 86400:
+        return f"{seconds // 86400}d ago"
+    return f"{when.astimezone():%Y-%m-%d}"
+
+
+def format_tokens(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 1_000:
+        return f"{count / 1_000:.1f}k"
+    return str(count)
+
+
+def layout_mode(cols: int) -> str:
+    if cols >= WIDE_LAYOUT_COLS:
+        return "three"
+    if cols >= TWO_PANEL_COLS:
+        return "two"
+    return "one"
+
+
+# --------------------------------------------------------------------------
+# Geometry shared by rendering and mouse hit-testing
+# --------------------------------------------------------------------------
+
+@dataclass
+class Geometry:
+    top_h: int  # 1 in the standalone screen, 0 in tmux pane modes
+    body_y: int
+    body_h: int
+    footer: list[Row]
+    columns: list[tuple[str, int, int]]  # (panel name, x, width); panel: list | center | right
+
+
+@dataclass(frozen=True)
+class Hit:
+    """What a mouse position refers to. ``index`` is an item / dropdown option index when relevant."""
+
+    kind: str
+    index: int = -1
+
+
+def _footer_keys(state: ViewState, mode: str) -> str:
+    if state.dropdown_open:
+        return DROPDOWN_KEYS
+    if state.search_mode:
+        return SEARCH_KEYS
+    if mode == "pane-left":
+        return PANE_LEFT_KEYS
+    if mode == "pane-right":
+        return PANE_RIGHT_KEYS
+    return FOOTER_KEYS
+
+
+def _footer_rows(state: ViewState, cols: int, mode: str) -> list[Row]:
+    rows: list[Row] = []
+    if state.message:
+        rows.append(_text(state.message, YELLOW))
+    if mode in ("two", "one"):
+        rows.append(_text(f"Narrow terminal ({cols} cols): Tab switches panels; 95+ columns shows all three.", YELLOW))
+    rows += [_text(line, DIM) for line in wrap_width(_footer_keys(state, mode), cols)[:2]]
+    return rows
+
+
+def three_column_widths(cols: int, left_delta: int = 0, right_delta: int = 0) -> tuple[int, int, int, int, int]:
+    """Standalone 3-column widths as ``(left, centre, right, left_delta, right_delta)``.
+
+    The deltas are applied to the default side width and clamped so that no
+    column drops below ``MIN_PANE_WIDTH``. The returned deltas are the clamped
+    values, so callers can store them and repeated key presses stop at the limit.
+    """
+    base = max(24, cols * 28 // 100)
+    left = min(max(MIN_PANE_WIDTH, base + left_delta), cols - 2 * MIN_PANE_WIDTH - 2)
+    right = min(max(MIN_PANE_WIDTH, base + right_delta), cols - left - 2 - MIN_PANE_WIDTH)
+    center = cols - left - right - 2
+    return left, center, right, left - base, right - base
+
+
+def compute_geometry(state: ViewState, cols: int, rows: int, pane: str | None = None) -> Geometry:
+    """Regions for one frame. ``pane`` is ``"left"``/``"right"`` for tmux pane renderers."""
+    cols = max(1, int(cols))
+    rows = max(1, int(rows))
+    if pane is not None:
+        mode = f"pane-{pane}"
+        footer = _footer_rows(state, cols, mode)
+        footer = footer[max(0, len(footer) - rows):]
+        body_h = rows - len(footer)
+        panel = "list" if pane == "left" else "right"
+        return Geometry(0, 0, body_h, footer, [(panel, 0, cols)])
+
+    mode = layout_mode(cols)
+    footer = _footer_rows(state, cols, mode)
+    footer = footer[max(0, len(footer) - max(0, rows - 1)):]
+    body_h = rows - 1 - len(footer)
+    return Geometry(1, 1, body_h, footer, _standalone_columns(state, cols, mode))
+
+
+def _standalone_columns(state: ViewState, cols: int, mode: str) -> list[tuple[str, int, int]]:
+    """Visible standalone columns as ``(panel, x, width)``.
+
+    Hidden side panels are left out entirely and the centre takes the freed
+    columns, so with both sides hidden it spans the full width. Fixed widths
+    come from ``three_column_widths``; the centre absorbs the remainder.
+    """
+    sequence: list[tuple[str, int | None]]
+    if mode == "three":
+        left_w, _centre, right_w, _, _ = three_column_widths(cols, state.left_delta, state.right_delta)
+        sequence = [("list", left_w)] if state.show_left else []
+        sequence.append(("center", None))
+        if state.show_right:
+            sequence.append(("right", right_w))
+    elif mode == "two":
+        left_w = cols * 45 // 100
+        detail = "right" if state.focus == "right" and state.show_right else "center"
+        sequence = [("list", left_w)] if state.show_left else []
+        sequence.append((detail, None))
+    else:
+        panel = state.focus if state.focus in ("list", "center", "right") else "list"
+        if (panel == "list" and not state.show_left) or (panel == "right" and not state.show_right):
+            panel = "center"
+        sequence = [(panel, None)]
+    fixed = sum(width for _name, width in sequence if width is not None)
+    flex = cols - fixed - (len(sequence) - 1)
+    columns: list[tuple[str, int, int]] = []
+    x = 0
+    for name, width in sequence:
+        actual = flex if width is None else width
+        columns.append((name, x, actual))
+        x += actual + 1
+    return columns
+
+
+def _dropdown_visible(option_count: int, room: int) -> int:
+    """Options shown inside the dropdown box, given the rows available below the button."""
+    if option_count <= 0 or room < 3:
+        return 0
+    return min(option_count, room - 2)
+
+
+def hit_test(state: ViewState, cols: int, rows: int, x: int, y: int, pane: str | None = None) -> Hit:
+    """Map a 0-based screen cell to the UI element drawn there."""
+    if x < 0 or y < 0:
+        return Hit("outside")
+    geometry = compute_geometry(state, cols, rows, pane=pane)
+    if y < geometry.top_h:
+        return _hit_top_bar(state, cols, x)
+    if y >= geometry.body_y + geometry.body_h:
+        return Hit("footer")
+    for panel, x0, width in geometry.columns:
+        if x0 <= x < x0 + width:
+            return _hit_panel(panel, state, x - x0, y - geometry.body_y, width, geometry.body_h, pane)
+    return Hit("outside")
+
+
+def _hit_top_bar(state: ViewState, cols: int, x: int) -> Hit:
+    left_pill, right_pill = top_pills(state)
+    if x < display_width(left_pill):
+        return Hit("collapse_left")
+    if x >= cols - display_width(right_pill):
+        return Hit("collapse_right")
+    return Hit("top")
+
+
+def _hit_panel(
+    panel: str,
+    state: ViewState,
+    local_x: int,
+    local_y: int,
+    width: int,
+    height: int,
+    pane: str | None,
+) -> Hit:
+    on_pill = _pill_fits(width) and local_x >= width - PILL_WIDTH
+    if panel == "center":
+        return Hit("center")
+    if panel == "right":
+        if local_y == 0 and pane == "right" and on_pill:
+            return Hit("collapse_right")
+        return Hit("right_refresh") if local_y == 1 else Hit("right")
+    if local_y == 0:
+        if pane == "left" and on_pill:
+            return Hit("collapse_left")
+        return Hit("button")
+    if state.dropdown_open:
+        visible = _dropdown_visible(len(state.workspaces), height - 1)
+        if visible and 1 <= local_y <= visible + 2:
+            if local_y in (1, visible + 2):
+                return Hit("dropdown_edge")
+            return Hit("dropdown", state.dropdown_offset + local_y - 2)
+        return Hit("outside")
+    if local_y <= 2:
+        return Hit("list_header")
+    items = visible_items(state)
+    index = state.list_offset + (local_y - 3) // 2
+    if index < len(items):
+        return Hit("item", index)
+    return Hit("list_blank")
+
+
+# --------------------------------------------------------------------------
+# Panels
+# --------------------------------------------------------------------------
+
+def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
+    options = state.workspaces
+    visible = _dropdown_visible(len(options), room)
+    if visible == 0 or width < 4:
+        return []
+    cursor = min(max(0, state.dropdown_cursor), len(options) - 1)
+    state.dropdown_cursor = cursor
+    offset = list_window(cursor, state.dropdown_offset, visible, len(options))
+    state.dropdown_offset = offset
+    inner = width - 2
+    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", CYAN)]
+    for index in range(offset, offset + visible):
+        option = options[index]
+        label = "ALL workspaces" if option == ALL_WORKSPACES else workspace_label(option)
+        mark = "● " if index == state.workspace_index else "  "
+        base = REVERSE if index == cursor else ""
+        rows.append(_line([(VLINE, CYAN), (pad_width(mark + label, inner), ""), (VLINE, CYAN)], base))
+    rows.append(_text("└" + HLINE * inner + "┘", CYAN))
+    return rows
+
+
+def _left_panel(state: ViewState, width: int, height: int, now: datetime, collapse_pill: bool = False) -> list[Row]:
+    items = visible_items(state)
+    selected = clamp_selection(state)
+    button_segs = [("Workspace: ", BOLD), (workspace_label(state.workspace), BOLD), (" [▼]", CYAN)]
+    if collapse_pill:
+        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, CYAN))
+        button = (button[0], REVERSE if state.dropdown_open else "")
+    else:
+        button = ([(text, codes) for text, codes in button_segs], REVERSE if state.dropdown_open else "")
+    if state.dropdown_open:
+        return ([button] + _dropdown_rows(state, width, height - 1))[:height]
+
+    header: list[Row] = [
+        button,
+        _text("all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace, DIM),
+    ]
+    if state.search_mode:
+        header.append(_line([("/ ", CYAN), (state.query + "_", "")]))
+    else:
+        header.append(_text(HLINE * width, CYAN if state.focus == "list" else DIM))
+    header = header[:height]
+    room = height - len(header)
+    if room <= 0:
+        return header
+
+    # Each item takes two rows (title line + meta line), so scroll in item units.
+    visible = max(1, room // 2)
+    offset = list_window(selected, state.list_offset, visible, len(items))
+    state.list_offset = offset
+    target = workspace_label(target_workspace(state))
+    rows: list[Row] = []
+    for index in range(offset, min(len(items), offset + visible)):
+        item = items[index]
+        base = REVERSE if index == selected else ""
+        if item is None:
+            rows.append(_line([("+ New Conversation", CYAN)], base))
+            rows.append(_line([(f"  in {target}", DIM)], base))
+            continue
+        dot, dot_codes = ("●", GREEN) if item.is_running else ("○", DIM)
+        rows.append(_line([(f"{dot} ", dot_codes), (item.title, "")], base))
+        age = relative_time(item.last_modified_time, now)
+        rows.append(_line([(f"  {age} · {item.step_count} steps", DIM)], base))
+    return header + rows
+
+
+def _new_session_rows(state: ViewState, width: int, rule_codes: str) -> list[Row]:
+    target = target_workspace(state)
+    rows = [_text("New agy session", _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
+    rows += [_text(line) for line in wrap_width(f"Workspace: {target}", width)]
+    rows.append(_text(""))
+    rows += [
+        _text(line, DIM)
+        for line in wrap_width(
+            "Press Enter to start new agy session here, or o to open in new window.",
+            width,
+        )
+    ]
+    if state.workspace == ALL_WORKSPACES:
+        rows += [_text(line, DIM) for line in wrap_width("ALL is selected, so the home directory is used.", width)]
+    return rows
+
+
+def _prefixed_rows(text: str, prefix: str, codes: str, width: int) -> list[Row]:
+    indent = " " * display_width(prefix)
+    body_w = max(1, width - display_width(prefix))
+    rows: list[Row] = []
+    for index, line in enumerate(wrap_width(text, body_w)):
+        if index == 0:
+            rows.append(_line([(prefix, codes), (line, "")]))
+        else:
+            rows.append(_text(indent + line))
+    return rows
+
+
+def _transcript_rows(messages: list[TranscriptMessage], width: int) -> list[Row]:
+    rows: list[Row] = []
+    for message in messages:
+        if message.role == "user":
+            rows += _prefixed_rows(message.text, "You: ", BOLD, width)
+        elif message.role == "assistant":
+            rows += _prefixed_rows(message.text, "Agent: ", _join_codes(BOLD, CYAN), width)
+        if message.tool_names:
+            rows.append(_text(f"[tools: {', '.join(message.tool_names)}]", DIM))
+        rows.append(_text(""))
+    return rows
+
+
+def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> list[Row]:
+    item = selected_item(state)
+    rule_codes = CYAN if state.focus == "center" else DIM
+    if item is None:
+        return _new_session_rows(state, width, rule_codes)[:height]
+
+    status_codes = GREEN if item.is_running else DIM
+    status_text = "RUNNING" if item.is_running else "IDLE"
+    header: list[Row] = [_text(line, BOLD) for line in wrap_width(item.title, width)[:2]]
+    header.append(
+        _line(
+            [
+                (f"{workspace_label(item.workspace_path)} · {item.conversation_id[:8]} · ", DIM),
+                (status_text, status_codes),
+            ]
+        )
+    )
+    header.append(_text(HLINE * width, rule_codes))
+    header = header[: max(0, height - 1)]
+
+    messages = state.transcript[0] if state.transcript else []
+    if state.transcript is None:
+        lines = [_text("(no transcript found for this conversation)", DIM)]
+    elif not messages:
+        lines = [_text("(transcript has no readable messages yet)", DIM)]
+    else:
+        lines = _transcript_rows(messages, width)
+
+    content_h = max(0, height - len(header) - 1)
+    back = min(max(0, state.transcript_scroll), max(0, len(lines) - content_h))
+    state.transcript_scroll = back
+    start = max(0, len(lines) - content_h - back)
+    shown = lines[start:start + content_h]
+    hint = "Enter resume · o window · n new · J/K scroll"
+    if back:
+        hint += f" · ↑{back} lines"
+    return (header + shown + [_text(hint, DIM)])[:height]
+
+
+def _usage_rows(stats: ContextStats, width: int) -> list[Row]:
+    pct = stats.usage_pct
+    bar_w = max(4, min(24, width - 9))
+    filled = round(bar_w * pct / 100)
+    color = GREEN if pct < 60 else YELLOW if pct < 85 else RED
+    return [
+        _text("Context usage", BOLD),
+        _line(
+            [
+                ("[", DIM),
+                ("█" * filled + "░" * (bar_w - filled), color),
+                ("] ", DIM),
+                (f"{pct:.1f}%", color),
+            ]
+        ),
+        _text(f"{format_tokens(stats.context_tokens)} / {format_tokens(stats.estimated_window)} est.", DIM),
+    ]
+
+
+def _quota_rows(quota: QuotaInfo | None, now: datetime) -> list[Row]:
+    if quota is None:
+        return []
+
+    def remaining(label: str, pct: float | None) -> Row | None:
+        if pct is None:
+            return None
+        color = GREEN if pct >= 50 else YELLOW if pct >= 20 else RED
+        return _line([(f"{label} ", ""), (f"{pct:.1f}%", color)])
+
+    rows = [_text("Quota (agy.json)", BOLD)]
+    for row in (
+        remaining("5h rem:", quota.five_hour_remaining_pct),
+        remaining("Weekly rem:", quota.weekly_remaining_pct),
+    ):
+        if row is not None:
+            rows.append(row)
+    if quota.updated_at is not None:
+        rows.append(_text(f"updated {relative_time(quota.updated_at, now)}", DIM))
+    return rows
+
+
+def _right_panel(
+    state: ViewState,
+    width: int,
+    height: int,
+    now: datetime,
+    item: ConversationSummary | None,
+    empty_text: str = "No conversation selected. Pick one to see its context.",
+    collapse_pill: bool = False,
+) -> list[Row]:
+    rule_codes = CYAN if state.focus == "right" else DIM
+    title: Row = (
+        _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, CYAN))
+        if collapse_pill
+        else _text("Context Monitor", BOLD)
+    )
+    head: list[Row] = [
+        title,
+        _text(f"Refresh in {state.refresh_in}s [r]", DIM),
+        _text(HLINE * width, rule_codes),
+    ]
+    body: list[Row] = []
+    if item is None:
+        body += [_text(line, DIM) for line in wrap_width(empty_text, width)]
+    else:
+        stats = state.transcript[1] if state.transcript else None
+        body.append(_line([("Model: ", ""), ((stats.model if stats and stats.model else "unknown"), BOLD)]))
+        if item.is_running:
+            body.append(_line([("Run status: ", ""), ("RUNNING", GREEN)]))
+        else:
+            body.append(_line([("Run status: ", ""), ("IDLE", DIM)]))
+        body.append(_text(""))
+        if stats is not None and stats.has_data:
+            body += _usage_rows(stats, width)
+            body.append(_text(""))
+            labelled = [
+                ("Input tokens", format_tokens(stats.input_tokens)),
+                ("Cache read", format_tokens(stats.cache_read_tokens)),
+                ("Output tokens", format_tokens(stats.output_tokens)),
+                ("Context total", format_tokens(stats.context_tokens)),
+            ]
+        else:
+            body.append(_text("No token data yet", DIM))
+            body.append(_text(""))
+            labelled = []
+        labelled.append(("Steps", str(item.step_count)))
+        if stats is not None and stats.last_turn_at is not None:
+            last = f"{stats.last_turn_at.astimezone():%H:%M} ({relative_time(stats.last_turn_at, now)})"
+        else:
+            last = "—"
+        labelled.append(("Last turn", last))
+        body += [_text(f"{label:<14}{value}") for label, value in labelled]
+
+    quota = _quota_rows(state.quota, now)
+    if quota and len(head) + len(body) + 1 + len(quota) <= height:
+        pad = height - len(head) - len(body) - len(quota)
+        return (head + body + [_text("")] * pad + quota)[:height]
+    return (head + body)[:height]
+
+
+def _build_panel(name: str, state: ViewState, width: int, height: int, now: datetime, pane: str | None) -> list[Row]:
+    if name == "list":
+        return _left_panel(state, width, height, now, collapse_pill=pane == "left")
+    if name == "center":
+        return _center_panel(state, width, height, now)
+    if pane == "right":
+        return _right_panel(
+            state, width, height, now, state.pinned,
+            state.pinned_note or "Waiting for a conversation…", collapse_pill=True,
+        )
+    return _right_panel(state, width, height, now, selected_item(state))
+
+
+# --------------------------------------------------------------------------
+# Screen assembly
+# --------------------------------------------------------------------------
+
+def top_pills(state: ViewState) -> tuple[str, str]:
+    """Collapse / expand buttons at the left and right ends of the standalone top bar."""
+    left = " [« Left] " if state.show_left else " [◀ Left] "
+    right = " [Right »] " if state.show_right else " [Context ▶] "
+    return left, right
+
+
+def _pill_fits(width: int) -> bool:
+    return width >= PILL_WIDTH + 3
+
+
+def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str) -> Row:
+    """A pane header row: its text on the left and a clickable pill flush right."""
+    if not _pill_fits(width):
+        return (fit_line(segs, width), "")
+    body = fit_line(segs, width - PILL_WIDTH)
+    return (body + [(pill, pill_codes)], "")
+
+
+def _top_bar(state: ViewState, cols: int) -> list[Seg]:
+    mouse = "on" if state.mouse_enabled else "off"
+    parts = [
+        f" agy-tui {__version__}",
+        f"ws: {workspace_label(state.workspace)}",
+        f"focus: {FOCUS_NAMES[state.focus]}",
+        f"mouse: {mouse}",
+    ]
+    if state.query:
+        parts.append(f"filter: /{state.query}")
+    parts.append(f"[{state.interval:g}s auto-refresh]")
+    left_pill, right_pill = top_pills(state)
+    middle = pad_width(" │ ".join(parts) + " ", max(0, cols - display_width(left_pill) - display_width(right_pill)))
+    return fit_line([(left_pill, BOLD), (middle, ""), (right_pill, BOLD)], cols, base=REVERSE)
+
+
+def _render_panels(state: ViewState, geometry: Geometry, now: datetime, pane: str | None = None) -> list[str]:
+    columns = [
+        (_build_panel(name, state, width, geometry.body_h, now, pane), width)
+        for name, _x, width in geometry.columns
+    ]
+    return _compose(columns, geometry.body_h)
+
+
+def render_screen(state: ViewState, cols: int, rows: int) -> str:
+    """Render one full standalone frame of exactly ``rows`` lines, none wider than ``cols``.
+
+    Scroll bookkeeping (``list_offset``, ``dropdown_offset``, ``transcript_scroll``,
+    ``selected``) is clamped back into ``state`` so the next key press starts
+    from a valid position.
+    """
+    cols = max(1, int(cols))
+    rows = max(1, int(rows))
+    now = state.now or datetime.now(timezone.utc)
+    geometry = compute_geometry(state, cols, rows)
+    lines = [emit(_top_bar(state, cols))]
+    lines += _render_panels(state, geometry, now)
+    lines += [emit(fit_line(segs, cols, base)) for segs, base in geometry.footer]
+    return "\n".join(lines[:rows])
+
+
+def render_pane(pane: str, state: ViewState, cols: int, rows: int) -> str:
+    """Render the Left (``"left"``) or Right (``"right"``) tmux pane as a full-size frame."""
+    cols = max(1, int(cols))
+    rows = max(1, int(rows))
+    now = state.now or datetime.now(timezone.utc)
+    geometry = compute_geometry(state, cols, rows, pane=pane)
+    lines = _render_panels(state, geometry, now, pane=pane)
+    lines += [emit(fit_line(segs, cols, base)) for segs, base in geometry.footer]
+    return "\n".join(lines[:rows])

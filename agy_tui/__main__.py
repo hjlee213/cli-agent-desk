@@ -1,0 +1,150 @@
+"""Command-line entry point.
+
+``agy-tui``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
+``agy-tui --standalone``          single-screen TUI, agy runs inline
+``agy-tui --pane left|right``     the tmux sidebar or context monitor (used inside the workspace)
+``agy-tui --center-runner``       the centre pane's agy wrapper (used inside the workspace)
+``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
+``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+from . import __version__
+from .active_state import DEFAULT_STATE_PATH
+from .layout_store import DEFAULT_LAYOUT_PATH
+from .app import App, build_pane_snapshot, build_snapshot
+from .tmux_launcher import (
+    PANE_ENV,
+    TMUX_SOCKET,
+    Tmux,
+    TmuxBridge,
+    TmuxError,
+    attach_argv,
+    attach_env,
+    ensure_workspace,
+    run_center_runner,
+    tmux_available,
+    toggle_pane,
+)
+from .ui import render_pane, render_screen
+
+FALLBACK_SIZE = (120, 35)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agy-tui", description="Three-pane launcher for agy conversations.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
+    mode.add_argument("--pane", choices=("left", "right"), help="run one tmux pane (sidebar or context monitor)")
+    mode.add_argument("--center-runner", action="store_true", help="run agy in the centre pane and wait for Enter when it exits")
+    mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
+                      help="collapse or expand a side pane of the running workspace (bound to F2-F4 by tmux)")
+    parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
+    parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
+    parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
+    parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
+    parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH,
+                        help="shared active-conversation JSON (default: ~/.cache/agy-tui/active.json)")
+    parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
+    parser.add_argument("--conv", help="conversation id for --center-runner (omit for a new session)")
+    parser.add_argument("--cwd", help="working directory for --center-runner")
+    parser.add_argument("--layout-file", type=Path, default=DEFAULT_LAYOUT_PATH,
+                        help="saved pane widths, kept across runs (default: ~/.cache/agy-tui/layout.json)")
+    parser.add_argument("--tmux-socket", default=TMUX_SOCKET,
+                        help=f"tmux socket for --toggle-pane (default: {TMUX_SOCKET})")
+    parser.add_argument("--version", action="version", version=f"agy-tui {__version__}")
+    return parser
+
+
+def _frame_size(args: argparse.Namespace) -> tuple[int, int]:
+    default_cols, default_rows = shutil.get_terminal_size(FALLBACK_SIZE)
+    return args.cols or default_cols, args.rows or default_rows
+
+
+def launch_tmux_workspace(
+    args: argparse.Namespace,
+    tmux: Tmux | None = None,
+    exec_fn: Callable[[str, list[str], dict[str, str]], None] = os.execvpe,
+) -> bool:
+    """Create the workspace if needed and replace this process with ``tmux attach``.
+
+    Returns False when the workspace could not be created, so the caller can fall back.
+    """
+    cols, rows = _frame_size(args)
+    tmux = tmux or Tmux()
+    try:
+        ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file)
+    except (TmuxError, ValueError) as exc:
+        print(f"agy-tui: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
+        return False
+    argv = attach_argv()
+    exec_fn(argv[0], argv, attach_env())
+    return True  # pragma: no cover - exec_fn replaces the process
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.interval < 1:
+        parser.error("--interval must be at least 1 second")
+
+    if args.toggle_pane:
+        try:
+            toggle_pane(Tmux(socket=args.tmux_socket), args.toggle_pane)
+        except (TmuxError, ValueError) as exc:
+            print(f"agy-tui: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.center_runner:
+        return run_center_runner(args.conv or None, args.cwd or str(Path.home()))
+
+    if args.pane:
+        if args.once:
+            cols, rows = _frame_size(args)
+            state = build_pane_snapshot(args.pane, args.interval, args.state_file)
+            sys.stdout.write(render_pane(args.pane, state, cols, rows) + "\n")
+            return 0
+        bridge = None
+        if args.pane == "left":
+            if not args.center_pane:
+                parser.error("--pane left needs --center-pane")
+            bridge = TmuxBridge(Tmux(), args.state_file, args.center_pane)
+        return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
+                         layout_path=args.layout_file))
+
+    if args.once:
+        cols, rows = _frame_size(args)
+        state = build_snapshot(args.interval)
+        sys.stdout.write(render_screen(state, cols, rows) + "\n")
+        return 0
+
+    in_workspace = bool(os.environ.get(PANE_ENV))
+    if not args.standalone and not in_workspace and tmux_available() and _stdin_is_tty():
+        if launch_tmux_workspace(args):
+            return 0
+    return _run(App(interval=args.interval, layout_path=args.layout_file))
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+def _run(app: App) -> int:
+    try:
+        app.run()
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

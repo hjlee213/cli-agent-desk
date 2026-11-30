@@ -1,0 +1,286 @@
+"""toggle_pane unit tests against a stateful fake tmux (panes, windows, user options)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agy_tui import tmux_launcher as tl  # noqa: E402
+
+
+class FakeTmuxServer:
+    """Just enough tmux to exercise toggle_pane: windows, panes, widths, active pane and options.
+
+    ``break-pane`` gives the freed columns to the widest remaining pane (tmux
+    does roughly this), and ``join-pane`` takes its width from the target, so
+    the window's total width stays consistent the way it does in real tmux.
+    """
+
+    def __init__(self, cols: int = 120) -> None:
+        self.windows: dict[str, int] = {"@0": cols}
+        self.panes: dict[str, dict] = {}
+        self.options: dict[str, str] = {}
+        self.calls: list[list[str]] = []
+        self._next_window = 1
+        self.add_pane("%0", "@0", 31)
+        self.add_pane("%1", "@0", cols - 31 - 31 - 2, active=True)
+        self.add_pane("%2", "@0", 31)
+        self.options.update({
+            "@agy_win": "@0",
+            "@agy_left": "%0",
+            "@agy_center": "%1",
+            "@agy_right": "%2",
+            "@agy_left_w": "31",
+            "@agy_right_w": "31",
+        })
+
+    def add_pane(self, pane_id: str, window: str, width: int, active: bool = False) -> None:
+        self.panes[pane_id] = {"window": window, "width": width, "active": active}
+
+    def window_panes(self, window: str) -> list[str]:
+        return sorted(pid for pid, pane in self.panes.items() if pane["window"] == window)
+
+    def widths(self, window: str = "@0") -> dict[str, int]:
+        return {pid: self.panes[pid]["width"] for pid in self.window_panes(window)}
+
+    def runner(self, argv: list[str]) -> subprocess.CompletedProcess:
+        command = argv[3:]
+        self.calls.append(command)
+        try:
+            stdout = self._dispatch(command)
+            return subprocess.CompletedProcess(argv, 0, stdout + ("\n" if stdout else ""), "")
+        except KeyError as exc:
+            return subprocess.CompletedProcess(argv, 1, "", f"invalid option: {exc}")
+
+    def _opt(self, args: list[str], flag: str) -> str:
+        return args[args.index(flag) + 1]
+
+    def _dispatch(self, command: list[str]) -> str:
+        name, args = command[0], command[1:]
+        if name == "show-options":
+            return self.options[args[-1]]
+        if name == "set-option":
+            self.options[args[-2]] = args[-1]
+            return ""
+        if name == "list-panes":
+            window = self._opt(args, "-t")
+            fmt = self._opt(args, "-F")
+            lines = []
+            for pid in self.window_panes(window):
+                pane = self.panes[pid]
+                fields = {"#{pane_id}": pid, "#{pane_width}": str(pane["width"]),
+                          "#{pane_active}": "1" if pane["active"] else "0"}
+                text = fmt
+                for key, value in fields.items():
+                    text = text.replace(key, value)
+                lines.append(text)
+            return "\n".join(lines)
+        if name == "display-message":
+            target = self._opt(args, "-t")
+            window = self.panes[target]["window"] if target.startswith("%") else target
+            fmt = command[-1]
+            if fmt == "#{window_width}":
+                return str(self.windows[window])
+            if fmt == "#{window_id}":
+                return window
+            raise KeyError(fmt)
+        if name == "select-pane":
+            target = self._opt(args, "-t")
+            window = self.panes[target]["window"]
+            for pid in self.window_panes(window):
+                self.panes[pid]["active"] = pid == target
+            return ""
+        if name == "resize-pane":
+            self.panes[self._opt(args, "-t")]["width"] = int(self._opt(args, "-x"))
+            return ""
+        if name == "break-pane":
+            source = self._opt(args, "-s")
+            old = self.panes[source]["window"]
+            width = self.panes[source]["width"]
+            new_window = f"@{self._next_window}"
+            self._next_window += 1
+            self.windows[new_window] = width + 1
+            remaining = [pid for pid in self.window_panes(old) if pid != source]
+            if remaining:
+                widest = max(remaining, key=lambda pid: self.panes[pid]["width"])
+                self.panes[widest]["width"] += width + 1
+            self.panes[source]["window"] = new_window
+            self.panes[source]["active"] = False
+            return ""
+        if name == "join-pane":
+            target = self._opt(args, "-t")
+            source = self._opt(args, "-s")
+            width = int(self._opt(args, "-l"))
+            window = self.panes[target]["window"]
+            self.panes[target]["width"] -= width + 1
+            self.panes[source]["window"] = window
+            self.panes[source]["width"] = width
+            self.panes[source]["active"] = False
+            # Drop the hidden window once it is empty, as tmux does.
+            for hidden in [w for w in self.windows if w != "@0" and not self.window_panes(w)]:
+                del self.windows[hidden]
+            return ""
+        raise KeyError(name)
+
+
+class ToggleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = FakeTmuxServer()
+        self.tmux = tl.Tmux(runner=self.server.runner)
+
+    def toggle(self, target: str) -> None:
+        tl.toggle_pane(self.tmux, target)
+
+    def assert_fills_window(self, window: str = "@0", total: int = 120) -> None:
+        widths = self.server.widths(window)
+        self.assertEqual(sum(widths.values()) + len(widths) - 1, total, widths)
+
+    def test_collapse_left_gives_the_centre_the_freed_columns(self) -> None:
+        self.toggle("left")
+        self.assertNotIn("%0", self.server.window_panes("@0"))
+        self.assertNotEqual(self.server.panes["%0"]["window"], "@0")
+        self.assertEqual(self.server.options["@agy_left_w"], "31")
+        self.assertEqual(self.server.widths(), {"%1": 88, "%2": 31})
+        self.assert_fills_window()
+
+    def test_collapsing_the_active_pane_moves_focus_to_the_centre_first(self) -> None:
+        self.server.panes["%0"]["active"] = True
+        self.server.panes["%1"]["active"] = False
+        self.toggle("left")
+        commands = [c[0] for c in self.server.calls]
+        self.assertLess(
+            commands.index("select-pane"),
+            commands.index("break-pane"),
+        )
+        self.assertTrue(self.server.panes["%1"]["active"])
+
+    def test_break_keeps_the_main_window_as_the_visible_one(self) -> None:
+        self.toggle("left")
+        break_call = next(c for c in self.server.calls if c[0] == "break-pane")
+        self.assertIn("-d", break_call)
+        self.assertNotIn("-t", break_call)  # no -t session: the main window stays put
+        self.assertEqual(self.server.options["@agy_win"], "@0")
+
+    def test_expand_restores_the_saved_width_and_focuses_the_centre(self) -> None:
+        self.toggle("left")
+        self.toggle("left")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+        self.assertTrue(self.server.panes["%1"]["active"])
+        join = next(c for c in reversed(self.server.calls) if c[0] == "join-pane")
+        self.assertIn("-b", join)
+        self.assertEqual(join[join.index("-l") + 1], "31")
+        self.assert_fills_window()
+
+    def test_collapse_and_expand_right(self) -> None:
+        self.toggle("right")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 88})
+        self.toggle("right")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+        join = next(c for c in reversed(self.server.calls) if c[0] == "join-pane")
+        self.assertNotIn("-b", join)
+
+    def test_both_collapsed_gives_the_centre_the_whole_window(self) -> None:
+        self.toggle("left")
+        self.toggle("right")
+        self.assertEqual(self.server.widths(), {"%1": 120})
+        self.assertEqual(self.server.options["@agy_right_w"], "31")
+
+    def test_restore_after_partial_collapse_keeps_the_visible_side(self) -> None:
+        self.toggle("right")
+        self.toggle("left")
+        self.assertEqual(self.server.widths(), {"%1": 120})
+        self.toggle("right")
+        self.assertEqual(self.server.widths(), {"%2": 31, "%1": 88})
+        self.toggle("left")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+
+    def test_zen_collapses_every_visible_side_pane(self) -> None:
+        self.toggle("zen")
+        self.assertEqual(self.server.widths(), {"%1": 120})
+        self.assertEqual(self.server.options["@agy_left_w"], "31")
+        self.assertEqual(self.server.options["@agy_right_w"], "31")
+
+    def test_zen_expands_both_when_both_are_hidden(self) -> None:
+        self.toggle("zen")
+        self.toggle("zen")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+        self.assert_fills_window()
+
+    def test_zen_with_one_side_visible_collapses_only_that_side(self) -> None:
+        self.toggle("right")
+        self.toggle("zen")
+        self.assertEqual(self.server.widths(), {"%1": 120})
+        self.toggle("zen")
+        self.assertEqual(self.server.widths(), {"%0": 31, "%1": 56, "%2": 31})
+
+    def test_saved_width_is_clamped_so_the_join_cannot_fail(self) -> None:
+        self.toggle("left")
+        self.server.options["@agy_left_w"] = "300"  # e.g. saved on a wider terminal
+        self.toggle("left")
+        widths = self.server.widths()
+        self.assertLessEqual(widths["%0"], 120 - 31 - 2 - tl.CENTER_MIN)
+        self.assertEqual(widths["%2"], 31)  # the pane that stayed on screen is not squeezed
+        self.assertGreaterEqual(widths["%1"], tl.CENTER_MIN)
+        self.assert_fills_window()
+
+    def test_both_sides_expand_within_a_narrow_window(self) -> None:
+        self.toggle("zen")
+        self.server.windows["@0"] = 70
+        self.toggle("zen")
+        widths = self.server.widths()
+        self.assertGreaterEqual(widths["%0"], tl.SIDE_MIN)
+        self.assertGreaterEqual(widths["%2"], tl.SIDE_MIN)
+        self.assertGreaterEqual(widths["%1"], 1)
+
+    def test_status_bar_follows_the_hidden_panes(self) -> None:
+        self.assertEqual(self.server.options.get("status"), None)
+        self.toggle("left")
+        self.assertEqual(self.server.options["status"], "on")
+        self.assertIn("◀ Sidebar", self.server.options["status-left"])
+        self.assertIn("[Right »]", self.server.options["status-right"])
+        self.toggle("right")
+        self.assertIn("Context ▶", self.server.options["status-right"])
+        self.toggle("left")
+        self.toggle("right")
+        self.assertEqual(self.server.options["status"], "off")
+
+    def test_status_hidden_again_when_zen_restores_both(self) -> None:
+        self.toggle("zen")
+        self.assertEqual(self.server.options["status"], "on")
+        self.toggle("zen")
+        self.assertEqual(self.server.options["status"], "off")
+
+    def test_unknown_target_is_rejected_before_touching_tmux(self) -> None:
+        with self.assertRaises(ValueError):
+            self.toggle("middle")
+        self.assertEqual(self.server.calls, [])
+
+    def test_missing_workspace_metadata_is_a_clear_error(self) -> None:
+        del self.server.options["@agy_win"]
+        with self.assertRaises(tl.TmuxError) as ctx:
+            self.toggle("left")
+        self.assertIn("@agy_win", str(ctx.exception))
+
+    def test_status_text_is_identical_whether_or_not_a_pane_was_ever_hidden(self) -> None:
+        self.toggle("left")
+        self.toggle("left")
+        self.assertEqual(self.server.options["status"], "off")
+        self.assertEqual(self.server.options["@agy_left_w"], "31")
+
+    def test_toggle_command_points_at_the_socket(self) -> None:
+        command = tl.toggle_command("zen", "custom-sock")
+        self.assertIn("--toggle-pane zen", command)
+        self.assertIn("--tmux-socket custom-sock", command)
+
+    def test_every_toggle_binding_has_a_known_target(self) -> None:
+        keys = {key for key, _target in tl.TOGGLE_BINDINGS}
+        self.assertTrue({"F2", "M-1", "F3", "M-2", "F4", "M-0", "MouseDown1StatusLeft", "MouseDown1StatusRight"} <= keys)
+        self.assertTrue(all(target in ("left", "right", "zen") for _key, target in tl.TOGGLE_BINDINGS))
+
+
+if __name__ == "__main__":
+    unittest.main()

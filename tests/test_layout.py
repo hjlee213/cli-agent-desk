@@ -1,0 +1,230 @@
+"""Tests for the shared geometry, mouse hit-testing, the dropdown, and the tmux pane renderers."""
+
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agy_tui.data import ALL_WORKSPACES, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage  # noqa: E402
+from agy_tui.ui import (  # noqa: E402
+    ViewState,
+    compute_geometry,
+    display_width,
+    hit_test,
+    render_pane,
+    render_screen,
+    strip_ansi,
+)
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def conv(cid: str, title: str, ws: str, running: bool = False) -> ConversationSummary:
+    return ConversationSummary(
+        conversation_id=cid,
+        title=title,
+        preview="",
+        step_count=4,
+        last_modified_time=NOW - timedelta(minutes=2),
+        workspace_path=ws,
+        project_id="",
+        status="CASCADE_RUN_STATUS_RUNNING" if running else "CASCADE_RUN_STATUS_IDLE",
+        parent_conversation_id="",
+    )
+
+
+def state(**overrides) -> ViewState:
+    conversations = [
+        conv("aaaa1111", "Building Agy TUI Launcher", "/w/one", running=True),
+        conv("bbbb2222", "한글 제목이 아주 길어서 잘려야 하는 제목", "/w/two"),
+        conv("cccc3333", "CJK 漢字テスト", "/w/three"),
+    ]
+    stats = ContextStats(
+        conversation_id="aaaa1111",
+        model="gemini-4-hydrogen-high",
+        input_tokens=5000,
+        cache_read_tokens=1000,
+        output_tokens=200,
+        context_tokens=6000,
+        estimated_window=1_000_000,
+        usage_pct=0.6,
+        last_turn_at=NOW,
+        has_data=True,
+    )
+    base = dict(
+        conversations=conversations,
+        workspaces=[ALL_WORKSPACES, "/w/one", "/w/two", "/w/three"],
+        selected=1,
+        transcript=([TranscriptMessage(0, "user", "hello 한글 " * 12, NOW)], stats),
+        quota=QuotaInfo("Gemini", 80.0, 40.0, NOW),
+        refresh_in=7,
+        now=NOW,
+    )
+    base.update(overrides)
+    return ViewState(**base)
+
+
+def assert_fits(test: unittest.TestCase, frame: str, cols: int, rows: int) -> None:
+    lines = frame.split("\n")
+    test.assertLessEqual(len(lines), rows, f"{cols}x{rows}: {len(lines)} lines")
+    for number, line in enumerate(lines):
+        width = display_width(line)
+        test.assertLessEqual(width, cols, f"{cols}x{rows} line {number} is {width} wide: {strip_ansi(line)!r}")
+
+
+class GeometryTests(unittest.TestCase):
+    def test_three_column_regions_cover_the_full_width(self) -> None:
+        geo = compute_geometry(state(), 120, 35)
+        self.assertEqual(geo.top_h, 1)
+        self.assertEqual(geo.body_y, 1)
+        self.assertEqual(geo.columns, [("list", 0, 33), ("center", 34, 52), ("right", 87, 33)])
+        self.assertEqual(sum(w for _n, _x, w in geo.columns) + 2, 120)
+        self.assertEqual(geo.body_h + len(geo.footer) + 1, 35)
+
+    def test_two_and_one_column_modes(self) -> None:
+        two = compute_geometry(state(), 70, 24)
+        self.assertEqual([name for name, _x, _w in two.columns], ["list", "center"])
+        one = compute_geometry(state(focus="right"), 40, 20)
+        self.assertEqual(one.columns, [("right", 0, 40)])
+
+    def test_pane_geometry_is_a_single_full_height_column(self) -> None:
+        left = compute_geometry(state(), 32, 30, pane="left")
+        self.assertEqual(left.top_h, 0)
+        self.assertEqual(left.columns, [("list", 0, 32)])
+        self.assertEqual(left.body_h + len(left.footer), 30)
+        right = compute_geometry(state(), 28, 24, pane="right")
+        self.assertEqual(right.columns, [("right", 0, 28)])
+
+
+class HitTestTests(unittest.TestCase):
+    def test_top_bar_and_footer(self) -> None:
+        s = state()
+        self.assertEqual(hit_test(s, 120, 35, 10, 0).kind, "top")
+        self.assertEqual(hit_test(s, 120, 35, 10, 34).kind, "footer")
+
+    def test_column_hits_and_separators(self) -> None:
+        s = state()
+        self.assertEqual(hit_test(s, 120, 35, 0, 1).kind, "button")
+        self.assertEqual(hit_test(s, 120, 35, 33, 5).kind, "outside")  # separator column
+        self.assertEqual(hit_test(s, 120, 35, 40, 5).kind, "center")
+        self.assertEqual(hit_test(s, 120, 35, 100, 5).kind, "right")
+        self.assertEqual(hit_test(s, 120, 35, 100, 2).kind, "right_refresh")
+
+    def test_list_items_map_through_offset_and_two_row_items(self) -> None:
+        s = state()
+        s.list_offset = 0
+        self.assertEqual(hit_test(s, 120, 35, 2, 3).kind, "list_header")  # row index 2 is the separator
+        item0 = hit_test(s, 120, 35, 2, 4)  # first item row -> item 0 ("+ New Conversation")
+        self.assertEqual((item0.kind, item0.index), ("item", 0))
+        self.assertEqual(hit_test(s, 120, 35, 2, 5).index, 0)  # item 0 spans two rows
+        item1 = hit_test(s, 120, 35, 2, 6)  # next item starts two rows lower
+        self.assertEqual((item1.kind, item1.index), ("item", 1))
+        far = hit_test(s, 120, 35, 2, 30)
+        self.assertEqual(far.kind, "list_blank")
+
+    def test_item_hits_use_the_scroll_offset_from_last_render(self) -> None:
+        s = state(selected=3)
+        render_screen(s, 120, 35)  # sets list_offset so item 3 is visible
+        offset = s.list_offset
+        target_row = 1 + 3 + 2 * (3 - offset)
+        hit = hit_test(s, 120, 35, 2, target_row)
+        self.assertEqual((hit.kind, hit.index), ("item", 3))
+
+    def test_pane_hits_use_pane_coordinates(self) -> None:
+        s = state()
+        self.assertEqual(hit_test(s, 28, 24, 3, 0, pane="left").kind, "button")
+        self.assertEqual(hit_test(s, 28, 24, 3, 4, pane="left").kind, "item")
+        self.assertEqual(hit_test(s, 28, 24, 3, 1, pane="right").kind, "right_refresh")
+        self.assertEqual(hit_test(s, 28, 24, 3, 5, pane="right").kind, "right")
+
+    def test_dropdown_hits(self) -> None:
+        s = state(dropdown_open=True, dropdown_cursor=1)
+        render_screen(s, 120, 35)
+        self.assertEqual(hit_test(s, 120, 35, 2, 1).kind, "button")  # the button row toggles
+        self.assertEqual(hit_test(s, 120, 35, 2, 2).kind, "dropdown_edge")  # top border
+        option = hit_test(s, 120, 35, 2, 3)
+        self.assertEqual((option.kind, option.index), ("dropdown", 0))
+        option = hit_test(s, 120, 35, 2, 5)
+        self.assertEqual((option.kind, option.index), ("dropdown", 2))
+        self.assertEqual(hit_test(s, 120, 35, 40, 3).kind, "center")  # hits go to the centre while open
+        self.assertEqual(hit_test(s, 120, 35, 2, 20).kind, "outside")  # below the box
+
+
+class DropdownRenderTests(unittest.TestCase):
+    def test_dropdown_box_and_cursor_highlight(self) -> None:
+        s = state(dropdown_open=True, dropdown_cursor=2)
+        frame = render_screen(s, 120, 35)
+        plain = strip_ansi(frame)
+        self.assertIn("┌", plain)
+        self.assertIn("└", plain)
+        self.assertIn("ALL workspaces", plain)
+        self.assertIn("two", plain)
+        highlighted = [line for line in frame.split("\n") if "\x1b[7;" in line or "\x1b[7m" in line]
+        self.assertTrue(highlighted)
+        self.assertIn("Enter Apply", plain)
+
+    def test_dropdown_scrolls_when_many_workspaces(self) -> None:
+        many = [ALL_WORKSPACES] + [f"/w/proj{i:02d}" for i in range(30)]
+        s = state(workspaces=many, dropdown_open=True, dropdown_cursor=25)
+        render_screen(s, 120, 20)
+        self.assertGreater(s.dropdown_offset, 0)
+        self.assertLessEqual(s.dropdown_offset, 25)
+        self.assertIn("proj24", strip_ansi(render_screen(s, 120, 20)))  # index 25 is proj24 (ALL is index 0)
+
+    def test_dropdown_fits_narrow_and_small_frames(self) -> None:
+        s = state(dropdown_open=True, dropdown_cursor=1)
+        for cols, rows in [(32, 30), (28, 24), (24, 10), (95, 28)]:
+            with self.subTest(cols=cols, rows=rows):
+                assert_fits(self, render_pane("left", s, cols, rows), cols, rows)
+
+
+class PaneRendererTests(unittest.TestCase):
+    SIZES = [(32, 30), (28, 24), (24, 10), (20, 6), (12, 4), (1, 1)]
+
+    def test_left_pane_fits_exact_geometry(self) -> None:
+        for cols, rows in self.SIZES:
+            with self.subTest(cols=cols, rows=rows):
+                frame = render_pane("left", state(), cols, rows)
+                assert_fits(self, frame, cols, rows)
+                self.assertEqual(len(frame.split("\n")), rows)
+
+    def test_right_pane_fits_exact_geometry(self) -> None:
+        for cols, rows in self.SIZES:
+            with self.subTest(cols=cols, rows=rows):
+                pinned = state(pinned=conv("aaaa1111", "Pinned 한글 제목", "/w/one", running=True))
+                frame = render_pane("right", pinned, cols, rows)
+                assert_fits(self, frame, cols, rows)
+                self.assertEqual(len(frame.split("\n")), rows)
+
+    def test_right_pane_shows_pinned_stats_and_waiting_note(self) -> None:
+        pinned = state(pinned=conv("aaaa1111", "Pinned", "/w/one"))
+        plain = strip_ansi(render_pane("right", pinned, 28, 24))
+        self.assertIn("Context usage", plain)
+        self.assertIn("Refresh in 7s [r]", plain)
+        waiting = state(pinned=None, pinned_note="Waiting for a new conversation…")
+        self.assertIn("Waiting for", strip_ansi(render_pane("right", waiting, 28, 24)))
+
+    def test_pane_frames_do_not_contain_standalone_top_bar(self) -> None:
+        self.assertNotIn("auto-refresh", strip_ansi(render_pane("left", state(), 32, 30)))
+
+    def test_pane_sgr_codes_are_standard(self) -> None:
+        frame = render_pane("right", state(pinned=conv("x", "t", "/w")), 28, 24)
+        for code in ANSI_SGR.findall(frame):
+            for value in (int(p) for p in code[2:-1].split(";") if p):
+                self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+
+    def test_mouse_status_in_footer_and_top_bar(self) -> None:
+        on = strip_ansi(render_screen(state(mouse_enabled=True), 120, 35))
+        off = strip_ansi(render_screen(state(mouse_enabled=False), 120, 35))
+        self.assertIn("mouse: on", on)
+        self.assertIn("mouse: off", off)
+
+
+if __name__ == "__main__":
+    unittest.main()
