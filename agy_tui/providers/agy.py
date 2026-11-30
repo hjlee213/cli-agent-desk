@@ -371,6 +371,7 @@ class AgyProvider:
     """agy implementation of ``base.Provider``. Each method delegates to the module functions above."""
 
     name = "agy"
+    command = "agy"
     tmux = AGY_TMUX
     labels = AGY_LABELS
     state_dir = cache_dir() / "agy-tui"
@@ -394,10 +395,10 @@ class AgyProvider:
         return load_quota()
 
     def new_argv(self, session_id: str | None = None) -> list[str]:
-        return ["agy"]  # agy has no session-id flag; the id shows up in the DB after launch
+        return [self.command]  # agy has no session-id flag; the id shows up in the DB after launch
 
     def resume_argv(self, conv_id: str) -> list[str]:
-        return ["agy", "-r", conv_id]
+        return [self.command, "-r", conv_id]
 
     def child_env(self, base: Mapping[str, str] | None = None) -> dict[str, str]:
         return agy_env(base)

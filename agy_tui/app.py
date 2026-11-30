@@ -40,17 +40,15 @@ from .data import (
     BRAIN_DIR,
     ContextStats,
     ConversationSummary,
+    QuotaInfo,
     TranscriptMessage,
-    agy_env,
     discover_workspaces,
     existing_dir,
-    load_conversations,
-    load_quota,
-    load_transcript,
     workspace_label,
 )
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
+from .providers import Provider, get_provider
 from .tmux_launcher import (
     Tmux,
     TmuxError,
@@ -110,10 +108,34 @@ class CenterBridge(Protocol):
     def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str]) -> None: ...
 
 
-def reload_state(state: ViewState) -> None:
+def _resolve(provider: Provider | None) -> Provider:
+    return get_provider() if provider is None else provider
+
+
+def _after_command(argv: list[str]) -> list[str]:
+    """``argv`` without its leading command; ``App._run_agy`` puts the command back."""
+    return argv[1:]
+
+
+# The loaders below are module-level so tests can patch them; each one delegates to the provider.
+
+
+def load_conversations(limit: int = 200, *, provider: Provider | None = None) -> list[ConversationSummary]:
+    return _resolve(provider).list_conversations(limit=limit)
+
+
+def load_quota(*, provider: Provider | None = None) -> QuotaInfo | None:
+    return _resolve(provider).load_quota()
+
+
+def load_transcript(conv_id: str, stats_only: bool = False, *, provider: Provider | None = None) -> Transcript:
+    return _resolve(provider).load_transcript(conv_id, stats_only=stats_only)
+
+
+def reload_state(state: ViewState, provider: Provider | None = None) -> None:
     """Re-read conversations, workspaces and quota while keeping the current workspace if possible."""
     previous = state.workspace
-    state.conversations = load_conversations()
+    state.conversations = load_conversations(provider=provider)
     if state.added_workspaces or state.hidden_workspaces:
         state.workspaces = discover_workspaces(
             state.conversations,
@@ -123,7 +145,7 @@ def reload_state(state: ViewState) -> None:
     else:
         state.workspaces = discover_workspaces(state.conversations)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
-    state.quota = load_quota()
+    state.quota = load_quota(provider=provider)
 
 
 def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) -> ConversationSummary | None:
@@ -155,16 +177,21 @@ def _load_workspace_prefs(state: ViewState, workspaces_path: Path | None) -> Non
     state.hidden_workspaces = prefs.hidden
 
 
-def build_snapshot(interval: float = REFRESH_SECONDS, workspaces_path: Path | None = None) -> ViewState:
+def build_snapshot(
+    interval: float = REFRESH_SECONDS,
+    workspaces_path: Path | None = None,
+    provider: Provider | None = None,
+) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+    provider = _resolve(provider)
+    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels)
     _load_workspace_prefs(state, workspaces_path)
-    reload_state(state)
+    reload_state(state, provider)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
     state.now = datetime.now(timezone.utc)
     item = selected_item(state)
     if item is not None:
-        state.transcript = load_transcript(item.conversation_id)
+        state.transcript = load_transcript(item.conversation_id, provider=provider)
     return state
 
 
@@ -173,15 +200,17 @@ def build_pane_snapshot(
     interval: float = REFRESH_SECONDS,
     state_path: Path | None = None,
     workspaces_path: Path | None = None,
+    provider: Provider | None = None,
 ) -> ViewState:
     """Loaded state for a one-off tmux pane render (``--once --pane left|right``).
 
     The sidebar only lists conversations, so it reads no transcript. The context
     monitor shows only token stats, so it skips building the messages.
     """
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+    provider = _resolve(provider)
+    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels)
     _load_workspace_prefs(state, workspaces_path)
-    reload_state(state)
+    reload_state(state, provider)
     state.now = datetime.now(timezone.utc)
     if pane == "right":
         active = read_active_state(state_path or DEFAULT_STATE_PATH) or ActiveState()
@@ -189,7 +218,7 @@ def build_pane_snapshot(
         if state.pinned is None:
             state.pinned_note = "Waiting for a new conversation…"
         else:
-            state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True)
+            state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True, provider=provider)
     else:
         state.selected = 1 if len(visible_items(state)) > 1 else 0
     return state
@@ -223,12 +252,14 @@ class App:
         tmux: Tmux | None = None,
         layout_path: Path | None = None,
         workspaces_path: Path | None = None,
+        provider: Provider | None = None,
     ) -> None:
         if mode not in ("standalone", "left", "right"):
             raise ValueError(f"unknown mode: {mode}")
         self.interval = interval
         self.mode = mode
         self.bridge = bridge
+        self.provider = _resolve(provider)
         self._tmux = tmux
         self.state_path = state_path or DEFAULT_STATE_PATH
         # None keeps widths in memory only; the CLI always passes the real layout file.
@@ -236,7 +267,7 @@ class App:
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
-        self.state = ViewState(interval=interval, refresh_in=math.ceil(interval))
+        self.state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=self.provider.labels)
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -385,9 +416,9 @@ class App:
             self._last_refresh = now  # a switch restarts the countdown
         # Re-reading the database every pass would be wasteful while waiting; a switch in the state file re-checks at once.
         due = now - self._last_pending_load >= PENDING_LOAD_SECONDS
-        if self._active.conversation_id is None and (switched or due):
+        if self.provider.needs_discovery and self._active.conversation_id is None and (switched or due):
             self._last_pending_load = now
-            self.state.conversations = load_conversations()
+            self.state.conversations = load_conversations(provider=self.provider)
             found = resolve_new_conversation(self.state.conversations, self._active)
             if found is not None:
                 self._active = replace(
@@ -418,7 +449,7 @@ class App:
             cached_stat, cached_gen, transcript = cached
             if (stat_key is not None and cached_stat == stat_key) or (stat_key is None and cached_gen == self._refresh_gen):
                 return transcript
-        transcript = load_transcript(conv_id, stats_only=True) if stats_only else load_transcript(conv_id)
+        transcript = load_transcript(conv_id, stats_only=stats_only, provider=self.provider)
         self._cache.pop(key, None)  # re-inserted below so it counts as the newest entry
         self._cache[key] = (stat_key, self._refresh_gen, transcript)
         while len(self._cache) > TRANSCRIPT_CACHE_SIZE:
@@ -428,7 +459,7 @@ class App:
     def refresh_data(self) -> None:
         # Re-read the file so a change made in another pane shows up on the next refresh.
         _load_workspace_prefs(self.state, self.workspaces_path)
-        reload_state(self.state)
+        reload_state(self.state, self.provider)
         self._refresh_gen += 1
         self._last_refresh = time.monotonic()
 
@@ -1055,7 +1086,7 @@ class App:
         if item is None:
             self._run_agy([], target_workspace(self.state))
         else:
-            self._run_agy(["-r", item.conversation_id], item.workspace_path)
+            self._run_agy(_after_command(self.provider.resume_argv(item.conversation_id)), item.workspace_path)
 
     def _switch_center(self, item: ConversationSummary | None) -> None:
         state = self.state
@@ -1069,9 +1100,9 @@ class App:
         self._notify(f"centre pane: {title}")
 
     def _run_agy(self, args: list[str], workspace: str) -> None:
-        """Run ``agy`` in the foreground with the terminal restored, then resume the TUI."""
+        """Run the provider's CLI with ``args`` in the foreground, with the terminal restored, then resume the TUI."""
         cwd = existing_dir(workspace)
-        env = agy_env()
+        env = self.provider.child_env()
         error = ""
         self._leave_screen()
         if sys.stdout.isatty():
@@ -1079,11 +1110,11 @@ class App:
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.flush()
         try:
-            subprocess.run(["agy", *args], cwd=cwd, env=env, check=False)
+            subprocess.run([self.provider.command, *args], cwd=cwd, env=env, check=False)
         except FileNotFoundError:
-            error = "agy not found in PATH"
+            error = f"{self.provider.name} not found in PATH"
         except OSError as exc:
-            error = f"agy failed to start: {exc.strerror or exc}"
+            error = f"{self.provider.name} failed to start: {exc.strerror or exc}"
         except KeyboardInterrupt:
             pass
         finally:
@@ -1093,7 +1124,7 @@ class App:
             self._notify(error)
 
     def _open_window(self) -> None:
-        """Open the same agy session in a detached xfce4-terminal window."""
+        """Open the same provider session in a detached xfce4-terminal window."""
         if not shutil.which("xfce4-terminal") or not os.environ.get("DISPLAY"):
             self._notify("o needs xfce4-terminal and $DISPLAY (run inside Termux:X11)")
             return
@@ -1101,22 +1132,23 @@ class App:
         if item is None:
             args, workspace, title = [], target_workspace(self.state), "new session"
         else:
-            args, workspace, title = ["-r", item.conversation_id], item.workspace_path, item.title
+            args = _after_command(self.provider.resume_argv(item.conversation_id))
+            workspace, title = item.workspace_path, item.title
         cwd = existing_dir(workspace)
         command = [
             "xfce4-terminal",
             "--disable-server",
             f"--working-directory={cwd}",
-            f"--title=agy: {title}",
+            f"--title={self.provider.name}: {title}",
             "-x",
-            "agy",
+            self.provider.command,
             *args,
         ]
         try:
             subprocess.Popen(
                 command,
                 cwd=cwd,
-                env=agy_env(),
+                env=self.provider.child_env(),
                 stdin=DEVNULL,
                 stdout=DEVNULL,
                 stderr=DEVNULL,

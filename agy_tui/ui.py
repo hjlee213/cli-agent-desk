@@ -29,7 +29,7 @@ from .data import (
 from .providers.agy import AGY_LABELS
 from .providers.base import UiLabels
 
-# Wording that names the agent on screen. Swap this object to relabel the panels for another provider.
+# Default wording that names the agent on screen. ViewState.labels carries the provider's own wording.
 LABELS: UiLabels = AGY_LABELS
 
 BOLD = "1"
@@ -104,6 +104,7 @@ class ViewState:
     right_delta: int = 0  # columns added to the default right width (standalone 3-column layout)
     show_left: bool = True  # standalone: False collapses the sidebar and gives its columns to the centre
     show_right: bool = True  # standalone: False collapses the context monitor likewise
+    labels: UiLabels = LABELS  # wording for the provider in use; set from the provider by the app layer
 
     @property
     def workspace(self) -> str:
@@ -699,13 +700,13 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
 
 def _new_session_rows(state: ViewState, width: int, rule_codes: str) -> list[Row]:
     target = target_workspace(state)
-    rows = [_text(LABELS.new_session_title, _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
+    rows = [_text(state.labels.new_session_title, _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
     rows += [_text(line) for line in wrap_width(f"Workspace: {target}", width)]
     rows.append(_text(""))
     rows += [
         _text(line, DIM)
         for line in wrap_width(
-            LABELS.new_session_hint,
+            state.labels.new_session_hint,
             width,
         )
     ]
@@ -797,7 +798,7 @@ def _usage_rows(stats: ContextStats, width: int) -> list[Row]:
     ]
 
 
-def _quota_rows(quota: QuotaInfo | None, now: datetime) -> list[Row]:
+def _quota_rows(quota: QuotaInfo | None, now: datetime, labels: UiLabels = LABELS) -> list[Row]:
     if quota is None:
         return []
 
@@ -807,7 +808,7 @@ def _quota_rows(quota: QuotaInfo | None, now: datetime) -> list[Row]:
         color = GREEN if pct >= 50 else YELLOW if pct >= 20 else RED
         return _line([(f"{label} ", ""), (f"{pct:.1f}%", color)])
 
-    rows = [_text(LABELS.quota_title, BOLD)]
+    rows = [_text(labels.quota_title, BOLD)]
     for row in (
         remaining("5h rem:", quota.five_hour_remaining_pct),
         remaining("Weekly rem:", quota.weekly_remaining_pct),
@@ -846,16 +847,16 @@ def _right_panel(
         stats = state.transcript[1] if state.transcript else None
         body.append(_line([("Model: ", ""), ((stats.model if stats and stats.model else "unknown"), BOLD)]))
         if item.is_running:
-            body.append(_line([(f"{LABELS.run_status}: ", ""), ("RUNNING", GREEN)]))
+            body.append(_line([(f"{state.labels.run_status}: ", ""), ("RUNNING", GREEN)]))
         else:
-            body.append(_line([(f"{LABELS.run_status}: ", ""), ("IDLE", DIM)]))
+            body.append(_line([(f"{state.labels.run_status}: ", ""), ("IDLE", DIM)]))
         body.append(_text(""))
         if stats is not None and stats.has_data:
             body += _usage_rows(stats, width)
             body.append(_text(""))
             labelled = [
                 ("Input tokens", format_tokens(stats.input_tokens)),
-                (LABELS.cache_read, format_tokens(stats.cache_read_tokens)),
+                (state.labels.cache_read, format_tokens(stats.cache_read_tokens)),
                 ("Output tokens", format_tokens(stats.output_tokens)),
                 ("Context total", format_tokens(stats.context_tokens)),
             ]
@@ -871,7 +872,7 @@ def _right_panel(
         labelled.append(("Last turn", last))
         body += [_text(f"{label:<14}{value}") for label, value in labelled]
 
-    quota = _quota_rows(state.quota, now)
+    quota = _quota_rows(state.quota, now, state.labels)
     if quota and len(head) + len(body) + 1 + len(quota) <= height:
         pad = height - len(head) - len(body) - len(quota)
         return (head + body + [_text("")] * pad + quota)[:height]

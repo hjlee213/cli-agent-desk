@@ -200,7 +200,7 @@ class SnapshotTests(unittest.TestCase):
 
 def fake_transcript(calls: list[tuple[str, bool]]):
     """Stands in for load_transcript: records each call and returns empty messages."""
-    def load(conv_id: str, stats_only: bool = False):
+    def load(conv_id: str, stats_only: bool = False, provider=None):
         calls.append((conv_id, stats_only))
         return [], ContextStats(conversation_id=conv_id)
     return load
@@ -259,7 +259,7 @@ class TranscriptCacheTests(unittest.TestCase):
         patches = [
             mock.patch.object(app_mod, "BRAIN_DIR", self.brain),
             mock.patch.object(app_mod, "load_transcript", side_effect=fake_transcript(self.calls)),
-            mock.patch.object(app_mod, "reload_state", lambda state: None),
+            mock.patch.object(app_mod, "reload_state", lambda state, provider=None: None),
         ]
         for patch in patches:
             patch.start()

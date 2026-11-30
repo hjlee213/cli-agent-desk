@@ -17,8 +17,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
-from .data import ConversationSummary, agy_env, existing_dir, load_conversations
+from .data import ConversationSummary, existing_dir
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
+from .providers import Provider, get_provider
 from .providers.agy import AGY_TMUX
 from .ui import RESIZE_STEP
 
@@ -813,6 +814,11 @@ def _configure_copy_mode(tmux: Tmux) -> None:
         )
 
 
+def load_conversations(limit: int = 200, *, provider: Provider | None = None) -> list[ConversationSummary]:
+    """Conversations of ``provider`` (the default provider when None). Module-level so tests can patch it."""
+    return (get_provider() if provider is None else provider).list_conversations(limit=limit)
+
+
 def initial_target(conversations: list[ConversationSummary]) -> tuple[str | None, str, str]:
     """Most recent conversation (or a fresh session in home): (conversation_id, workspace, title)."""
     if not conversations:
@@ -829,11 +835,12 @@ def ensure_workspace(
     state_path: Path,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
+    provider: Provider | None = None,
 ) -> bool:
     """Create the session unless it already exists. Returns True when something was created."""
     if tmux.has_session():
         return False
-    conversations = load_conversations()
+    conversations = load_conversations(provider=provider)
     conv_id, workspace, title = initial_target(conversations)
     write_active_state(
         ActiveState(
@@ -890,8 +897,8 @@ def _session_option(tmux: Tmux, name: str) -> str:
         return ""
 
 
-def _running_conversation_ids() -> set[str]:
-    return {conv.conversation_id for conv in load_conversations() if conv.is_running}
+def _running_conversation_ids(provider: Provider) -> set[str]:
+    return {conv.conversation_id for conv in load_conversations(provider=provider) if conv.is_running}
 
 
 class TmuxBridge:
@@ -903,10 +910,11 @@ class TmuxBridge:
     options so a later switch can find a conversation that is still running.
     """
 
-    def __init__(self, tmux: Tmux, state_path: Path, center_pane: str) -> None:
+    def __init__(self, tmux: Tmux, state_path: Path, center_pane: str, provider: Provider | None = None) -> None:
         self.tmux = tmux
         self.state_path = state_path
         self.center_pane = center_pane
+        self.provider = get_provider() if provider is None else provider
 
     def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str]) -> None:
         if item is not None:
@@ -990,7 +998,7 @@ class TmuxBridge:
         excess = len(hidden) - MAX_BG_CONVERSATIONS
         if excess <= 0:
             return
-        running = _running_conversation_ids()
+        running = _running_conversation_ids(self.provider)
         hidden.sort(key=lambda pane: (pane.conv_id in running, pane.last_used))
         for pane in hidden[:excess]:
             self.tmux.run("kill-pane", "-t", pane.pane_id)
@@ -1001,19 +1009,21 @@ def run_center_runner(
     cwd: str,
     runner: Callable[..., object] = subprocess.run,
     read_line: Callable[[], str] | None = None,
+    provider: Provider | None = None,
 ) -> int:
-    """Run ``agy`` in the centre pane; when it exits, wait for Enter and start it again."""
-    argv = ["agy", "-r", conv_id] if conv_id else ["agy"]
+    """Run the provider's CLI in the centre pane; when it exits, wait for Enter and start it again."""
+    provider = get_provider() if provider is None else provider
+    argv = provider.resume_argv(conv_id) if conv_id else provider.new_argv(None)
     workdir = existing_dir(cwd)
-    env = agy_env()
+    env = provider.child_env()
     read = read_line or sys.stdin.readline
     while True:
         try:
             runner(argv, cwd=workdir, env=env, check=False)
         except FileNotFoundError:
-            print("agy not found in PATH", flush=True)
+            print(f"{provider.name} not found in PATH", flush=True)
         except KeyboardInterrupt:
             pass
-        print("\n[agy exited - select a conversation on the left or press Enter to restart]", flush=True)
+        print(f"\n[{provider.name} exited - select a conversation on the left or press Enter to restart]", flush=True)
         if not read():
             return 0

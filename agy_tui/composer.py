@@ -20,6 +20,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail
+from .providers.base import UiLabels
 from .tmux_launcher import COMPOSER_BUFFER_NAME, SESSION_NAME, Tmux, TmuxError
 from .ui import BOLD, CYAN, DIM, GREEN, RED, LABELS, char_width, display_width, emit, fit_line, truncate_width
 
@@ -31,8 +32,15 @@ PREFIX = "❯ "
 CONTINUATION_PREFIX = "  "
 PLACEHOLDER = "Type prompt… (Enter send · Alt+Enter/Ctrl+J newline)"
 HEADER_TITLE = "Composer"
-HEADER_HINT = f"F5 Hide · {LABELS.switch_hint}"
-FOOTER_HINTS = f"Enter Send  ^J/M-Enter Line  ↑/↓ Hist  ^U Clear  {LABELS.switch_hint}  F5 Hide"
+
+def header_hint(labels: UiLabels = LABELS) -> str:
+    return f"F5 Hide · {labels.switch_hint}"
+
+
+def footer_hints(labels: UiLabels = LABELS) -> str:
+    return f"Enter Send  ^J/M-Enter Line  ↑/↓ Hist  ^U Clear  {labels.switch_hint}  F5 Hide"
+
+
 SENT_NOTICE = "Sent ✓"
 HEADER_CODES = f"{BOLD};{CYAN}"
 
@@ -349,10 +357,10 @@ def wrap_composer_lines(
     return visual, cursor_vis_row, cursor_vis_col
 
 
-def _header_line(cols: int) -> str:
+def _header_line(cols: int, labels: UiLabels = LABELS) -> str:
     title_w = display_width(HEADER_TITLE)
     room = cols - title_w - 1
-    hint = truncate_width(HEADER_HINT, room) if room > 0 else ""
+    hint = truncate_width(header_hint(labels), room) if room > 0 else ""
     if not hint:
         return emit(fit_line([(HEADER_TITLE, HEADER_CODES)], cols))
     gap = cols - title_w - display_width(hint)
@@ -360,7 +368,7 @@ def _header_line(cols: int) -> str:
 
 
 def render_composer(
-    state: ComposerState, cols: int, rows: int, now: float | None = None,
+    state: ComposerState, cols: int, rows: int, now: float | None = None, labels: UiLabels = LABELS,
 ) -> tuple[str, tuple[int, int]]:
     """One frame of exactly ``rows`` lines, none wider than ``cols``; returns ``(frame, (cursor_row, cursor_col))``.
 
@@ -387,7 +395,7 @@ def render_composer(
 
     frame: list[str] = []
     if has_header:
-        frame.append(_header_line(cols))
+        frame.append(_header_line(cols, labels))
     empty = state.text == ""
     for offset in range(viewport):
         index = state.scroll_row + offset
@@ -406,7 +414,7 @@ def render_composer(
         if state.notice and now < state.notice_until:
             footer = [(state.notice, RED if state.notice_is_error else GREEN)]
         else:
-            footer = [(FOOTER_HINTS, DIM)]
+            footer = [(footer_hints(labels), DIM)]
         frame.append(emit(fit_line(footer, cols)))
 
     cursor_row = (1 if has_header else 0) + (cursor_vis_row - state.scroll_row) + 1
@@ -476,8 +484,11 @@ _KEY_ACTIONS = {
 class ComposerApp:
     """Raw-tty loop for the composer pane: edits the buffer and sends it to the centre pane on Enter."""
 
-    def __init__(self, tmux: Tmux, state: ComposerState | None = None, fd: int | None = None) -> None:
+    def __init__(
+        self, tmux: Tmux, state: ComposerState | None = None, fd: int | None = None, labels: UiLabels = LABELS,
+    ) -> None:
         self.tmux = tmux
+        self.labels = labels
         self.state = state or ComposerState()
         self.fd = sys.stdin.fileno() if fd is None else fd
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -554,7 +565,7 @@ class ComposerApp:
 
     def _draw(self) -> None:
         cols, rows = self._size()
-        frame, (cursor_row, cursor_col) = render_composer(self.state, cols, rows)
+        frame, (cursor_row, cursor_col) = render_composer(self.state, cols, rows, labels=self.labels)
         out = ""
         if (cols, rows) != self._last_size:
             out += "\x1b[2J"  # a resize can leave stale rows behind, so clear once
