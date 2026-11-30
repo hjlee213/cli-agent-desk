@@ -56,8 +56,18 @@ SKIP_PREFIXES = (
     '{"type":"cost-state',
     '{"type":"queue-operation',
 )
-# Environment that marks the parent Claude Code session; a child must not inherit it.
-CHILD_ENV_DROP = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_ENTRYPOINT")
+# Environment that marks the parent Claude Code session; a child must not inherit it, or the centre
+# ``claude`` would take itself for a nested child. CLAUDE_CODE_EXECPATH is deliberately not here (a wrapper sets it).
+CHILD_ENV_DROP = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_PID",
+)
 
 _SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _REMINDER_RE = re.compile(r"<(system-reminder|local-command-caveat)>.*?</\1>", re.DOTALL)

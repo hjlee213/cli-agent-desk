@@ -196,6 +196,29 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         self.assertEqual(env, {"PATH": "/bin", "CLAUDE_CODE_EXECPATH": "/wrapper"})
         self.assertIn("CLAUDECODE", base)  # the caller's mapping is not modified
 
+    def test_child_env_drops_nested_session_markers_but_keeps_other_claude_vars(self) -> None:
+        base = {
+            "PATH": "/bin",
+            "CLAUDE_CODE_CHILD_SESSION": "1",
+            "CLAUDE_CODE_SESSION_ATTENDED": "1",
+            "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/sock",
+            "CLAUDE_PID": "4242",
+            "CLAUDE_CODE_EXECPATH": "/wrapper",
+            "CLAUDE_THEME": "dark",
+            "CLAUDE_EFFORT": "high",
+            "CLAUDE_NATIVE": "1",
+            "CLAUDE_DNS_SHIM": "on",
+        }
+        env = self.provider.child_env(base)
+        self.assertEqual(env, {
+            "PATH": "/bin",
+            "CLAUDE_CODE_EXECPATH": "/wrapper",
+            "CLAUDE_THEME": "dark",
+            "CLAUDE_EFFORT": "high",
+            "CLAUDE_NATIVE": "1",
+            "CLAUDE_DNS_SHIM": "on",
+        })
+
     def test_child_env_defaults_to_the_process_environment(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "KEEP_ME": "yes"}):
             env = self.provider.child_env()
