@@ -19,9 +19,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+try:
+    import fcntl
+except ImportError:  # no flock here: no session can be seen as open, so none is marked alive
+    fcntl = None
+
 from .._storage import cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
-from .base import RUN_BUSY, LiveSession, TmuxNames, UiLabels
+from .base import RUN_BUSY, RUN_IDLE, LiveSession, TmuxNames, UiLabels
 
 if TYPE_CHECKING:
     from ..active_state import ActiveState
@@ -52,6 +57,7 @@ AGY_LABELS = UiLabels(
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DATA_DIR / "conversation_summaries.db"
+PRESENCE_DIR = AGY_DATA_DIR / "presence"  # one <conv_id>.lock per open agy session, held with flock
 BRAIN_DIR = AGY_DATA_DIR / "brain"
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "agy.json"
 
@@ -121,14 +127,82 @@ def _sqlite_ro_uri(db_path: Path) -> str:
     return f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
 
 
+def live_lock_ids(presence_dir: Path = PRESENCE_DIR) -> frozenset[str]:
+    """Conversation ids whose ``presence/<id>.lock`` is held by an open agy session.
+
+    Each lock is only probed: it is taken and released at once, read-only, so agy's own hold is never disturbed.
+    """
+    if fcntl is None:
+        return frozenset()
+    try:
+        lock_files = list(Path(presence_dir).glob("*.lock"))
+    except OSError:
+        return frozenset()
+    held: set[str] = set()
+    for path in lock_files:
+        try:
+            with path.open("rb") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held.add(path.stem)
+                    continue
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            continue
+    return frozenset(held)
+
+
+def presence_pids(presence_dir: Path = PRESENCE_DIR, proc_root: Path = Path("/proc")) -> dict[str, int]:
+    """Map conversation id to the pid holding its presence lock, found through ``<proc_root>/<pid>/fd``.
+
+    A child can inherit the descriptor, so when several pids hold one lock the lowest wins: the agent starts first.
+    """
+    try:
+        presence_prefix = str(Path(presence_dir).resolve()) + os.sep
+    except (OSError, RuntimeError):
+        presence_prefix = str(presence_dir) + os.sep
+    try:
+        processes = list(Path(proc_root).iterdir())
+    except OSError:
+        return {}
+    result: dict[str, int] = {}
+    for proc in processes:
+        if not proc.name.isdigit():
+            continue
+        pid = int(proc.name)
+        try:
+            descriptors = list((proc / "fd").iterdir())
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                target = os.readlink(descriptor)
+            except OSError:
+                continue
+            if target.startswith(presence_prefix) and target.endswith(".lock"):
+                conv_id = Path(target).stem
+                if conv_id not in result or pid < result[conv_id]:
+                    result[conv_id] = pid
+    return result
+
+
 def load_conversations(
     db_path: Path = DB_PATH,
     include_children: bool = False,
     limit: int = 200,
+    *,
+    presence_dir: Path | None = None,
 ) -> list[ConversationSummary]:
-    """Return non-killed conversations, newest first, opened read-only."""
+    """Return non-killed conversations, newest first, opened read-only.
+
+    ``is_alive`` is true for a conversation whose session is open (presence lock held) or RUNNING.
+    ``presence_dir`` defaults to agy's own folder, or to ``presence/`` beside a custom ``db_path``.
+    """
     if not Path(db_path).is_file():
         return []
+    if presence_dir is None:
+        presence_dir = PRESENCE_DIR if Path(db_path) == DB_PATH else Path(db_path).parent / "presence"
     children = "" if include_children else " AND (parent_conversation_id IS NULL OR parent_conversation_id = '')"
     conn = None
     try:
@@ -140,6 +214,7 @@ def load_conversations(
         if conn is not None:
             conn.close()
 
+    alive = live_lock_ids(presence_dir)
     conversations: list[ConversationSummary] = []
     for row in rows:
         conversation_id = str(row[0] or "")
@@ -147,6 +222,7 @@ def load_conversations(
             continue
         preview = str(row[2] or "")
         title = first_line(row[1]) or first_line(preview) or conversation_id[:8]
+        status = str(row[6] or "")
         conversations.append(
             ConversationSummary(
                 conversation_id=conversation_id,
@@ -156,8 +232,9 @@ def load_conversations(
                 last_modified_time=parse_time(row[4]),
                 workspace_path=decode_workspace(row[5]),
                 project_id=str(row[7] or ""),
-                status=str(row[6] or ""),
+                status=status,
                 parent_conversation_id=str(row[8] or ""),
+                is_alive=(conversation_id in alive) or ("RUNNING" in status),
             )
         )
     return conversations
@@ -374,6 +451,20 @@ def transcript_stamp(conv_id: str, brain_dir: Path = BRAIN_DIR) -> tuple[int, in
     return (st.st_mtime_ns, st.st_size)
 
 
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def live_stamp(db_path: Path = DB_PATH, presence_dir: Path = PRESENCE_DIR) -> tuple:
+    """Moves when the conversation DB (or its WAL) changes or a session opens or closes; equal otherwise."""
+    db = Path(db_path)
+    return (_file_stamp(db), _file_stamp(db.with_name(db.name + "-wal")), tuple(sorted(live_lock_ids(presence_dir))))
+
+
 class AgyProvider:
     """agy implementation of ``base.Provider``. Each method delegates to the module functions above."""
 
@@ -389,19 +480,36 @@ class AgyProvider:
     config_dir = user_config_dir() / "agy-tui"
     quota_path = AI_USAGE_CACHE
     needs_discovery = True
-    reports_status_since = False  # agy keeps no per-session status time, so only the idle cap applies to its panes
+    reports_status_since = True  # status_since is the conversation's last-modified time, see live_states
+    db_path = DB_PATH
+    presence_dir = PRESENCE_DIR
+    proc_root = Path("/proc")
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
-        return load_conversations(limit=limit)
+        return load_conversations(db_path=self.db_path, limit=limit, presence_dir=self.presence_dir)
 
     def running_ids(self) -> set[str]:
         return {conv.conversation_id for conv in self.list_conversations() if conv.is_running}
 
     def live_states(self) -> dict[str, LiveSession]:
-        return {conv_id: LiveSession(RUN_BUSY) for conv_id in self.running_ids()}
+        conversations = self.list_conversations()
+        locked = live_lock_ids(self.presence_dir)
+        needs_pids = bool(locked) or any(conv.is_running for conv in conversations)
+        pids = presence_pids(self.presence_dir, self.proc_root) if needs_pids else {}
+        states: dict[str, LiveSession] = {}
+        for conv in conversations:
+            conv_id = conv.conversation_id
+            since = conv.last_modified_time.timestamp() if conv.last_modified_time is not None else None
+            if conv.is_running:
+                states[conv_id] = LiveSession(RUN_BUSY, status_since=since, pid=pids.get(conv_id))
+            elif conv_id in locked:
+                states[conv_id] = LiveSession(RUN_IDLE, status_since=since, pid=pids.get(conv_id))
+        for conv_id in locked.difference(states):  # an open session older than the listed conversations
+            states[conv_id] = LiveSession(RUN_IDLE, pid=pids.get(conv_id))
+        return states
 
     def live_stamp(self) -> object | None:
-        return None
+        return live_stamp(self.db_path, self.presence_dir)
 
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
         return load_transcript(conv_id, stats_only=stats_only)

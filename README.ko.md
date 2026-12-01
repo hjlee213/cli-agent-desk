@@ -64,6 +64,7 @@ ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
 
 - **별도 워크스페이스**: `agy-tui`는 자체 tmux 소켓 `agy-tui`, 세션 `agy-desktop`, 캐시/설정 디렉터리를 쓰므로 `claude-tui`와 함께 실행할 수 있습니다. `agy-tui --kill`은 agy 워크스페이스만 중지합니다. 오른쪽 패널에는 agy의 파란 강조색과 아치 마스코트가 나옵니다.
 - **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `claude-tui`와 마찬가지로 읽기만 합니다.
+- **실행 상태**: `agy`는 응답 대기(`WAITING`) 상태를 디스크에 기록하지 않으므로, `agy-tui`에서는 작업 중(초록 `●`), 열려 있는 유휴(회색 `●`), 닫힘(흐린 `○`) 3가지만 구분합니다. 금색 `◆` 대기 표시는 나타나지 않습니다.
 - **프롬프트 상자는 하단 고정**: 가운데 패널은 `agy`를 직접 실행하며 별도 작성창이 없습니다. 기본적으로 `agy`는 인라인으로 그려지므로 패널을 스크롤하면 프롬프트도 함께 밀려납니다. `agy`에서 `/config`를 열어 **Rendering Mode**를 `full screen (altscreen)`으로 설정하세요. 프롬프트 바가 고정되고 휠이 대화를 스크롤하며, Claude Code와 같아집니다.
 - **플래그, 키, 경로**: [사용법과 CLI 플래그](#사용법과-cli-플래그), [조작](#조작), [상태 및 설정 경로](#상태-및-설정-경로)의 내용이 모두 적용됩니다. `claude-tui`는 `agy-tui`로, `claude`는 `agy`로 바꿔 읽으세요. `--gtk`의 창 제목, WM class, 아이콘 이름은 `Antigravity TUI`, `agy-tui-terminal`, `agy-tui`입니다.
 
@@ -193,7 +194,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 python3 -m unittest discover -s tests -q
 ```
 
-마지막 실행: 테스트 667개 모두 통과(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
+마지막 실행: 테스트 745개 모두 통과(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
 
 ## 제한 사항
 

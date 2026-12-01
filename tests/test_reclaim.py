@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agy_tui import __main__ as cli  # noqa: E402
 from agy_tui import app as app_mod  # noqa: E402
 from agy_tui import tmux_launcher as tl  # noqa: E402
+from agy_tui.providers import agy as agy_mod  # noqa: E402
 from agy_tui.providers import get_provider  # noqa: E402
 from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from test_tmux import WORKSPACE_OPTIONS, FakeTmux, pane_row  # noqa: E402
@@ -377,14 +379,25 @@ class RightPaneSweepTests(unittest.TestCase):
 
 
 class ProviderLiveStateTests(unittest.TestCase):
-    def test_only_the_claude_provider_reports_status_times(self) -> None:
+    def test_claude_and_agy_both_report_status_times(self) -> None:
         self.assertTrue(get_provider("claude").reports_status_since)
-        self.assertFalse(get_provider("agy").reports_status_since)
+        self.assertTrue(get_provider("agy").reports_status_since)
 
-    def test_agy_maps_its_running_conversations_to_busy_without_a_status_time(self) -> None:
+    def test_agy_maps_running_and_open_conversations_to_busy_and_idle_with_their_times(self) -> None:
         provider = get_provider("agy")
-        with mock.patch.object(provider, "running_ids", return_value={"a"}):
-            self.assertEqual(provider.live_states(), {"a": LiveSession(RUN_BUSY)})
+        last = datetime.fromtimestamp(NOW, tz=timezone.utc)
+        listed = [
+            mock.Mock(conversation_id="run", is_running=True, last_modified_time=last),
+            mock.Mock(conversation_id="open", is_running=False, last_modified_time=last),
+            mock.Mock(conversation_id="closed", is_running=False, last_modified_time=last),
+        ]
+        with mock.patch.object(provider, "list_conversations", return_value=listed), \
+                mock.patch.object(agy_mod, "live_lock_ids", return_value=frozenset({"open"})), \
+                mock.patch.object(agy_mod, "presence_pids", return_value={"open": 4242}):
+            self.assertEqual(provider.live_states(), {
+                "run": LiveSession(RUN_BUSY, status_since=NOW),
+                "open": LiveSession(RUN_IDLE, status_since=NOW, pid=4242),
+            })
 
 
 if __name__ == "__main__":

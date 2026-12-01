@@ -64,6 +64,7 @@ ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
 
 - **Separate workspace**: `agy-tui` uses its own tmux socket `agy-tui`, session `agy-desktop`, cache and config directories, so it runs alongside `claude-tui`. `agy-tui --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
 - **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota) for the hook that writes it). Like `claude-tui`, it only reads them.
+- **Run states**: `agy` does not record its waiting state (`WAITING`) on disk, so `agy-tui` tells apart only three markers: working (green `●`), open but idle (gray `●`) and closed (dim `○`). The amber `◆` waiting marker never appears.
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
 - **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `agy-tui` for `claude-tui` and `agy` for `claude`. For `--gtk`, the window title, WM class and icon name are `Antigravity TUI`, `agy-tui-terminal` and `agy-tui`.
 
@@ -193,7 +194,7 @@ Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` pro
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 667 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 745 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 
