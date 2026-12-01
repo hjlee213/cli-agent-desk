@@ -304,6 +304,11 @@ class RenderHotPathTests(unittest.TestCase):
         self.assertIn("· alpha", plain)
         self.assertNotIn("steps", plain)
 
+    def test_meta_line_under_a_title_is_gray(self) -> None:
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        state = ViewState(conversations=[conv("a", "/w/alpha", title="A")], now=now)
+        self.assertRegex(render_pane("left", state, 40, 20), r"\x1b\[38;5;245m  [^\x1b]*· alpha")
+
     def test_wrap_width_matches_the_original_algorithm(self) -> None:
         rng = random.Random(7)
         alphabet = "ab  c漢字\n"

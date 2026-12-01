@@ -7,7 +7,7 @@ so the layout can be checked directly in tests. Colours are the standard
 16-colour SGR codes only (no hardcoded white or black), so light and dark
 terminal themes both stay readable. The one exception is the provider accent (``UiLabels.accent_sgr``),
 a 256-colour code that paints the chrome so each provider's workspace looks different.
-The mascot blocks (``UiLabels.brand_art``) are 256-colour codes too.
+The mascot blocks (``UiLabels.brand_art``) and the conversation meta-line ``GRAY`` are 256-colour codes too.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ LABELS: UiLabels = AGY_LABELS
 
 BOLD = "1"
 DIM = "2"
+GRAY = "38;5;245"  # the age and workspace under a conversation title; reads on light and dark backgrounds alike
 REVERSE = "7"
 RED = "31"
 GREEN = "32"
@@ -706,7 +707,7 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         dot, dot_codes = ("●", GREEN) if item.is_running else ("○", DIM)
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, "")], base))
         age = relative_time(item.last_modified_time, now)
-        rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", DIM)], base))
+        rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
     return header + rows
 
 
