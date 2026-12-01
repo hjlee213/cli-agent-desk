@@ -7,14 +7,14 @@ Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity 
 ## Features
 
 - **Three-pane `tmux` workspace (default)** on a private server (`tmux -L claude-tui`, session `claude-desktop`). `~/.tmux.conf` is not modified.
-  - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`.
+  - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`. Each conversation shows its title, a `●` / `○` running marker, and its last-modified time and workspace name in gray. The focus follows its conversation when the list reorders: a focus on the current conversation stays on it, a focus on another one stays there, and a focus on `+ New Conversation` moves to the new session once it is listed.
   - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
   - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 15) and when the active conversation changes.
   - Switching leaves the old session running in a hidden window. Up to **8** stay parked; beyond that, non-running ones close first, then the least recently used.
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
 - **Collapse, zen and widths**: `F2` / `F3` hide the left / right pane, `F4` both (hidden tmux panes keep running). `[` / `]` resize, `=` resets (tmux defaults 26% / 48% / 26%). Widths are saved atomically to `layout.json`.
 - **Workspaces**: add a folder by typed path (`Tab` completes), forget added folders, hide any workspace. Saved atomically to `workspaces.json`, shared by all panes.
-- **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll. In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
+- **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll (over the list it moves the view only; the focus stays where it is). In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
 - **`--gtk` touch host**: a `Vte.Terminal` window with inertial vertical scrolling, horizontal drag for pane borders and tap-to-click; mouse drag-to-select still works.
 - **CJK-safe alignment**: box widths use `unicodedata.east_asian_width`.
 - **Per-provider look**: each provider has its own accent colour (claude orange, agy blue) and a small block mascot in the Right pane when there is room.
@@ -89,7 +89,7 @@ claude-tui --version
 
 | Action | Keyboard | Mouse |
 |---|---|---|
-| Move selection | `↑` `↓` / `k` `j` | Wheel |
+| Move selection | `↑` `↓` / `k` `j` | Click (the wheel scrolls the list view only) |
 | Switch / launch | `Enter` | Double-click (tmux sidebar: single-click `+ New Conversation`) |
 | New conversation / new window | `n` / `o` | Click `+ New Conversation` |
 | Workspace menu | `w`; `←` `→` / `p` cycle | Click `Workspace: ... [▼]` |
@@ -208,7 +208,7 @@ Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` pro
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 637 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 649 tests, all passing, 1 skipped for lack of a display (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 
