@@ -39,7 +39,7 @@ from agy_tui.ui import (  # noqa: E402
     truncate_width,
     wrap_width,
 )
-from helpers import RUNNING, conv, palette_violations  # noqa: E402
+from helpers import RUNNING, WAITING, conv, palette_violations  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 SIZES = [(120, 35), (95, 28), (70, 24), (60, 20), (59, 18), (40, 12), (20, 8), (5, 3), (1, 1)]
@@ -308,6 +308,32 @@ class RenderHotPathTests(unittest.TestCase):
         now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
         state = ViewState(conversations=[conv("a", "/w/alpha", title="A")], now=now)
         self.assertRegex(render_pane("left", state, 40, 20), r"\x1b\[38;5;245m  [^\x1b]*· alpha")
+
+    def test_the_list_marker_tells_busy_waiting_open_and_closed_apart(self) -> None:
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        items = [
+            conv("a", "/w/alpha", title="Busy", status=RUNNING, is_alive=True),
+            conv("b", "/w/alpha", title="Asking", status=WAITING, is_alive=True, waiting_for="input needed"),
+            conv("c", "/w/alpha", title="Open", is_alive=True),
+            conv("d", "/w/alpha", title="Closed"),
+        ]
+        frame = render_pane("left", ViewState(conversations=items, now=now), 40, 30)
+        self.assertIn("\x1b[32m● \x1b[0mBusy", frame)
+        self.assertIn("\x1b[33m◆ \x1b[0mAsking", frame)
+        self.assertIn("\n○ Open", frame)  # the default colour: the process is open but not working
+        self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)  # dim: nothing is running
+
+    def test_the_run_status_shows_what_a_waiting_conversation_waits_for(self) -> None:
+        for reason in ("input needed", "permission prompt"):
+            with self.subTest(reason=reason):
+                waiting = conv("w", "/w/one", title="W", status=WAITING, waiting_for=reason, is_alive=True)
+                plain = strip_ansi(render_pane("right", pane_state(CLAUDE_LABELS, pinned=waiting), 40, 30))
+                self.assertIn("Run status: WAITING", plain)
+                self.assertIn(reason, plain)
+        self.assertIn("Run status: RUNNING", strip_ansi(render_pane("right", pane_state(CLAUDE_LABELS), 40, 30)))
+        idle = conv("i", "/w/one", title="I")
+        plain = strip_ansi(render_pane("right", pane_state(CLAUDE_LABELS, pinned=idle), 40, 30))
+        self.assertIn("Run status: IDLE", plain)
 
     def test_wrap_width_matches_the_original_algorithm(self) -> None:
         rng = random.Random(7)

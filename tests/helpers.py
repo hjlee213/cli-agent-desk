@@ -10,6 +10,7 @@ from agy_tui.ui import GRAY
 
 IDLE = "CASCADE_RUN_STATUS_IDLE"
 RUNNING = "CASCADE_RUN_STATUS_RUNNING"
+WAITING = "CLAUDE_RUN_STATUS_WAITING"
 DEFAULT_TIME = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 STANDARD_SGR = frozenset({0, 1, 2, 7, 31, 32, 33, 34, 35, 36})  # the 16-colour attributes and colours the renderer uses
 
@@ -41,6 +42,8 @@ def conv(
     preview: str = "",
     project_id: str = "",
     parent_conversation_id: str = "",
+    waiting_for: str | None = None,
+    is_alive: bool = False,
 ) -> ConversationSummary:
     return ConversationSummary(
         conversation_id=cid,
@@ -52,4 +55,6 @@ def conv(
         project_id=project_id,
         status=status,
         parent_conversation_id=parent_conversation_id,
+        waiting_for=waiting_for,
+        is_alive=is_alive,
     )

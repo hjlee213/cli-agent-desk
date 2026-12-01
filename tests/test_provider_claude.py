@@ -470,12 +470,22 @@ class LiveSessionTests(ProviderTestCase):
         self.assertTrue(conv.is_waiting)
         self.assertFalse(conv.is_running)
         self.assertEqual(conv.waiting_for, "input needed")
+        self.assertTrue(conv.is_alive)
 
     def test_a_session_without_a_waiting_marker_is_not_waiting(self) -> None:
         write_session(self.root, [user_line("work")])
         conv = self.provider.list_conversations()[0]
         self.assertFalse(conv.is_waiting)
         self.assertIsNone(conv.waiting_for)
+        self.assertFalse(conv.is_alive)
+
+    def test_an_idle_session_with_a_live_process_is_alive_but_not_running(self) -> None:
+        write_session(self.root, [user_line("work")])
+        write_live(self.root, "i", "idle")
+        conv = self.provider.list_conversations()[0]
+        self.assertTrue(conv.is_alive)
+        self.assertFalse(conv.is_running)
+        self.assertFalse(conv.is_waiting)
 
     def test_the_provider_exposes_the_same_live_view_and_reports_status_times(self) -> None:
         write_live(self.root, "b", "busy", statusUpdatedAt=1000)

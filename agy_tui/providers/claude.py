@@ -419,6 +419,7 @@ def load_conversations(
                 status=IDLE_STATUS if state is None else _LISTED_STATUS.get(state.status, IDLE_STATUS),
                 parent_conversation_id="",
                 waiting_for=None if state is None else state.waiting_for,
+                is_alive=state is not None,
             )
         )
     return conversations

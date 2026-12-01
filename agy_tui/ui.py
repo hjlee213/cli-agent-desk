@@ -705,11 +705,28 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
             rows.append(_line([("+ New Conversation", accent)], base))
             rows.append(_line([(f"  in {target}", DIM)], base))
             continue
-        dot, dot_codes = ("●", GREEN) if item.is_running else ("○", DIM)
+        dot, dot_codes = _marker(item)
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, "")], base))
         age = relative_time(item.last_modified_time, now)
         rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
     return header + rows
+
+
+def _marker(item: ConversationSummary) -> tuple[str, str]:
+    """The list marker: busy, waiting on the user, idle with its process still open, or closed."""
+    if item.is_running:
+        return "●", GREEN
+    if item.is_waiting:
+        return "◆", YELLOW
+    return ("○", "") if item.is_alive else ("○", DIM)
+
+
+def _run_state(item: ConversationSummary) -> tuple[str, str]:
+    if item.is_running:
+        return "RUNNING", GREEN
+    if item.is_waiting:
+        return "WAITING", YELLOW
+    return "IDLE", DIM
 
 
 def _new_session_rows(state: ViewState, width: int, rule_codes: str) -> list[Row]:
@@ -762,8 +779,7 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> l
     if item is None:
         return _new_session_rows(state, width, rule_codes)[:height]
 
-    status_codes = GREEN if item.is_running else DIM
-    status_text = "RUNNING" if item.is_running else "IDLE"
+    status_text, status_codes = _run_state(item)
     header: list[Row] = [_text(line, BOLD) for line in wrap_width(item.title, width)[:2]]
     header.append(
         _line(
@@ -880,10 +896,10 @@ def _right_panel(
     else:
         stats = state.transcript[1] if state.transcript else None
         body.append(_line([("Model: ", ""), ((stats.model if stats and stats.model else "unknown"), BOLD)]))
-        if item.is_running:
-            body.append(_line([(f"{state.labels.run_status}: ", ""), ("RUNNING", GREEN)]))
-        else:
-            body.append(_line([(f"{state.labels.run_status}: ", ""), ("IDLE", DIM)]))
+        run_text, run_codes = _run_state(item)
+        body.append(_line([(f"{state.labels.run_status}: ", ""), (run_text, run_codes)]))
+        if item.is_waiting and item.waiting_for:
+            body.append(_text(f"  {item.waiting_for}", DIM))
         body.append(_text(""))
         if stats is not None and stats.has_data:
             body += _usage_rows(stats, width)
