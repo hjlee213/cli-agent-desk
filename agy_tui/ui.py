@@ -719,7 +719,7 @@ def _marker(item: ConversationSummary) -> tuple[str, str]:
         return "●", GREEN
     if item.is_waiting:
         return "◆", AMBER
-    return ("○", "") if item.is_alive else ("○", DIM)
+    return ("●", GRAY) if item.is_alive else ("○", DIM)
 
 
 def _run_state(item: ConversationSummary) -> tuple[str, str]:
