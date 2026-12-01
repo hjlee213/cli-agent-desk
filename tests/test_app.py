@@ -107,10 +107,18 @@ class NavigationTests(AppHarness):
         self.assertEqual(self.app.state.query, "")
         self.assertFalse(self.app.state.search_mode)
 
-    def test_q_and_ctrl_c_quit(self) -> None:
-        self.keys("q")
-        self.assertFalse(self.app._running)
-        self.app._running = True
+    def test_q_does_not_quit_but_ctrl_c_does(self) -> None:
+        self.keys("q", "Q")
+        self.assertTrue(self.app._running)
+        self.keys("w")  # dropdown list: q must not quit here either
+        self.keys("q", "Q")
+        self.assertTrue(self.app._running)
+        self.assertTrue(self.app.state.dropdown_open)
+        self.app.state.hidden_workspaces = ("/w/two",)
+        self.keys("H")  # dropdown hidden list
+        self.assertEqual(self.app.state.dropdown_mode, "hidden")
+        self.keys("q", "Q")
+        self.assertTrue(self.app._running)
         self.keys("\x03")
         self.assertFalse(self.app._running)
 

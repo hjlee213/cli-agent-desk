@@ -87,7 +87,9 @@ claude-tui --version
 | Touch Select / Scroll (tmux) | `F6` / `Alt+3` | — |
 | Scroll transcript (standalone) | `K` / `J` | Wheel |
 | Mouse on / off | `m` | — |
-| Quit pane or TUI | `q` / `Ctrl+C` | — |
+| Quit | `Ctrl+C` | — |
+
+`Ctrl+B` then `d` detaches back to the shell and leaves the sessions running; `claude-tui --kill` stops everything.
 
 In the tmux centre pane, copy mode uses `Enter` or `y` to copy and exit, `Esc` to exit, and `Ctrl+C` to copy a selection or exit. Outside copy mode, the wheel goes to Claude when Claude has mouse reporting or its alternate screen on (tmux's default `WheelUpPane` binding); otherwise it enters copy mode.
 

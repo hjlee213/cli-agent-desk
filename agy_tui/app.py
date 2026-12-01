@@ -491,8 +491,6 @@ class App:
             self._handle_dropdown_key(key)
         elif state.search_mode:
             self._handle_search_key(key)
-        elif key in ("q", "Q"):
-            self._running = False
         elif key == "m":
             self._toggle_mouse()
         elif key in ("[", "]", "="):
@@ -584,8 +582,6 @@ class App:
                 self._notify("no hidden workspaces")
         elif key in ("esc", "w", "W"):
             self._close_dropdown()
-        elif key in ("q", "Q"):
-            self._running = False
 
     def _handle_dropdown_add_key(self, key: str) -> None:
         state = self.state
@@ -631,8 +627,6 @@ class App:
             self._enter_list_mode()
         elif key in ("w", "W"):
             self._close_dropdown()
-        elif key in ("q", "Q"):
-            self._running = False
 
     def _move(self, step: int) -> None:
         if self.state.focus == "center":

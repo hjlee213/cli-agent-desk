@@ -45,7 +45,7 @@ WHEEL_SCROLL_LINES = 3
 TOUCH_SCROLL_KEYS = ("F6", "M-3")
 CENTER_SCROLLBAR_STYLE = "bg=themedarkgrey,fg=themelightgrey,width=2,pad=0"
 SCROLLBAR_TIMEOUT_MS = "2000"
-STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen"
+STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen · C-b d Detach"
 # Root-table keys (no prefix) and status-bar clicks that drive toggle_pane.
 TOGGLE_BINDINGS = (
     ("F2", "left"),

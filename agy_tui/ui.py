@@ -46,12 +46,12 @@ HLINE = "─"
 VLINE = "│"
 FOOTER_KEYS = (
     "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
-    "o NewWin  n NewChat  m Mouse  r Refresh  q Quit"
+    "o NewWin  n NewChat  m Mouse  r Refresh"
 )
 PANE_LEFT_KEYS = (
-    "↑/↓ Select  Enter/dbl-click Switch centre  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh  q Quit"
+    "↑/↓ Select  Enter/dbl-click Switch centre  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh"
 )
-PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse  q Quit"
+PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse"
 SEARCH_KEYS = "Type to filter  Enter keep  Esc clear  ↑/↓ Select"
 DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
 DROPDOWN_ADD_KEYS = "Type path  Tab Complete  Enter Save  Esc Back"
