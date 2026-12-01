@@ -8,6 +8,7 @@
 ``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
 ``agy-tui --kill``                shut down the running agy-tui tmux workspace
 ``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
+``agy-tui --install-statusline``  print the statusLine entry that feeds the quota block
 
 ``--provider NAME`` picks the agent CLI (default: the registry default, see ``agy_tui.providers``).
 """
@@ -39,6 +40,7 @@ from .tmux_launcher import (
     toggle_pane,
 )
 from .providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names
+from .statusline import install_instructions
 from .ui import render_pane, render_screen
 
 FALLBACK_SIZE = (120, 35)
@@ -80,6 +82,8 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                       help=f"shut down any running {bin_name} tmux workspace, then launch a fresh one")
     mode.add_argument("--gtk", action="store_true",
                       help="launch inside the touch-native GTK3+VTE terminal window")
+    mode.add_argument("--install-statusline", action="store_true",
+                      help="print the statusLine entry that feeds the quota block (settings are never edited)")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
@@ -156,6 +160,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--interval must be at least 1 second")
     provider = get_provider(args.provider)
     _apply_provider_paths(args, provider)
+
+    if args.install_statusline:
+        print(install_instructions(provider.name))
+        return 0
 
     if args.toggle_pane:
         try:

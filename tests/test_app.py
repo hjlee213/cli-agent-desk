@@ -19,6 +19,7 @@ from agy_tui import app as app_mod  # noqa: E402
 from agy_tui.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
 from agy_tui.app import App, reload_state, tokenize_keys  # noqa: E402
 from agy_tui.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
+from agy_tui.providers.claude import ClaudeProvider  # noqa: E402
 from agy_tui.ui import ViewState, clamp_selection, selected_item  # noqa: E402
 from helpers import conv  # noqa: E402
 from test_new_session import SessionFake  # noqa: E402  (claude-like provider: the id is known at launch)
@@ -206,6 +207,22 @@ class SnapshotTests(unittest.TestCase):
                 mock.patch.object(app_mod, "load_quota", return_value=None):
             reload_state(state)
         self.assertEqual(state.workspace, ALL_WORKSPACES)
+
+
+class QuotaHintReloadTests(unittest.TestCase):
+    def test_hint_follows_whether_the_quota_cache_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            quota = Path(tmp) / "quota.json"
+            provider = ClaudeProvider(claude_dir=Path(tmp) / "c", state_dir=Path(tmp) / "s", quota_path=quota)
+            state = ViewState()
+            reload_state(state, provider)
+            self.assertEqual((state.quota, state.quota_hint), (None, app_mod.QUOTA_NOT_SET_UP))
+            quota.write_text("{}", encoding="utf-8")  # the hook ran, but there are no figures yet
+            reload_state(state, provider)
+            self.assertEqual((state.quota, state.quota_hint), (None, ""))
+            quota.write_text('{"five_hour": {"used_pct": 10}}', encoding="utf-8")
+            reload_state(state, provider)
+            self.assertEqual((state.quota.five_hour_remaining_pct, state.quota_hint), (90.0, ""))
 
 
 def fake_transcript(calls: list[tuple[str, bool]]):

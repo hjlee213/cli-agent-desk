@@ -98,6 +98,7 @@ PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversat
 TRANSCRIPT_CACHE_SIZE = 64
 SCROLL_STEP = 5
 WHEEL_LINES = 3
+QUOTA_NOT_SET_UP = "not set up (see README)"
 NEXT_FOCUS = {"list": "center", "center": "right", "right": "list"}
 Transcript = tuple[list[TranscriptMessage], ContextStats]
 # (transcript file stat key, refresh generation it was loaded in, the transcript)
@@ -130,6 +131,11 @@ def load_quota(*, provider: Provider | None = None) -> QuotaInfo | None:
     return _resolve(provider).load_quota()
 
 
+def quota_hint(*, provider: Provider | None = None) -> str:
+    """Why the quota block has no figures: the statusLine hook has not written the cache file yet."""
+    return "" if Path(_resolve(provider).quota_path).exists() else QUOTA_NOT_SET_UP
+
+
 def load_transcript(conv_id: str, stats_only: bool = False, *, provider: Provider | None = None) -> Transcript:
     return _resolve(provider).load_transcript(conv_id, stats_only=stats_only)
 
@@ -148,6 +154,7 @@ def reload_state(state: ViewState, provider: Provider | None = None) -> None:
         state.workspaces = discover_workspaces(state.conversations)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
     state.quota = load_quota(provider=provider)
+    state.quota_hint = "" if state.quota is not None else quota_hint(provider=provider)
 
 
 def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) -> ConversationSummary | None:

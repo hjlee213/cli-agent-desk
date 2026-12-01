@@ -426,5 +426,23 @@ class BrandMascotTests(unittest.TestCase):
             self.assertGreater(drawn, 0)
 
 
+class QuotaHintTests(unittest.TestCase):
+    """The hint under the quota title explains a missing cache instead of dropping the whole block."""
+
+    def test_quota_hint_shows_under_the_title_only_without_quota_data(self) -> None:
+        hint = "not set up (see README)"
+        for labels in (CLAUDE_LABELS, AGY_LABELS):
+            with self.subTest(provider=labels.provider):
+                hinted = strip_ansi(render_pane("right", pane_state(labels, quota=None, quota_hint=hint), 40, 40))
+                lines = [line.strip() for line in hinted.split("\n")]
+                self.assertEqual(lines[lines.index(labels.quota_title) + 1], hint)
+                self.assertNotIn(hint, strip_ansi(render_pane("right", pane_state(labels, quota=None), 40, 40)))
+                self.assertNotIn(labels.quota_title, strip_ansi(render_pane("right", pane_state(labels, quota=None), 40, 40)))
+                with_data = strip_ansi(render_pane("right", pane_state(labels, quota_hint=hint), 40, 40))
+                self.assertNotIn(hint, with_data)  # figures win over the hint
+                for rows in range(1, 30):
+                    assert_frame_fits(self, render_pane("right", pane_state(labels, quota=None, quota_hint=hint), 24, rows), 24, rows)
+
+
 if __name__ == "__main__":
     unittest.main()

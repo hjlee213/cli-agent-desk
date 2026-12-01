@@ -1,0 +1,12 @@
+#!/data/data/com.termux/files/usr/bin/python3
+"""statusLine hook for Claude Code (``claude``) or the agy CLI (``agy``): writes the quota cache the Right pane reads."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agy_tui.statusline import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

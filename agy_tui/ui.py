@@ -90,6 +90,7 @@ class ViewState:
     query: str = ""
     search_mode: bool = False
     quota: QuotaInfo | None = None
+    quota_hint: str = ""  # shown under the quota title while there is no quota data, e.g. the hook is not set up
     transcript: tuple[list[TranscriptMessage], ContextStats] | None = None
     message: str = ""
     refresh_in: int = 15
@@ -813,9 +814,9 @@ def _usage_rows(stats: ContextStats, width: int) -> list[Row]:
     ]
 
 
-def _quota_rows(quota: QuotaInfo | None, now: datetime, labels: UiLabels = LABELS) -> list[Row]:
+def _quota_rows(quota: QuotaInfo | None, now: datetime, labels: UiLabels = LABELS, hint: str = "") -> list[Row]:
     if quota is None:
-        return []
+        return [_text(labels.quota_title, BOLD), _text(hint, DIM)] if hint else []
 
     def remaining(label: str, pct: float | None) -> Row | None:
         if pct is None:
@@ -906,7 +907,7 @@ def _right_panel(
         body += [_text(f"{label:<14}{value}") for label, value in labelled]
 
     # Priority: head and body, then the quota (with a blank row above it), then the mascot. Each block is all or nothing.
-    quota = _quota_rows(state.quota, now, state.labels)
+    quota = _quota_rows(state.quota, now, state.labels, state.quota_hint)
     room = height - len(head) - len(body)
     if quota and room < len(quota) + 1:
         quota = []  # no room for the quota block, so it is left out

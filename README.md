@@ -62,7 +62,7 @@ ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
 ```
 
 - **Separate workspace**: `agy-tui` uses its own tmux socket `agy-tui`, session `agy-desktop`, cache and config directories, so it runs alongside `claude-tui`. `agy-tui --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
-- **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json`. Like `claude-tui`, it only reads them.
+- **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota) for the hook that writes it). Like `claude-tui`, it only reads them.
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
 - **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `agy-tui` for `claude-tui` and `agy` for `claude`. For `--gtk`, the window title, WM class and icon name are `Antigravity TUI`, `agy-tui-terminal` and `agy-tui`.
 
@@ -123,7 +123,22 @@ Claude's files are only read. claude-tui writes only its own cache and config fi
 
 ## Quota
 
-The Right pane reads `~/.cache/ai-usage/claude.json` (under `$XDG_CACHE_HOME`) on each refresh. The code expects:
+The Right pane reads a small cache file on each refresh: `~/.cache/ai-usage/claude.json` for claude-tui, `~/.cache/ai-usage/agy.json` for agy-tui (under `$XDG_CACHE_HOME`). Nothing in the CLIs writes it by default: a `statusLine` hook has to copy the figures there. Until the file exists, the block shows `not set up (see README)` under its title.
+
+**Set up the hook.** `bin/statusline-usage` is the hook for both CLIs (Python standard library only, no `jq`). Print the entry to add:
+
+```bash
+claude-tui --install-statusline     # for ~/.claude/settings.json (or $CLAUDE_CONFIG_DIR)
+agy-tui --install-statusline        # for ~/.gemini/antigravity-cli/settings.json
+```
+
+It prints a `statusLine` entry such as `{"statusLine": {"type": "command", "command": "python3 /path/to/claude-tui/bin/statusline-usage claude"}}` for you to merge into the settings. It never edits the settings itself. If the file already has a `statusLine`, it shows that entry, leaves it untouched and prints the command to run from it. Then restart the CLI and let it finish one response.
+
+The hook prints the model name as the status line and rewrites the cache atomically. Without quota figures it leaves the last cache in place. Claude Code gives statusLine `rate_limits` only to claude.ai Pro, Max and Ultra subscribers, and only after the first API response; with an API key the file is never written.
+
+**Cache format.** This is the contract between a hook and the Right pane. `updated_at` (Unix seconds) and `model` are optional.
+
+`claude.json`: `used_pct` is percent used; the block shows `100 - used_pct` as remaining, clamped. A window whose `resets_at` (Unix seconds) has passed counts as 100% remaining. A window without a usable `used_pct` is left out, and the block is hidden when neither window has a value.
 
 ```json
 {
@@ -134,57 +149,22 @@ The Right pane reads `~/.cache/ai-usage/claude.json` (under `$XDG_CACHE_HOME`) o
 }
 ```
 
-`updated_at` (Unix seconds) and `model` are optional. `used_pct` is percent used; the block shows `100 - used_pct` as remaining, clamped. A window whose `resets_at` (Unix seconds) has passed counts as 100% remaining. A window without a usable `used_pct` is left out, and the block is hidden when neither window has a value.
-
-Claude Code gives statusLine `rate_limits` only to claude.ai Pro, Max and Ultra subscribers, and only after the first API response. Nothing else writes this file, and claude-tui never edits Claude settings, so add a hook yourself. Save this script, for example as `~/bin/statusline-usage.py`:
-
-```python
-#!/usr/bin/env python3
-"""Claude Code statusLine hook: copy rate-limit figures to ~/.cache/ai-usage/claude.json."""
-import json, os, sys, tempfile, time
-from pathlib import Path
-
-
-def num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-try:
-    data = json.load(sys.stdin)
-except ValueError:
-    data = {}
-if not isinstance(data, dict):
-    data = {}
-model = data.get("model") if isinstance(data.get("model"), dict) else {}
-name = model.get("display_name") if isinstance(model.get("display_name"), str) else ""
-print(name or "claude")  # the status line Claude Code shows
-limits = data.get("rate_limits") if isinstance(data.get("rate_limits"), dict) else {}
-windows = {}
-for key in ("five_hour", "seven_day"):
-    window = limits.get(key) if isinstance(limits.get(key), dict) else {}
-    entry = {}
-    if num(window.get("used_percentage")) is not None:
-        entry["used_pct"] = window["used_percentage"]
-    if num(window.get("resets_at")) is not None:
-        entry["resets_at"] = window["resets_at"]
-    if entry:
-        windows[key] = entry
-if windows:  # no rate_limits (API key, or no response yet): keep the last cache
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ai-usage"
-    cache.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=cache, prefix=".claude-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"updated_at": int(time.time()), "model": name, **windows}, handle)
-    os.replace(tmp, cache / "claude.json")  # atomic: readers never see a partial file
-```
-
-Then add it to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`):
+`agy.json`: the block shows `remaining_fraction` (0 to 1) of the `gemini-5h` and `gemini-weekly` windows.
 
 ```json
-{"statusLine": {"type": "command", "command": "python3 /path/to/statusline-usage.py"}}
+{
+  "updated_at": 1800000000,
+  "model": "Gemini 4 Hydrogen (High)",
+  "quota": {
+    "gemini-5h": {"remaining_fraction": 0.25, "reset_time": "2027-01-15T08:42:40Z"},
+    "gemini-weekly": {"remaining_fraction": 0.5, "reset_time": "2027-01-17T07:02:07Z"}
+  }
+}
 ```
 
-Tested by piping sample statusLine JSON into the script (with `HOME` and `XDG_CACHE_HOME` in a temporary directory) and loading the result with `ClaudeProvider().load_quota()`. Not yet run inside a live Claude Code session.
+**ai-usage.** [ai-usage](https://github.com/hjlee213/ai-usage) is a separate, optional quota monitor with its own TUI and a one-shot `/usage` refresh. It writes the same cache files, so it works with claude-tui and agy-tui without any change here. You do not need it: the hook above is enough. Use only one of the two hooks per CLI.
+
+Tested by piping sample statusLine JSON into `bin/statusline-usage` (with `XDG_CACHE_HOME` in a temporary directory) and loading the result with the providers. Not yet run inside a live Claude Code or agy session.
 
 ## State and config paths
 
@@ -210,13 +190,13 @@ Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` pro
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 649 tests, all passing, 1 skipped for lack of a display (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 667 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 
 - After an upgrade, an existing workspace keeps running the old pane code. Run `claude-tui --restart`, because a running session is reused.
 - The workspace's tmux server starts with your `~/.tmux.conf` applied; claude-tui does not pass `-f`.
-- Without `rate_limits`, the quota block stays hidden. Python 3.10 is the stated minimum; only 3.14 was tested.
+- Without the statusLine hook, the quota block only shows `not set up (see README)`; without `rate_limits` it stays empty. Python 3.10 is the stated minimum; only 3.14 was tested.
 
 ## License
 

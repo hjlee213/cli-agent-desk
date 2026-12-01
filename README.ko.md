@@ -62,7 +62,7 @@ ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
 ```
 
 - **별도 워크스페이스**: `agy-tui`는 자체 tmux 소켓 `agy-tui`, 세션 `agy-desktop`, 캐시/설정 디렉터리를 쓰므로 `claude-tui`와 함께 실행할 수 있습니다. `agy-tui --kill`은 agy 워크스페이스만 중지합니다. 오른쪽 패널에는 agy의 파란 강조색과 아치 마스코트가 나옵니다.
-- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`. `claude-tui`와 마찬가지로 읽기만 합니다.
+- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `claude-tui`와 마찬가지로 읽기만 합니다.
 - **프롬프트 상자는 하단 고정**: 가운데 패널은 `agy`를 직접 실행하며 별도 작성창이 없습니다. 기본적으로 `agy`는 인라인으로 그려지므로 패널을 스크롤하면 프롬프트도 함께 밀려납니다. `agy`에서 `/config`를 열어 **Rendering Mode**를 `full screen (altscreen)`으로 설정하세요. 프롬프트 바가 고정되고 휠이 대화를 스크롤하며, Claude Code와 같아집니다.
 - **플래그, 키, 경로**: [사용법과 CLI 플래그](#사용법과-cli-플래그), [조작](#조작), [상태 및 설정 경로](#상태-및-설정-경로)의 내용이 모두 적용됩니다. `claude-tui`는 `agy-tui`로, `claude`는 `agy`로 바꿔 읽으세요. `--gtk`의 창 제목, WM class, 아이콘 이름은 `Antigravity TUI`, `agy-tui-terminal`, `agy-tui`입니다.
 
@@ -123,7 +123,22 @@ Claude의 파일은 읽기만 합니다. claude-tui는 자체 캐시와 설정 �
 
 ## 사용량 한도
 
-오른쪽 패널은 갱신할 때마다 `~/.cache/ai-usage/claude.json`(`$XDG_CACHE_HOME` 기준)을 읽습니다. 코드가 기대하는 형식은 다음과 같습니다.
+오른쪽 패널은 갱신할 때마다 작은 캐시 파일을 읽습니다. claude-tui는 `~/.cache/ai-usage/claude.json`, agy-tui는 `~/.cache/ai-usage/agy.json`입니다(`$XDG_CACHE_HOME` 기준). CLI는 기본적으로 이 파일을 쓰지 않으므로, `statusLine` 훅이 수치를 복사해 두어야 합니다. 파일이 생기기 전까지 이 블록은 제목 아래에 `not set up (see README)`를 표시합니다.
+
+**훅 설정.** `bin/statusline-usage`가 두 CLI 공용 훅입니다(Python 표준 라이브러리만 사용, `jq` 불필요). 추가할 항목을 출력합니다.
+
+```bash
+claude-tui --install-statusline     # ~/.claude/settings.json (또는 $CLAUDE_CONFIG_DIR)용
+agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
+```
+
+`{"statusLine": {"type": "command", "command": "python3 /path/to/claude-tui/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
+
+훅은 상태 줄로 모델 이름을 출력하고 캐시를 원자적으로 다시 씁니다. 사용량 수치가 없으면 마지막 캐시를 그대로 둡니다. Claude Code는 statusLine에 `rate_limits`를 claude.ai Pro, Max, Ultra 구독자에게만, 그리고 첫 API 응답 이후에만 전달합니다. API 키로 로그인하면 이 파일은 만들어지지 않습니다.
+
+**캐시 형식.** 훅과 오른쪽 패널 사이의 약속입니다. `updated_at`(Unix 초)과 `model`은 생략할 수 있습니다.
+
+`claude.json`: `used_pct`는 사용한 비율(%)이고, 블록에는 `100 - used_pct`를 남은 비율로 0~100 범위에 맞춰 표시합니다. `resets_at`(Unix 초)이 이미 지난 구간은 100% 남은 것으로 칩니다. 쓸 수 있는 `used_pct`가 없는 구간은 빼며, 두 구간 모두 값이 없으면 블록을 숨깁니다.
 
 ```json
 {
@@ -134,57 +149,22 @@ Claude의 파일은 읽기만 합니다. claude-tui는 자체 캐시와 설정 �
 }
 ```
 
-`updated_at`(Unix 초)과 `model`은 선택입니다. `used_pct`는 사용한 비율(%)이며, 블록에는 `100 - used_pct`를 남은 양으로 범위 내로 보정해 표시합니다. `resets_at`(Unix 초)이 지난 윈도우는 100% 남은 것으로 칩니다. 쓸 수 있는 `used_pct`가 없는 윈도우는 제외하고, 두 윈도우 모두 값이 없으면 블록을 숨깁니다.
-
-Claude Code는 statusLine `rate_limits`를 claude.ai Pro, Max, Ultra 구독자에게만, 그것도 첫 API 응답 이후에만 줍니다. 이 파일을 쓰는 다른 프로그램은 없고 claude-tui는 Claude 설정을 수정하지 않으므로, 훅은 직접 추가해야 합니다. 다음 스크립트를 예를 들어 `~/bin/statusline-usage.py`로 저장하세요.
-
-```python
-#!/usr/bin/env python3
-"""Claude Code statusLine hook: copy rate-limit figures to ~/.cache/ai-usage/claude.json."""
-import json, os, sys, tempfile, time
-from pathlib import Path
-
-
-def num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-try:
-    data = json.load(sys.stdin)
-except ValueError:
-    data = {}
-if not isinstance(data, dict):
-    data = {}
-model = data.get("model") if isinstance(data.get("model"), dict) else {}
-name = model.get("display_name") if isinstance(model.get("display_name"), str) else ""
-print(name or "claude")  # the status line Claude Code shows
-limits = data.get("rate_limits") if isinstance(data.get("rate_limits"), dict) else {}
-windows = {}
-for key in ("five_hour", "seven_day"):
-    window = limits.get(key) if isinstance(limits.get(key), dict) else {}
-    entry = {}
-    if num(window.get("used_percentage")) is not None:
-        entry["used_pct"] = window["used_percentage"]
-    if num(window.get("resets_at")) is not None:
-        entry["resets_at"] = window["resets_at"]
-    if entry:
-        windows[key] = entry
-if windows:  # no rate_limits (API key, or no response yet): keep the last cache
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ai-usage"
-    cache.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=cache, prefix=".claude-", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"updated_at": int(time.time()), "model": name, **windows}, handle)
-    os.replace(tmp, cache / "claude.json")  # atomic: readers never see a partial file
-```
-
-그런 다음 `~/.claude/settings.json`(또는 `$CLAUDE_CONFIG_DIR/settings.json`)에 추가하세요.
+`agy.json`: `gemini-5h`와 `gemini-weekly` 구간의 `remaining_fraction`(0~1)을 표시합니다.
 
 ```json
-{"statusLine": {"type": "command", "command": "python3 /path/to/statusline-usage.py"}}
+{
+  "updated_at": 1800000000,
+  "model": "Gemini 4 Hydrogen (High)",
+  "quota": {
+    "gemini-5h": {"remaining_fraction": 0.25, "reset_time": "2027-01-15T08:42:40Z"},
+    "gemini-weekly": {"remaining_fraction": 0.5, "reset_time": "2027-01-17T07:02:07Z"}
+  }
+}
 ```
 
-테스트는 샘플 statusLine JSON을 스크립트에 파이프로 넘기고(`HOME`과 `XDG_CACHE_HOME`은 임시 디렉터리로 지정) 결과를 `ClaudeProvider().load_quota()`로 읽어 확인했습니다. 실제 Claude Code 세션 안에서는 아직 실행해 보지 않았습니다.
+**ai-usage.** [ai-usage](https://github.com/hjlee213/ai-usage)는 자체 TUI와 `/usage` 일회성 갱신을 갖춘 별도의 선택 도구입니다. 같은 캐시 파일을 쓰므로 여기서 아무것도 바꾸지 않아도 claude-tui, agy-tui와 함께 동작합니다. 필수는 아니며 위의 훅만으로 충분합니다. CLI마다 훅은 둘 중 하나만 쓰세요.
+
+테스트는 샘플 statusLine JSON을 `bin/statusline-usage`에 파이프로 넘기고(`XDG_CACHE_HOME`은 임시 디렉터리로 지정) 결과를 프로바이더로 읽어 확인했습니다. 실제 Claude Code나 agy 세션 안에서는 아직 실행해 보지 않았습니다.
 
 ## 상태 및 설정 경로
 
@@ -210,13 +190,13 @@ if windows:  # no rate_limits (API key, or no response yet): keep the last cache
 python3 -m unittest discover -s tests -q
 ```
 
-마지막 실행: 테스트 649개 모두 통과, 디스플레이가 없어 1개 건너뜀(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
+마지막 실행: 테스트 667개 모두 통과(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
 
 ## 제한 사항
 
 - 업그레이드 후에도 기존 워크스페이스는 예전 패널 코드를 계속 실행합니다. 실행 중인 세션을 재사용하므로 `claude-tui --restart`를 실행하세요.
 - 워크스페이스의 tmux 서버는 `~/.tmux.conf`를 적용한 채 시작됩니다. claude-tui는 `-f`를 넘기지 않습니다.
-- `rate_limits`가 없으면 사용량 한도 블록은 숨겨집니다. Python 3.10이 명시된 최소 버전이지만, 테스트는 3.14에서만 했습니다.
+- statusLine 훅이 없으면 사용량 한도 블록은 `not set up (see README)`만 표시하고, `rate_limits`가 없으면 비어 있습니다. Python 3.10이 명시된 최소 버전이지만, 테스트는 3.14에서만 했습니다.
 
 ## 라이선스
 
