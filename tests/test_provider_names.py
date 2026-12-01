@@ -77,6 +77,9 @@ class FakeProvider:
     def live_states(self) -> dict:
         return {}  # reports no live processes
 
+    def live_stamp(self):
+        return None
+
     def load_transcript(self, conv_id: str, *, stats_only: bool = False):
         return [], ContextStats(conversation_id=conv_id)
 

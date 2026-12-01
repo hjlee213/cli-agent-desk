@@ -95,7 +95,8 @@ __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "toke
 
 ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
-REFRESH_SECONDS = 15.0
+REFRESH_SECONDS = 60.0
+LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
 TRANSCRIPT_CACHE_SIZE = 64
@@ -307,6 +308,7 @@ class App:
         self._wake_r: int | None = None  # read end of the signal self-pipe, set while run() is active
         self._last_frame: str | None = None  # last frame written, so an unchanged frame is not redrawn
         self._last_refresh = 0.0
+        self._live_stamp: object | None = None  # run-marker stamp last acted on, see _poll_live
         self._notice_until = 0.0
         self._last_click: tuple[float, int] | None = None
         self._active = ActiveState()
@@ -332,6 +334,7 @@ class App:
         self._wake_r = wake_r
         try:
             self._enter_screen()
+            self._live_stamp = self.provider.live_stamp()
             self.refresh_data()
             self._loop()
         finally:
@@ -377,6 +380,7 @@ class App:
         while self._running:
             if time.monotonic() - self._last_refresh >= self.interval:
                 self.refresh_data()
+            self._poll_live()
             self._sync()
             self._draw()
             wait = self._last_refresh + self.interval - time.monotonic()
@@ -386,6 +390,16 @@ class App:
                 self._read_input()
             if self._wake_r is not None and self._wake_r in ready:
                 os.read(self._wake_r, 64)  # a signal woke us; the next pass handles its effect
+
+    def _poll_live(self) -> None:
+        """Refresh at once when a live session's run marker changed, at most once per LIVE_REFRESH_GAP."""
+        stamp = self.provider.live_stamp()
+        if stamp is None or stamp == self._live_stamp:
+            return
+        if time.monotonic() - self._last_refresh < LIVE_REFRESH_GAP:
+            return  # not stored, so the next pass (within a second) tries again
+        self._live_stamp = stamp
+        self.refresh_data()
 
     def _size(self) -> tuple[int, int]:
         try:

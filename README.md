@@ -11,7 +11,7 @@ Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity 
 - **Three-pane `tmux` workspace (default)** on a private server (`tmux -L claude-tui`, session `claude-desktop`). `~/.tmux.conf` is not modified.
   - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`. Each conversation shows its title, a status marker, and its last-modified time and workspace name in gray. The focus follows its conversation when the list reorders: a focus on the current conversation stays on it, a focus on another one stays there, and a focus on `+ New Conversation` moves to the new session once it is listed.
   - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
-  - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 15) and when the active conversation changes.
+  - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 60) and when the active conversation changes. The conversation list also refreshes at once (at most once a second) when a live session's run marker changes (busy, waiting, idle, or a session opening or closing), so `--interval` is only a fallback.
   - Markers: green `●` working, amber `◆` waiting for you (a question or a permission prompt; the Right pane says which), `○` idle with its process still open, dim `○` closed.
   - Switching leaves the old session running in a hidden window. A parked idle session is closed after **5 minutes** (`--idle-ttl`), and at most **4** idle ones stay parked (`--idle-cap`); beyond that the one parked longest closes first. Sessions that are working, waiting for you, or have a child process (a background job, or a stdio MCP server) are never closed and do not count towards the cap. Closing loses only what lives in the process (background jobs, session-only permissions, an unsent draft); the conversation comes back with `--resume`.
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
@@ -76,7 +76,7 @@ claude-tui --gtk                    Run the workspace in a touch-native GTK3+VTE
 claude-tui --kill                   Stop the workspace server and all its panes
 claude-tui --restart                Stop the running workspace, then start a fresh one
 claude-tui --once                   Print one frame to stdout and exit (size: --cols / --rows)
-claude-tui --interval 15            Auto-refresh interval in seconds, minimum 1 (default 15)
+claude-tui --interval 60            Auto-refresh interval in seconds, minimum 1 (default 60)
 claude-tui --idle-ttl 5             Minutes a parked idle session stays open, 0 = never close by age (default 5)
 claude-tui --idle-cap 4             Parked idle sessions kept open at most (default 4)
 claude-tui --provider claude        Agent CLI (bin/claude-tui sets claude; agy also accepted)

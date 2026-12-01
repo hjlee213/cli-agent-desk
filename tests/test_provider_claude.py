@@ -492,6 +492,22 @@ class LiveSessionTests(ProviderTestCase):
         self.assertEqual(self.provider.live_states(), claude_mod.live_sessions(self.root))
         self.assertTrue(self.provider.reports_status_since)
 
+    def test_live_stamp_moves_when_a_marker_is_created_rewritten_or_removed(self) -> None:
+        self.assertEqual(self.provider.live_stamp(), (None,))  # no sessions directory yet
+        write_live(self.root, "a", "idle")
+        created = self.provider.live_stamp()
+        self.assertEqual(self.provider.live_stamp(), created)  # nothing changed since
+        write_live(self.root, "a", "waiting", waitingFor="input needed")  # a longer body, so the size moves
+        rewritten = self.provider.live_stamp()
+        self.assertNotEqual(rewritten, created)
+        marker = self.root / "sessions" / "a.json"
+        later = marker.stat().st_mtime_ns + 10**9
+        os.utime(marker, ns=(later, later))  # same size, new mtime only
+        touched = self.provider.live_stamp()
+        self.assertNotEqual(touched, rewritten)
+        marker.unlink()
+        self.assertNotEqual(self.provider.live_stamp(), touched)
+
 
 class IndexCacheTests(ProviderTestCase):
     def test_unchanged_files_are_reused_and_changed_files_are_reparsed(self) -> None:

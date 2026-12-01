@@ -8,6 +8,7 @@ import pty
 import signal
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -556,6 +557,44 @@ class FocusFollowTests(AppHarness):
         self.relist(conv("fresh", "/w/one"), *self.listing)
         self.app.refresh_data()
         self.assertEqual((self.focused_id(), self.app.state.selected), ("fresh", 1))
+
+
+class LiveRefreshTests(AppHarness):
+    """A changed run-marker stamp refreshes the list, but no sooner than LIVE_REFRESH_GAP after the last refresh."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.stamp: object | None = "before"
+        self.app.provider = mock.Mock(live_stamp=lambda: self.stamp)
+
+    def test_run_primes_the_stamp_before_the_first_refresh(self) -> None:
+        seen: dict = {}
+        with mock.patch.object(App, "_loop", lambda app: seen.update(stamp=app._live_stamp)), \
+                mock.patch.object(App, "_enter_screen"), mock.patch.object(App, "_leave_screen"):
+            self.app.run()
+        self.assertEqual(seen["stamp"], "before")
+
+    def test_a_changed_stamp_inside_the_gap_is_retried_on_a_later_pass(self) -> None:
+        self.app._live_stamp = "before"
+        self.stamp = "after"
+        self.app._last_refresh = time.monotonic() - app_mod.LIVE_REFRESH_GAP / 2
+        self.app._poll_live()
+        self.app.refresh_data.assert_not_called()
+        self.assertEqual(self.app._live_stamp, "before")  # not stored, so the next pass checks again
+        self.app._last_refresh = time.monotonic() - app_mod.LIVE_REFRESH_GAP - 0.5
+        self.app._poll_live()
+        self.app.refresh_data.assert_called_once_with()
+        self.assertEqual(self.app._live_stamp, "after")
+        self.app._poll_live()  # the same stamp again: nothing to do
+        self.app.refresh_data.assert_called_once_with()
+
+    def test_an_unchanged_or_missing_stamp_does_not_refresh(self) -> None:
+        self.app._live_stamp = "before"
+        self.app._last_refresh = time.monotonic() - 10
+        self.app._poll_live()
+        self.stamp = None  # a provider with no run markers reports no stamp
+        self.app._poll_live()
+        self.app.refresh_data.assert_not_called()
 
 
 if __name__ == "__main__":

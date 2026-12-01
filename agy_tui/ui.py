@@ -94,8 +94,8 @@ class ViewState:
     quota_hint: str = ""  # shown under the quota title while there is no quota data, e.g. the hook is not set up
     transcript: tuple[list[TranscriptMessage], ContextStats] | None = None
     message: str = ""
-    refresh_in: int = 15
-    interval: float = 15.0
+    refresh_in: int = 60
+    interval: float = 60.0
     now: datetime | None = None
     dropdown_open: bool = False
     dropdown_cursor: int = 0

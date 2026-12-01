@@ -400,6 +400,9 @@ class AgyProvider:
     def live_states(self) -> dict[str, LiveSession]:
         return {conv_id: LiveSession(RUN_BUSY) for conv_id in self.running_ids()}
 
+    def live_stamp(self) -> object | None:
+        return None
+
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
         return load_transcript(conv_id, stats_only=stats_only)
 

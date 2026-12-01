@@ -381,6 +381,22 @@ def busy_session_ids(claude_dir: Path) -> set[str]:
     return {session_id for session_id, live in live_sessions(claude_dir).items() if live.status == RUN_BUSY}
 
 
+def live_stamp(claude_dir: Path) -> tuple:
+    """Moves when a run marker is created, removed or rewritten. Only stat calls: no marker is read."""
+    sessions = Path(claude_dir) / "sessions"
+    try:
+        stamp: list = [sessions.stat().st_mtime_ns]
+    except OSError:
+        stamp = [None]
+    for marker in sorted(sessions.glob("*.json")):
+        try:
+            st = marker.stat()
+        except OSError:
+            continue
+        stamp.append((marker.name, st.st_mtime_ns, st.st_size))
+    return tuple(stamp)
+
+
 # ---- conversations -------------------------------------------------------------------------
 
 def load_conversations(
@@ -728,6 +744,9 @@ class ClaudeProvider:
 
     def live_states(self) -> dict[str, LiveSession]:
         return live_sessions(self.claude_dir)
+
+    def live_stamp(self) -> tuple:
+        return live_stamp(self.claude_dir)
 
     def load_transcript(
         self, conv_id: str, *, stats_only: bool = False

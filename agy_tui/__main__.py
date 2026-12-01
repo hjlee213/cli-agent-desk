@@ -88,7 +88,7 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     mode.add_argument("--install-statusline", action="store_true",
                       help="print the statusLine entry that feeds the quota block (settings are never edited)")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
-    parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
+    parser.add_argument("--interval", type=float, default=60.0, help="auto-refresh interval in seconds (default: 60)")
     parser.add_argument("--idle-ttl", type=float, default=IDLE_TTL_MINUTES,
                         help="reclaim a parked conversation idle for this many minutes (default: 5; 0 = never by age)")
     parser.add_argument("--idle-cap", type=int, default=IDLE_CAP,
@@ -229,7 +229,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{provider.bin_name}: cannot --gtk from inside the workspace", file=sys.stderr)
             return 1
         child_args: list[str] = []
-        if args.interval != 15.0:
+        if args.interval != 60.0:
             child_args += ["--interval", f"{args.interval:g}"]
         if args.idle_ttl != IDLE_TTL_MINUTES:
             child_args += ["--idle-ttl", f"{args.idle_ttl:g}"]
