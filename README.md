@@ -2,7 +2,7 @@
 
 A zero-dependency Python 3 TUI launcher and live context monitor for **Claude Code (`claude`)**: conversations on the left, a live `claude` session in the centre, a context monitor on the right.
 
-Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity CLI). Works in terminals and on tablets/desktops, including Termux with X11 / XFCE.
+Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity CLI), and this checkout also runs the Antigravity CLI as `agy-tui` (see [Using agy-tui](#using-agy-tui)). Works in terminals and on tablets/desktops, including Termux with X11 / XFCE.
 
 ## Features
 
@@ -50,6 +50,19 @@ Icon=/path/to/claude-tui/assets/claude-tui.svg
 ```
 
 `assets/claude-tui.svg` is the launcher icon. The GTK window's default icon name is `claude-tui`: install it with `mkdir -p ~/.local/share/icons && cp assets/claude-tui.svg ~/.local/share/icons/` so `--gtk` windows and the dock find it by name.
+
+## Using agy-tui
+
+The same code drives the **Google Antigravity CLI (`agy`)**. `bin/agy-tui` is the agy wrapper (`--provider agy`, the default), so install it next to `claude-tui`:
+
+```bash
+ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
+```
+
+- **Separate workspace**: `agy-tui` uses its own tmux socket `agy-tui`, session `agy-desktop`, cache and config directories, so it runs alongside `claude-tui`. `agy-tui --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
+- **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json`. Like `claude-tui`, it only reads them.
+- **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
+- **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `agy-tui` for `claude-tui` and `agy` for `claude`. For `--gtk`, the window title, WM class and icon name are `Antigravity TUI`, `agy-tui-terminal` and `agy-tui`.
 
 ## Usage and CLI flags
 
