@@ -31,6 +31,7 @@ from typing import Callable, Protocol
 from .active_state import (
     ActiveState,
     default_state_path,
+    now_iso,
     read_active_state,
     resolve_new_conversation,
     write_active_state,
@@ -294,6 +295,9 @@ class App:
         self._active = ActiveState()
         self._state_mtime: int | None = None
         self._last_pending_load = float("-inf")  # last time a pending Right pane read the conversation list
+        self._current: str | None = None  # without the tmux bridge: the conversation opened or started here
+        self._new_pending = False  # a session was started from New and the focus has not reached it yet
+        self._launch_state: ActiveState | None = None  # standalone agy: what resolve_new_conversation needs
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -461,11 +465,60 @@ class App:
         return transcript
 
     def refresh_data(self) -> None:
+        # The focus is kept on its conversation, not its row number, so a reordered list does not move it.
+        focus = selected_item(self.state)
+        focus_id = None if focus is None else focus.conversation_id
+        tracking = self._tracks_current(focus_id)
         # Re-read the file so a change made in another pane shows up on the next refresh.
         _load_workspace_prefs(self.state, self.workspaces_path)
         reload_state(self.state, self.provider)
+        self._resolve_launched()
         self._refresh_gen += 1
         self._last_refresh = time.monotonic()
+        self._follow_focus(focus_id, tracking)
+
+    def _tracks_current(self, focus_id: str | None) -> bool:
+        """True when the focus is on the current conversation, or on New while that conversation is not listed yet."""
+        current_id = self._current_id()
+        if focus_id is not None:
+            return focus_id == current_id
+        if current_id is None:
+            return self._new_pending
+        return self._row_of(current_id) is None
+
+    def _follow_focus(self, focus_id: str | None, tracking: bool) -> None:
+        """Point the focus at its conversation's row in the reloaded list. A focus on New stays on row 0."""
+        current_id = self._current_id()
+        if tracking and current_id is not None and (row := self._row_of(current_id)) is not None:
+            if current_id != focus_id:
+                self.state.transcript_scroll = 0
+            self.state.selected = row
+            self._new_pending = False
+        elif focus_id is not None and (row := self._row_of(focus_id)) is not None:
+            self.state.selected = row  # same conversation, so its scroll position is kept
+        # Otherwise the row stays put (New, or a conversation that left the list); clamp_selection() keeps it in range.
+
+    def _resolve_launched(self) -> None:
+        """Standalone agy: name the conversation a fresh session created, once the list shows it."""
+        launch = self._launch_state
+        if self._current is None and self._new_pending and self.provider.needs_discovery and launch is not None:
+            found = resolve_new_conversation(self.state.conversations, launch)
+            if found is not None:
+                self._current = found.conversation_id
+
+    def _current_id(self) -> str | None:
+        """Conversation in the centre pane: the state file under the tmux sidebar, else the one this App opened."""
+        if self.mode == "left" and self.bridge is not None:
+            active = read_active_state(self.state_path)
+            return None if active is None else active.conversation_id
+        return self._current
+
+    def _row_of(self, conv_id: str) -> int | None:
+        """Row of ``conv_id`` in the list as it now stands, or None when it is not listed."""
+        for row, item in enumerate(visible_items(self.state)):
+            if item is not None and item.conversation_id == conv_id:
+                return row
+        return None
 
     def _read_input(self) -> None:
         data = os.read(self.fd, 256)
@@ -1076,9 +1129,9 @@ class App:
 
     # ----- launching -------------------------------------------------------
 
-    def _new_session_argv(self) -> list[str]:
-        """Full argv for a new session; a provider with its own session id starts it under a fresh uuid."""
-        return self.provider.new_argv(new_session_id(self.provider))
+    def _new_session_argv(self, session_id: str | None) -> list[str]:
+        """Full argv for a new session; a provider with its own session id starts it under ``session_id``."""
+        return self.provider.new_argv(session_id)
 
     def _activate(self, item: ConversationSummary | None) -> None:
         """Resume ``item`` (or start a new session when None) in the way this mode supports."""
@@ -1086,8 +1139,19 @@ class App:
             self._switch_center(item)
             return
         if item is None:
-            self._run_agy(_after_command(self._new_session_argv()), target_workspace(self.state))
+            session_id = new_session_id(self.provider)  # None for agy: refresh_data() names it once it is listed
+            workspace = target_workspace(self.state)
+            self._current = session_id
+            self._new_pending = True
+            self._launch_state = ActiveState(
+                workspace_path=workspace,
+                launched_at=now_iso(),
+                known_ids=tuple(conv.conversation_id for conv in self.state.conversations),
+            )
+            self._run_agy(_after_command(self._new_session_argv(session_id)), workspace)
         else:
+            self._current = item.conversation_id
+            self._new_pending = False
             self._run_agy(_after_command(self.provider.resume_argv(item.conversation_id)), item.workspace_path)
 
     def _switch_center(self, item: ConversationSummary | None) -> None:
@@ -1098,6 +1162,7 @@ class App:
         except (OSError, RuntimeError) as exc:
             self._notify(f"switch failed: {exc}")
             return
+        self._new_pending = item is None  # the bridge names a fresh session; its id is read back from the state file
         title = item.title if item is not None else self.provider.tmux.new_title
         self._notify(f"centre pane: {title}")
 
@@ -1132,7 +1197,7 @@ class App:
             return
         item = selected_item(self.state)
         if item is None:
-            args = _after_command(self._new_session_argv())
+            args = _after_command(self._new_session_argv(new_session_id(self.provider)))
             workspace, title = target_workspace(self.state), "new session"
         else:
             args = _after_command(self.provider.resume_argv(item.conversation_id))

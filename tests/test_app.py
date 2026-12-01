@@ -9,6 +9,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -17,9 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agy_tui import app as app_mod  # noqa: E402
 from agy_tui.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
 from agy_tui.app import App, reload_state, tokenize_keys  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ContextStats  # noqa: E402
-from agy_tui.ui import ViewState  # noqa: E402
+from agy_tui.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
+from agy_tui.ui import ViewState, clamp_selection, selected_item  # noqa: E402
 from helpers import conv  # noqa: E402
+from test_new_session import SessionFake  # noqa: E402  (claude-like provider: the id is known at launch)
 
 
 class KeyTokenTests(unittest.TestCase):
@@ -42,9 +44,9 @@ class AppHarness(unittest.TestCase):
         self.master, self.slave = pty.openpty()
         self.app = App(interval=15.0, fd=self.slave)
         self.app._saved_attrs = None
-        refresh = mock.patch.object(App, "refresh_data")  # never read the real agy database here
-        refresh.start()
-        self.addCleanup(refresh.stop)
+        self.refresh_patch = mock.patch.object(App, "refresh_data")  # never read the real agy database here
+        self.refresh_patch.start()
+        self.addCleanup(self.refresh_patch.stop)
         self.app.state = ViewState(
             conversations=[conv("a", "/w/one"), conv("b", "/w/two"), conv("c", "/w/one")],
             workspaces=[ALL_WORKSPACES, "/w/one", "/w/two"],
@@ -425,6 +427,118 @@ class PendingConversationTests(unittest.TestCase):
         self.assertEqual(self.load_mock.call_count, 2)
         self.app._sync_pinned(100.6)
         self.assertEqual(self.load_mock.call_count, 2)
+
+
+class FocusFollowTests(AppHarness):
+    """The real refresh_data(), with the conversation list faked so each test can reorder it between refreshes."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.refresh_patch.stop()  # AppHarness mocks refresh_data; these tests need the real one
+        self.listing = list(self.app.state.conversations)
+        for patch in (
+            mock.patch.object(app_mod, "load_conversations", side_effect=lambda **kwargs: list(self.listing)),
+            mock.patch.object(app_mod, "load_quota", return_value=None),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def relist(self, *convs: ConversationSummary) -> None:
+        self.listing = list(convs)
+
+    def press(self, *keys: str) -> None:
+        """Press keys with the agent CLI and the screen switch stubbed out, so Enter and n can launch."""
+        with mock.patch.object(app_mod.subprocess, "run"), \
+                mock.patch.object(App, "_leave_screen"), mock.patch.object(App, "_enter_screen"):
+            self.keys(*keys)
+
+    def focused_id(self) -> str | None:
+        item = selected_item(self.app.state)
+        return None if item is None else item.conversation_id
+
+    def use_sidebar(self) -> Path:
+        """Run as the tmux Left pane: switches go to a mock bridge; the current conversation comes from a state file."""
+        self.app.mode = "left"
+        self.app.bridge = mock.Mock()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.app.state_path = Path(tmp.name) / "active.json"
+        return self.app.state_path
+
+    def test_focus_on_the_current_conversation_follows_it_up_the_list(self) -> None:
+        self.press("j", "j", "j", "\r")  # open "c", the third row, which makes it the current conversation
+        self.app.state.transcript_scroll = 4
+        self.relist(conv("c", "/w/one"), conv("a", "/w/one"), conv("b", "/w/two"))
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("c", 1))
+        self.assertEqual(self.app.state.transcript_scroll, 4)  # still the same conversation, so the scroll stays
+
+    def test_focus_on_another_conversation_stays_on_it_when_the_current_one_moves_up(self) -> None:
+        self.press("j", "j", "j", "\r", "k", "k")  # "c" is current; the focus rests on "a"
+        self.relist(conv("c", "/w/one"), conv("a", "/w/one"), conv("b", "/w/two"))
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("a", 2))
+
+    def test_a_focused_conversation_that_vanishes_is_clamped_without_error(self) -> None:
+        self.keys("j", "j", "j")  # focus "c", the last row
+        self.relist(conv("a", "/w/one"), conv("b", "/w/two"))
+        self.app.refresh_data()
+        clamp_selection(self.app.state)  # what _sync() does on every pass
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("b", 2))
+
+    def test_a_new_session_started_from_new_takes_the_focus_once_it_is_listed(self) -> None:
+        self.app.provider = SessionFake()  # claude-like: the session's id is known when it starts
+        self.press("\r")  # Enter on the New row
+        started = self.app._current
+        self.app.state.transcript_scroll = 3
+        self.app.refresh_data()
+        self.assertEqual(self.app.state.selected, 0)  # not listed yet, so the focus stays on New
+        self.relist(conv(started, "/w/one"), *self.listing)
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), (started, 1))
+        self.assertEqual(self.app.state.transcript_scroll, 0)  # another conversation now, so the scroll resets
+
+    def test_a_new_session_does_not_take_the_focus_once_the_user_has_moved_off_new(self) -> None:
+        self.app.provider = SessionFake()
+        self.press("\r", "j")  # start the session, then move the focus to "a" before it is listed
+        started = self.app._current
+        self.relist(conv(started, "/w/one"), *self.listing)
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("a", 2))
+
+    def test_a_new_session_outside_the_workspace_filter_does_not_take_the_focus(self) -> None:
+        self.app.provider = SessionFake()
+        self.press("p", "\r")  # filter to /w/one, then start a session there
+        started = self.app._current
+        self.relist(conv(started, "/w/two"), *self.listing)
+        self.app.refresh_data()
+        self.assertEqual((self.app.state.workspace, self.app.state.selected), ("/w/one", 0))
+
+    def test_standalone_agy_names_its_new_conversation_once_the_list_shows_it(self) -> None:
+        self.press("\r")  # agy gives no id at launch, so there is no current conversation yet
+        self.assertIsNone(self.app._current)
+        self.relist(conv("fresh", "/w/one", last_modified_time=datetime.now(timezone.utc)), *self.listing)
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("fresh", 1))
+
+    def test_the_sidebar_follows_the_current_conversation_named_in_the_state_file(self) -> None:
+        path = self.use_sidebar()
+        write_active_state(ActiveState(conversation_id="c", workspace_path="/w/one"), path)
+        self.keys("j", "j", "j")
+        self.relist(conv("c", "/w/one"), conv("a", "/w/one"), conv("b", "/w/two"))
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("c", 1))
+
+    def test_the_sidebar_waits_on_new_until_the_state_file_names_the_agy_session(self) -> None:
+        path = self.use_sidebar()
+        self.keys("\r")  # the bridge starts the session; agy's id is still unknown
+        self.app.refresh_data()
+        self.assertEqual(self.app.state.selected, 0)
+        # The Right pane names the session once agy has written it.
+        write_active_state(ActiveState(conversation_id="fresh", workspace_path="/w/one"), path)
+        self.relist(conv("fresh", "/w/one"), *self.listing)
+        self.app.refresh_data()
+        self.assertEqual((self.focused_id(), self.app.state.selected), ("fresh", 1))
 
 
 if __name__ == "__main__":
