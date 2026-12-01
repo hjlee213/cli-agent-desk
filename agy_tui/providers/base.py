@@ -14,6 +14,18 @@ from typing import Protocol, runtime_checkable
 
 from ..models import ConversationSummary, ContextStats, QuotaInfo, TranscriptMessage
 
+RUN_BUSY, RUN_IDLE, RUN_WAITING = "busy", "idle", "waiting"  # ``LiveSession.status`` values
+
+
+@dataclass(frozen=True)
+class LiveSession:
+    """Run state of a conversation whose agent process is alive (``Provider.live_states``)."""
+
+    status: str  # RUN_BUSY, RUN_IDLE or RUN_WAITING
+    waiting_for: str | None = None  # "input needed" or "permission prompt" while waiting
+    status_since: float | None = None  # epoch seconds the status began; None when the provider does not say
+    pid: int | None = None  # the agent process, whose children are checked before a reclaim; None when unknown
+
 
 @dataclass(frozen=True)
 class TmuxNames:
@@ -65,6 +77,7 @@ class Provider(Protocol):
     config_dir: Path
     quota_path: Path
     needs_discovery: bool  # agy True (its id appears after launch); claude False (--session-id)
+    reports_status_since: bool  # True when live_states gives status_since; False turns the idle TTL off (agy)
     labels: UiLabels
     window_title: str  # GTK host window title
     wm_class: str  # GTK host WM_CLASS
@@ -72,6 +85,7 @@ class Provider(Protocol):
 
     def list_conversations(self, limit: int = 200) -> list[Conversation]: ...
     def running_ids(self) -> set[str]: ...
+    def live_states(self) -> dict[str, LiveSession]: ...  # conversation id -> run state, for live processes only
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]: ...
     def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None: ...
     def load_quota(self) -> QuotaInfo | None: ...

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from .._storage import atomic_write_json, cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
-from .base import TmuxNames, UiLabels
+from .base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession, TmuxNames, UiLabels
 
 CLAUDE_TMUX = TmuxNames(
     socket="claude-tui",
@@ -49,8 +50,11 @@ CLAUDE_LABELS = UiLabels(
 )
 
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "claude.json"
-RUNNING_STATUS = "CLAUDE_RUN_STATUS_RUNNING"  # the UI and ``is_running`` only look for the RUNNING / IDLE words
+RUNNING_STATUS = "CLAUDE_RUN_STATUS_RUNNING"  # the UI and ``is_running`` / ``is_waiting`` only look for the status words
 IDLE_STATUS = "CLAUDE_RUN_STATUS_IDLE"
+WAITING_STATUS = "CLAUDE_RUN_STATUS_WAITING"
+WAITING_REASONS = ("input needed", "permission prompt")  # ``waitingFor`` values in a run marker
+_LISTED_STATUS = {RUN_BUSY: RUNNING_STATUS, RUN_WAITING: WAITING_STATUS}
 SYNTHETIC_MODEL = "<synthetic>"  # placeholder model Claude Code writes for errors and local notices; never real usage
 TAIL_BYTES = 256 * 1024  # stats_only reads only this much from the end of a session file
 TITLE_MAX = 120
@@ -333,9 +337,24 @@ def pid_alive(pid: object) -> bool:
     return True
 
 
-def live_sessions(claude_dir: Path) -> dict[str, str]:
-    """``sessionId -> status`` for run markers whose process is still alive."""
-    live: dict[str, str] = {}
+def _run_state(status: str) -> str:
+    """A marker status as a run state; anything Claude Code may add later counts as idle."""
+    return status if status in (RUN_BUSY, RUN_WAITING) else RUN_IDLE
+
+
+def _status_seconds(value: object) -> float | None:
+    """``statusUpdatedAt`` (epoch milliseconds) in epoch seconds; None when it is not a finite number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return value / 1000
+
+
+def live_sessions(claude_dir: Path) -> dict[str, LiveSession]:
+    """``sessionId -> LiveSession`` for run markers whose process is still alive.
+
+    A marker without a string ``status`` is skipped. Missing or mistyped optional fields read as None.
+    """
+    live: dict[str, LiveSession] = {}
     for marker in sorted((Path(claude_dir) / "sessions").glob("*.json")):
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
@@ -343,15 +362,23 @@ def live_sessions(claude_dir: Path) -> dict[str, str]:
             continue
         if not isinstance(data, dict):
             continue
-        session_id, status = data.get("sessionId"), data.get("status")
-        if isinstance(session_id, str) and isinstance(status, str) and pid_alive(data.get("pid")):
-            live[session_id] = status
+        session_id, status, pid = data.get("sessionId"), data.get("status"), data.get("pid")
+        if not (isinstance(session_id, str) and isinstance(status, str) and pid_alive(pid)):
+            continue
+        state = _run_state(status)
+        waiting_for = data.get("waitingFor")
+        live[session_id] = LiveSession(
+            status=state,
+            waiting_for=waiting_for if state == RUN_WAITING and waiting_for in WAITING_REASONS else None,
+            status_since=_status_seconds(data.get("statusUpdatedAt")),
+            pid=pid,
+        )
     return live
 
 
 def busy_session_ids(claude_dir: Path) -> set[str]:
     """Sessions Claude Code reports as ``busy`` in a live process: the RUNNING state."""
-    return {session_id for session_id, status in live_sessions(claude_dir).items() if status == "busy"}
+    return {session_id for session_id, live in live_sessions(claude_dir).items() if live.status == RUN_BUSY}
 
 
 # ---- conversations -------------------------------------------------------------------------
@@ -362,7 +389,7 @@ def load_conversations(
     limit: int = 200,
 ) -> list[ConversationSummary]:
     """Sessions with at least one real user prompt, newest first."""
-    busy = busy_session_ids(claude_dir)
+    live = live_sessions(claude_dir)
     conversations: list[ConversationSummary] = []
     seen: set[str] = set()
     sessions = sorted(index_sessions(claude_dir, index_path), key=lambda item: item[1], reverse=True)
@@ -379,6 +406,7 @@ def load_conversations(
             or _first_line(record.get("ai_title"))
             or _first_line(first_prompt)
         )
+        state = live.get(session_id)
         conversations.append(
             ConversationSummary(
                 conversation_id=session_id,
@@ -388,8 +416,9 @@ def load_conversations(
                 last_modified_time=datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=timezone.utc),
                 workspace_path=_dominant_cwd(record.get("cwds")),
                 project_id=path.parent.name,
-                status=RUNNING_STATUS if session_id in busy else IDLE_STATUS,
+                status=IDLE_STATUS if state is None else _LISTED_STATUS.get(state.status, IDLE_STATUS),
                 parent_conversation_id="",
+                waiting_for=None if state is None else state.waiting_for,
             )
         )
     return conversations
@@ -676,6 +705,7 @@ class ClaudeProvider:
     wm_class = "claude-tui"
     icon_name = "claude-tui"
     needs_discovery = False  # ``--session-id`` names the new session up front
+    reports_status_since = True  # run markers carry ``statusUpdatedAt``
 
     def __init__(
         self,
@@ -694,6 +724,9 @@ class ClaudeProvider:
 
     def running_ids(self) -> set[str]:
         return busy_session_ids(self.claude_dir)
+
+    def live_states(self) -> dict[str, LiveSession]:
+        return live_sessions(self.claude_dir)
 
     def load_transcript(
         self, conv_id: str, *, stats_only: bool = False

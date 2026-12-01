@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from .._storage import cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
-from .base import TmuxNames, UiLabels
+from .base import RUN_BUSY, LiveSession, TmuxNames, UiLabels
 
 if TYPE_CHECKING:
     from ..active_state import ActiveState
@@ -389,12 +389,16 @@ class AgyProvider:
     config_dir = user_config_dir() / "agy-tui"
     quota_path = AI_USAGE_CACHE
     needs_discovery = True
+    reports_status_since = False  # agy keeps no per-session status time, so only the idle cap applies to its panes
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
         return load_conversations(limit=limit)
 
     def running_ids(self) -> set[str]:
         return {conv.conversation_id for conv in self.list_conversations() if conv.is_running}
+
+    def live_states(self) -> dict[str, LiveSession]:
+        return {conv_id: LiveSession(RUN_BUSY) for conv_id in self.running_ids()}
 
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
         return load_transcript(conv_id, stats_only=stats_only)

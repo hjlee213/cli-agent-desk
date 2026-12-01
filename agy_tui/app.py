@@ -52,11 +52,14 @@ from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .providers import Provider, get_provider
 from .providers.base import new_session_id
 from .tmux_launcher import (
+    IDLE_CAP,
+    IDLE_TTL_MINUTES,
     Tmux,
     TmuxError,
     apply_saved_tmux_widths,
     current_window_width,
     read_workspace_meta,
+    reclaim_hidden,
     reset_pane_widths,
     save_current_tmux_widths,
     toggle_pane,
@@ -264,6 +267,9 @@ class App:
         layout_path: Path | None = None,
         workspaces_path: Path | None = None,
         provider: Provider | None = None,
+        reclaim: bool = False,
+        idle_ttl: float = IDLE_TTL_MINUTES,
+        idle_cap: int = IDLE_CAP,
     ) -> None:
         if mode not in ("standalone", "left", "right"):
             raise ValueError(f"unknown mode: {mode}")
@@ -272,6 +278,10 @@ class App:
         self.bridge = bridge
         self.provider = _resolve(provider)
         self._tmux = tmux
+        # Only the right pane sweeps parked conversations on its refresh; ``reclaim`` is off unless the launcher asks.
+        self.reclaim = reclaim
+        self.idle_ttl = idle_ttl  # minutes
+        self.idle_cap = idle_cap
         self.state_path = state_path or default_state_path(self.provider)
         # None keeps widths in memory only; the CLI always passes the real layout file.
         self.layout_path = layout_path
@@ -483,6 +493,15 @@ class App:
         self._refresh_gen += 1
         self._last_refresh = time.monotonic()
         self._follow_focus(focus_id, tracking)
+        if self.mode == "right" and self.reclaim:
+            self._reclaim_hidden()
+
+    def _reclaim_hidden(self) -> None:
+        """Sweep parked conversations: idle past the TTL, or above the idle cap. No workspace means nothing to sweep."""
+        try:
+            reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap)
+        except (TmuxError, OSError):
+            pass  # no workspace session on this server, or no tmux binary: the next refresh tries again
 
     def _tracks_current(self, focus_id: str | None) -> bool:
         """True when the focus is on the current conversation, or on New while that conversation is not listed yet."""

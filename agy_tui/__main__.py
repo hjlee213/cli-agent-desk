@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import shutil
 import sys
@@ -28,6 +29,8 @@ from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
+    IDLE_CAP,
+    IDLE_TTL_MINUTES,
     Tmux,
     TmuxBridge,
     TmuxError,
@@ -86,6 +89,10 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                       help="print the statusLine entry that feeds the quota block (settings are never edited)")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     parser.add_argument("--interval", type=float, default=15.0, help="auto-refresh interval in seconds (default: 15)")
+    parser.add_argument("--idle-ttl", type=float, default=IDLE_TTL_MINUTES,
+                        help="reclaim a parked conversation idle for this many minutes (default: 5; 0 = never by age)")
+    parser.add_argument("--idle-cap", type=int, default=IDLE_CAP,
+                        help="keep at most this many parked idle conversations, longest idle reclaimed first (default: 4)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
     parser.add_argument("--provider", choices=provider_names(), default=default_provider,
@@ -143,7 +150,8 @@ def launch_tmux_workspace(
     tmux = tmux or Tmux(socket=args.tmux_socket, names=provider.tmux)
     try:
         ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
-                         workspaces_path=args.workspaces_file, provider=provider)
+                         workspaces_path=args.workspaces_file, provider=provider,
+                         idle_ttl=args.idle_ttl, idle_cap=args.idle_cap)
     except (TmuxError, ValueError) as exc:
         print(f"{provider.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
@@ -158,6 +166,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv_list)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
+    if not math.isfinite(args.idle_ttl) or args.idle_ttl < 0:
+        parser.error("--idle-ttl must be a finite number of minutes, 0 or more")
+    if args.idle_cap < 0:
+        parser.error("--idle-cap must be 0 or more")
     provider = get_provider(args.provider)
     _apply_provider_paths(args, provider)
 
@@ -219,6 +231,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         child_args: list[str] = []
         if args.interval != 15.0:
             child_args += ["--interval", f"{args.interval:g}"]
+        if args.idle_ttl != IDLE_TTL_MINUTES:
+            child_args += ["--idle-ttl", f"{args.idle_ttl:g}"]
+        if args.idle_cap != IDLE_CAP:
+            child_args += ["--idle-cap", str(args.idle_cap)]
         if args.provider != DEFAULT_PROVIDER:
             child_args += ["--provider", args.provider]
         if args.state_file != default_state_path(provider):
@@ -254,14 +270,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         bridge = None
         workspaces_path = None
+        tmux = Tmux(socket=args.tmux_socket, names=provider.tmux)
         if args.pane == "left":
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
-            bridge = TmuxBridge(Tmux(socket=args.tmux_socket, names=provider.tmux), args.state_file, args.center_pane,
-                                provider=provider)
+            bridge = TmuxBridge(tmux, args.state_file, args.center_pane, provider=provider, idle_cap=args.idle_cap)
             workspaces_path = args.workspaces_file
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
-                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider))
+                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider,
+                         tmux=tmux, reclaim=args.pane == "right", idle_ttl=args.idle_ttl, idle_cap=args.idle_cap))
 
     if args.once:
         cols, rows = _frame_size(args)

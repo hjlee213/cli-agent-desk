@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import itertools
 import os
 import pty
 import select
@@ -22,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui import tmux_launcher as tl  # noqa: E402
 from agy_tui.active_state import read_active_state  # noqa: E402
+from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, LiveSession  # noqa: E402
 from helpers import conv  # noqa: E402
 
 
@@ -361,6 +363,42 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=2)
 
+
+    def live_pane_ids(self) -> list[str]:
+        return self.tmux.run("list-panes", "-s", "-t", tl.SESSION_NAME, "-F", "#{pane_id}").split()
+
+    def test_parked_conversations_past_the_idle_cap_are_reclaimed_but_a_busy_one_is_kept(self) -> None:
+        ticks = itertools.count(1000, 10)  # every switch stamps a different second, so the order is known
+        panes = self.start_with("conv-a")
+        centres = {"conv-a": panes.center}
+        live = {"conv-a": LiveSession(RUN_BUSY)}
+        names = ("conv-b", "conv-c", "conv-d", "conv-e", "conv-f", "conv-g")
+        with mock.patch.object(tl.time, "time", side_effect=lambda: float(next(ticks))), \
+                mock.patch.object(self.bridge.provider, "live_states", return_value=live):
+            for name in names:
+                self.switch(name)
+                centres[name] = self.centre_pane_id()
+        live_panes = self.live_pane_ids()
+        self.assertNotIn(centres["conv-b"], live_panes)  # the longest idle, past the cap of four
+        for name in ("conv-a", "conv-c", "conv-d", "conv-e", "conv-f", "conv-g"):
+            self.assertIn(centres[name], live_panes)  # the busy one and the rest stay
+        self.assertEqual(len(live_panes), 8)  # three on screen plus five parked
+
+    def test_the_age_rule_reclaims_a_parked_conversation_idle_past_the_ttl_on_a_real_server(self) -> None:
+        base = float(int(time.time()))
+        with mock.patch.object(tl.time, "time", return_value=base):
+            panes = self.start_with("conv-a")
+            self.switch("conv-b")  # conv-a is parked and stamped at ``base``
+            live = {"conv-a": LiveSession(RUN_IDLE, status_since=base - 3600)}
+            provider = self.bridge.provider
+            with mock.patch.object(provider, "live_states", return_value=live), \
+                    mock.patch.object(provider, "reports_status_since", True):
+                self.assertEqual(tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=4), [])  # hidden grace
+                with mock.patch.object(tl.time, "time", return_value=base + 360):
+                    doomed = tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=4)
+        self.assertEqual(doomed, [panes.center])
+        self.assertNotIn(panes.center, self.live_pane_ids())
+        self.assertEqual(self.centre_pane_id(), self.bridge.center_pane)
 
 if __name__ == "__main__":
     unittest.main()

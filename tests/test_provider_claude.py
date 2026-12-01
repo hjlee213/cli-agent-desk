@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agy_tui.models import DEFAULT_WINDOW  # noqa: E402
 from agy_tui.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
 from agy_tui.providers import claude as claude_mod  # noqa: E402
+from agy_tui.providers.base import RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from agy_tui.providers.claude import AI_USAGE_CACHE, ClaudeProvider, clean_user_text, load_quota  # noqa: E402
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -113,6 +114,14 @@ def write_marker(root: Path, pid: int, sid: str, status: str) -> None:
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(json.dumps({"pid": pid, "sessionId": sid, "cwd": "/w/a", "status": status, "updatedAt": 0}),
                       encoding="utf-8")
+
+
+def write_live(root: Path, name: str, status: object, *, pid: int | None = None, sid: str = SID, **extra: object) -> None:
+    """A run marker under any file name; the process it names is this one, so it counts as alive unless ``pid`` says otherwise."""
+    marker = root / "sessions" / f"{name}.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    body = {"pid": os.getpid() if pid is None else pid, "sessionId": sid, "status": status, **extra}
+    marker.write_text(json.dumps(body), encoding="utf-8")
 
 
 def dead_pid() -> int:
@@ -406,6 +415,72 @@ class RunningStateTests(ProviderTestCase):
         self.assertFalse(claude_mod.pid_alive(dead_pid()))
         with mock.patch.object(claude_mod.os, "kill", side_effect=PermissionError):
             self.assertTrue(claude_mod.pid_alive(4242))
+
+
+class LiveSessionTests(ProviderTestCase):
+    def test_a_waiting_marker_says_what_it_waits_for_and_when_it_started(self) -> None:
+        write_live(self.root, "w", "waiting", waitingFor="permission prompt", statusUpdatedAt=1_800_000_123_456)
+        self.assertEqual(
+            claude_mod.live_sessions(self.root),
+            {SID: LiveSession(RUN_WAITING, "permission prompt", 1_800_000_123.456, os.getpid())},
+        )
+
+    def test_the_waiting_reason_is_kept_only_for_the_two_known_reasons_while_waiting(self) -> None:
+        write_live(self.root, "a", "waiting", waitingFor="input needed", sid="a")
+        write_live(self.root, "b", "busy", waitingFor="input needed", sid="b")
+        write_live(self.root, "c", "waiting", waitingFor="made up", sid="c")
+        live = claude_mod.live_sessions(self.root)
+        self.assertEqual(live["a"].waiting_for, "input needed")
+        self.assertIsNone(live["b"].waiting_for)
+        self.assertIsNone(live["c"].waiting_for)
+
+    def test_an_unknown_status_reads_as_idle(self) -> None:
+        write_live(self.root, "p", "paused")
+        self.assertEqual(claude_mod.live_sessions(self.root), {SID: LiveSession(RUN_IDLE, None, None, os.getpid())})
+
+    def test_a_mistyped_or_missing_status_time_is_none(self) -> None:
+        for name, value in (("string", "123"), ("bool", True), ("list", [1])):
+            write_live(self.root, name, "idle", sid=name, statusUpdatedAt=value)
+        write_live(self.root, "missing", "idle", sid="missing")
+        (self.root / "sessions" / "nan.json").write_text(
+            f'{{"pid": {os.getpid()}, "sessionId": "nan", "status": "idle", "statusUpdatedAt": NaN}}', encoding="utf-8")
+        live = claude_mod.live_sessions(self.root)
+        self.assertEqual({sid: state.status_since for sid, state in live.items()},
+                         {"string": None, "bool": None, "list": None, "missing": None, "nan": None})
+
+    def test_markers_without_a_usable_status_session_or_live_process_are_skipped(self) -> None:
+        write_live(self.root, "number", 5, sid="number")
+        (self.root / "sessions" / "nosession.json").write_text(
+            json.dumps({"pid": os.getpid(), "status": "idle"}), encoding="utf-8")
+        write_live(self.root, "dead", "busy", pid=dead_pid(), sid="dead")
+        self.assertEqual(claude_mod.live_sessions(self.root), {})
+
+    def test_busy_session_ids_still_lists_only_the_busy_ones(self) -> None:
+        write_live(self.root, "b", "busy", sid=SID)
+        write_live(self.root, "w", "waiting", sid=SID2)
+        write_live(self.root, "i", "idle", sid=SID3)
+        self.assertEqual(claude_mod.busy_session_ids(self.root), {SID})
+        self.assertEqual(self.provider.running_ids(), {SID})
+
+    def test_a_waiting_session_lists_as_waiting_and_not_running(self) -> None:
+        write_session(self.root, [user_line("work")])
+        write_live(self.root, "w", "waiting", waitingFor="input needed")
+        conv = self.provider.list_conversations()[0]
+        self.assertEqual(conv.status, claude_mod.WAITING_STATUS)
+        self.assertTrue(conv.is_waiting)
+        self.assertFalse(conv.is_running)
+        self.assertEqual(conv.waiting_for, "input needed")
+
+    def test_a_session_without_a_waiting_marker_is_not_waiting(self) -> None:
+        write_session(self.root, [user_line("work")])
+        conv = self.provider.list_conversations()[0]
+        self.assertFalse(conv.is_waiting)
+        self.assertIsNone(conv.waiting_for)
+
+    def test_the_provider_exposes_the_same_live_view_and_reports_status_times(self) -> None:
+        write_live(self.root, "b", "busy", statusUpdatedAt=1000)
+        self.assertEqual(self.provider.live_states(), claude_mod.live_sessions(self.root))
+        self.assertTrue(self.provider.reports_status_since)
 
 
 class IndexCacheTests(ProviderTestCase):

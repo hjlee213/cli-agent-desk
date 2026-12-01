@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from agy_tui import __main__ as cli  # noqa: E402
 from agy_tui import tmux_launcher as tl  # noqa: E402
 from agy_tui.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
+from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from helpers import conv  # noqa: E402
 
 NOW_TS = "5000"  # the patched clock; every @agy_last_used stamp the code writes is this value
@@ -524,8 +525,11 @@ class BridgeTests(unittest.TestCase):
         self.assertNotIn(["set-option", "-p", "-t", "%1", "@agy_last_used", NOW_TS], commands)
         self.assertEqual(bridge.center_pane, "%7")
 
-    def _eviction_case(self, statuses: dict[str, str]) -> list[list[str]]:
-        """Switch from a full background (8 conversations) to a new one; returns the kill-pane commands."""
+    def _eviction_case(self, live: dict[str, LiveSession] | None = None) -> list[list[str]]:
+        """Switch from a centre with eight parked conversations to a new one; returns the kill-pane commands.
+
+        ``live`` is what the provider reports for them. Conversations it does not name have no live marker.
+        """
         background = [pane_row(f"%{10 + i}", "@5", conv_id=f"c{i}", last_used=str(1000 + i)) for i in range(8)]
         before = workspace_layout("cur", background=background)
         after = [
@@ -536,18 +540,29 @@ class BridgeTests(unittest.TestCase):
             *background,
         ]
         bridge, fake = self.bridge(before, after, pane_ids=["%7"])
-        convs = [conv(f"c{i}", self.workspace, status=statuses.get(f"c{i}", "CASCADE_RUN_STATUS_IDLE"))
-                 for i in range(8)]
-        with mock.patch.object(tl, "load_conversations", return_value=convs):
+        with mock.patch.object(bridge.provider, "live_states", return_value=live or {}):
             bridge.switch(conv("next", self.workspace), "/ignored", [])
         return [c for c in fake.commands() if c[0] == "kill-pane"]
 
-    def test_exceeding_the_background_limit_evicts_the_stalest_conversation(self) -> None:
-        self.assertEqual(self._eviction_case({}), [["kill-pane", "-t", "%10"]])
+    def test_parked_conversations_past_the_idle_cap_are_reclaimed_longest_idle_first(self) -> None:
+        # Eight parked, all idle without status times: the cap of four keeps the four most recently hidden.
+        self.assertEqual(self._eviction_case(), [["kill-pane", "-t", f"%{pane}"] for pane in (10, 11, 12, 13)])
 
-    def test_running_conversations_are_evicted_after_idle_ones(self) -> None:
-        kills = self._eviction_case({"c0": "CASCADE_RUN_STATUS_RUNNING"})
-        self.assertEqual(kills, [["kill-pane", "-t", "%11"]])
+    def test_busy_and_waiting_parked_conversations_are_kept_and_not_counted(self) -> None:
+        live = {"c0": LiveSession(RUN_BUSY), "c1": LiveSession(RUN_WAITING, waiting_for="input needed")}
+        # Six idle remain, so two go; the busy and waiting ones are never candidates.
+        self.assertEqual(self._eviction_case(live), [["kill-pane", "-t", "%12"], ["kill-pane", "-t", "%13"]])
+
+    def test_a_long_idle_conversation_hidden_last_is_not_the_first_to_go(self) -> None:
+        live = {"c7": LiveSession(RUN_IDLE, status_since=100.0)}  # idle the longest, but hidden last
+        self.assertEqual(self._eviction_case(live), [["kill-pane", "-t", f"%{pane}"] for pane in (10, 11, 12, 13)])
+
+    def test_a_parked_process_with_children_is_kept_and_not_counted(self) -> None:
+        live = {"c7": LiveSession(RUN_IDLE, status_since=100.0, pid=4242)}
+        with mock.patch.object(tl, "process_children", return_value={4242: [9001]}):
+            kills = self._eviction_case(live)
+        # c7 has a background child, so the seven others remain and three of them go.
+        self.assertEqual(kills, [["kill-pane", "-t", pane] for pane in ("%10", "%11", "%12")])
 
     def test_a_new_session_switch_never_reuses_a_pane_and_clears_the_conversation_id(self) -> None:
         background = [pane_row("%7", "@5", conv_id="", last_used="5")]
@@ -904,11 +919,10 @@ class CollapsedPaneBridgeTests(unittest.TestCase):
                  pane_row("%1", "@5", conv_id="cur", last_used=NOW_TS), left_hidden, *background]
         fake = FakeTmux(pane_ids=["%7"], options=dict(WORKSPACE_OPTIONS), pane_tables=[before, after])
         bridge = tl.TmuxBridge(tl.Tmux(runner=fake), self.path, "%1")
-        convs = [conv(f"c{i}", self.workspace) for i in range(8)]
-        with mock.patch.object(tl, "load_conversations", return_value=convs):
+        with mock.patch.object(bridge.provider, "live_states", return_value={}):
             bridge.switch(conv("next", self.workspace), "/ignored", [])
         kills = [c for c in fake.commands() if c[0] == "kill-pane"]
-        self.assertEqual(kills, [["kill-pane", "-t", "%10"]])
+        self.assertEqual(kills, [["kill-pane", "-t", f"%{pane}"] for pane in (10, 11, 12, 13)])
         self.assertNotIn(["kill-pane", "-t", "%0"], kills)
         self.assertNotIn(["swap-pane", "-d", "-s", "%0", "-t", "%1"], fake.commands())
 

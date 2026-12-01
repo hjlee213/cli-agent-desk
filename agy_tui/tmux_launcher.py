@@ -22,7 +22,7 @@ from .data import ConversationSummary, existing_dir
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
-from .providers.base import TmuxNames, new_session_id
+from .providers.base import RUN_IDLE, TmuxNames, new_session_id
 from .ui import RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
@@ -35,7 +35,9 @@ SIDE_MIN = 24
 CENTER_MIN = 20
 MIN_COLUMNS = 2 * SIDE_MIN + CENTER_MIN + 2  # two separator columns
 NEW_TITLE = AGY_TMUX.new_title
-MAX_BG_CONVERSATIONS = 8  # conversations kept running in hidden windows besides the centre
+IDLE_TTL_MINUTES = 5.0  # a parked conversation idle this long is reclaimed; 0 turns the age rule off
+IDLE_CAP = 4  # parked idle conversations kept beyond the centre; the longest idle go first
+PROC_ROOT = Path("/proc")
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 RESIZE_DIRECTIONS = ("L", "R", "U", "D")
@@ -124,21 +126,28 @@ def sidebar_args(
     interval: float,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
+    idle_cap: int | None = None,
 ) -> list[str]:
-    args = _with_layout_file([
-        "--pane", "left",
-        "--state-file", str(state_path),
-        "--center-pane", center_pane,
-        "--interval", f"{interval:g}",
-    ], layout_path)
-    return _with_workspaces_file(args, workspaces_path)
+    args = ["--pane", "left", "--state-file", str(state_path), "--center-pane", center_pane,
+            "--interval", f"{interval:g}"]
+    if idle_cap is not None:
+        args += ["--idle-cap", str(idle_cap)]
+    return _with_workspaces_file(_with_layout_file(args, layout_path), workspaces_path)
 
 
-def right_args(state_path: Path, interval: float, layout_path: Path | None = None) -> list[str]:
-    return _with_layout_file(
-        ["--pane", "right", "--state-file", str(state_path), "--interval", f"{interval:g}"],
-        layout_path,
-    )
+def right_args(
+    state_path: Path,
+    interval: float,
+    layout_path: Path | None = None,
+    idle_ttl: float | None = None,
+    idle_cap: int | None = None,
+) -> list[str]:
+    args = ["--pane", "right", "--state-file", str(state_path), "--interval", f"{interval:g}"]
+    if idle_ttl is not None:
+        args += ["--idle-ttl", f"{idle_ttl:g}"]
+    if idle_cap is not None:
+        args += ["--idle-cap", str(idle_cap)]
+    return _with_layout_file(args, layout_path)
 
 
 def center_args(conv_id: str | None, cwd: str) -> list[str]:
@@ -534,6 +543,8 @@ def create_workspace(
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
+    idle_ttl: float = IDLE_TTL_MINUTES,
+    idle_cap: int = IDLE_CAP,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -541,6 +552,7 @@ def create_workspace(
     pane id exists, because its command needs that id. Saved widths from
     ``layout_path`` (when given) replace the default proportions. ``workspaces_path``
     is handed to the sidebar so its workspace list matches the saved preferences.
+    ``idle_ttl`` (minutes) and ``idle_cap`` reach the right and left panes, which reclaim parked conversations.
     Every pane command names ``provider`` (the default provider when None) and the socket.
     """
     provider = get_provider() if provider is None else provider
@@ -567,11 +579,11 @@ def create_workspace(
         _configure_center_pane(tmux, center)
         right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
-                         pane_shell_command(right_args(state_path, interval, layout_path),
+                         pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
                                             provider=provider, socket=tmux.socket))
         _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
-                 pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path),
+                 pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
                                     provider=provider, socket=tmux.socket))
         _bind_toggles(tmux, provider)
         _configure_copy_mode(tmux)
@@ -792,6 +804,8 @@ def ensure_workspace(
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
+    idle_ttl: float = IDLE_TTL_MINUTES,
+    idle_cap: int = IDLE_CAP,
 ) -> bool:
     """Create the session unless it already exists. Returns True when something was created."""
     if tmux.has_session():
@@ -811,7 +825,8 @@ def ensure_workspace(
         ),
         state_path,
     )
-    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, provider)
+    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, provider,
+                     idle_ttl=idle_ttl, idle_cap=idle_cap)
     return True
 
 
@@ -857,8 +872,141 @@ def _session_option(tmux: Tmux, name: str) -> str:
         return ""
 
 
-def _running_conversation_ids(provider: Provider) -> set[str]:
-    return {conv.conversation_id for conv in load_conversations(provider=provider) if conv.is_running}
+# ---- idle reclaim ----------------------------------------------------------------------------
+
+ProcessTable = Mapping[int, Sequence[int]]  # parent pid -> child pids
+
+
+@dataclass(frozen=True)
+class HiddenPane:
+    """A parked conversation pane as the reclaim policy sees it. Times are epoch seconds."""
+
+    pane_id: str
+    status: str  # RUN_BUSY, RUN_IDLE or RUN_WAITING
+    hidden_since: float  # when the pane was last switched away from (its last_used stamp)
+    status_since: float | None = None  # when the status began; None when the conversation has no live marker
+    has_children: bool = False  # the agent process has a child, such as a background job
+
+
+def _parked_since(pane: HiddenPane) -> float:
+    """When the pane became idle and hidden, whichever was later: a long-idle session just switched away from is not old."""
+    return pane.hidden_since if pane.status_since is None else max(pane.status_since, pane.hidden_since)
+
+
+def reclaim(panes: Sequence[HiddenPane], now: float, ttl: float, idle_cap: int) -> list[str]:
+    """Pane ids to kill. ``now`` and ``ttl`` are seconds; a ``ttl`` of 0 turns the age rule off.
+
+    Only idle panes without child processes are candidates. Busy, waiting and guarded panes are
+    neither reclaimed nor counted towards ``idle_cap``. An idle pane goes once it has been idle
+    and hidden for ``ttl``, timed from the later of the two. Of the rest, the ones parked longest go
+    until ``idle_cap`` remain.
+    """
+    doomed: list[str] = []
+    kept: list[HiddenPane] = []
+    for pane in panes:
+        if pane.status != RUN_IDLE or pane.has_children:
+            continue
+        if ttl > 0 and now - _parked_since(pane) >= ttl:
+            doomed.append(pane.pane_id)
+        else:
+            kept.append(pane)
+    surplus = len(kept) - idle_cap
+    if surplus > 0:
+        kept.sort(key=_parked_since)
+        doomed += [pane.pane_id for pane in kept[:surplus]]
+    return doomed
+
+
+def read_proc_table(proc_root: Path = PROC_ROOT) -> dict[int, list[int]]:
+    """Parent pid -> child pids from ``<proc_root>/<pid>/stat``. Raises OSError or ValueError when unreadable."""
+    table: dict[int, list[int]] = {}
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue  # the process exited during the scan
+        table.setdefault(_stat_ppid(stat), []).append(int(entry.name))
+    return table
+
+
+def _stat_ppid(stat: str) -> int:
+    """Parent pid from a stat line. The command name is in parentheses and may hold spaces, so count from its last ``)``."""
+    fields = stat[stat.rindex(")") + 1:].split()  # state, then ppid
+    if len(fields) < 2:
+        raise ValueError(f"short stat line: {stat!r}")
+    return int(fields[1])
+
+
+def _ps_output() -> str:
+    proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise OSError(f"ps exited with {proc.returncode}")
+    return proc.stdout
+
+
+def read_ps_table(output: Callable[[], str] = _ps_output) -> dict[int, list[int]]:
+    """Parent pid -> child pids from ``ps -A -o pid=,ppid=``. Raises OSError or ValueError when it fails or is malformed."""
+    table: dict[int, list[int]] = {}
+    for line in output().splitlines():
+        if line.strip():
+            pid, ppid = line.split()
+            table.setdefault(int(ppid), []).append(int(pid))
+    return table
+
+
+def process_children(proc_root: Path = PROC_ROOT, ps_output: Callable[[], str] = _ps_output) -> ProcessTable | None:
+    """Parent pid -> child pids for all processes, from /proc or else from ps. None when neither can be read."""
+    try:
+        return read_proc_table(proc_root)
+    except (OSError, ValueError):
+        pass
+    try:
+        return read_ps_table(ps_output)
+    except (OSError, ValueError):
+        return None
+
+
+def reclaim_hidden(
+    tmux: Tmux,
+    provider: Provider,
+    idle_ttl: float,
+    idle_cap: int,
+    children: Callable[[], ProcessTable | None] | None = None,
+) -> list[str]:
+    """Kill the parked conversation panes that ``reclaim`` picks, and return their pane ids.
+
+    ``idle_ttl`` is in minutes. Providers without status times (agy) never get the age rule. The centre
+    and side panes are never candidates. ``children`` returns the process table, or None when it cannot
+    be read, and then every live process counts as having children; it defaults to ``process_children``.
+    """
+    opt = tmux.names.opt
+    fixed = {pane for pane in (_session_option(tmux, opt(name)) for name in ("center", "left", "right")) if pane}
+    main_window = _session_option(tmux, opt("win"))
+    hidden = [pane for pane in _session_panes(tmux) if pane.window_id != main_window and pane.pane_id not in fixed]
+    if not hidden:
+        return []
+    live = provider.live_states()
+    states = [live.get(pane.conv_id) if pane.conv_id else None for pane in hidden]
+    table: ProcessTable | None = {}
+    if any(state is not None and state.pid is not None and state.status == RUN_IDLE for state in states):
+        table = (process_children if children is None else children)()
+    candidates = []
+    for pane, state in zip(hidden, states):
+        if state is None:  # no live marker: only the hidden time is known
+            candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used)))
+            continue
+        guarded = state.pid is not None and (table is None or state.pid in table)
+        candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded))
+    ttl = idle_ttl * 60 if provider.reports_status_since else 0.0
+    doomed = reclaim(candidates, time.time(), ttl, idle_cap)
+    for pane_id in doomed:
+        try:
+            tmux.run("kill-pane", "-t", pane_id)
+        except TmuxError:
+            pass  # the pane vanished since it was listed
+    return doomed
 
 
 class TmuxBridge:
@@ -870,11 +1018,19 @@ class TmuxBridge:
     options so a later switch can find a conversation that is still running.
     """
 
-    def __init__(self, tmux: Tmux, state_path: Path, center_pane: str, provider: Provider | None = None) -> None:
+    def __init__(
+        self,
+        tmux: Tmux,
+        state_path: Path,
+        center_pane: str,
+        provider: Provider | None = None,
+        idle_cap: int = IDLE_CAP,
+    ) -> None:
         self.tmux = tmux
         self.state_path = state_path
         self.center_pane = center_pane
         self.provider = get_provider() if provider is None else provider
+        self.idle_cap = idle_cap
 
     def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str]) -> None:
         if item is not None:
@@ -909,7 +1065,6 @@ class TmuxBridge:
         )
         left = _session_option(self.tmux, self.tmux.names.opt("left"))
         right = _session_option(self.tmux, self.tmux.names.opt("right"))
-        main_window = _session_option(self.tmux, self.tmux.names.opt("win"))
 
         if conv_id is not None and current is not None and not current.dead and current.conv_id == conv_id:
             self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
@@ -927,7 +1082,7 @@ class TmuxBridge:
             new_center = self._start_background_pane(conv_id, cwd, now_ts)
 
         if current is not None and not current.dead:
-            # The pane being left was in use until now; stamp it so eviction does not see it as stale.
+            # The pane being left was in use until now; its stamp starts the hidden grace period.
             self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
         self.tmux.run("swap-pane", "-d", "-s", new_center, "-t", current_center)
         self.tmux.run("set-option", "-t", self.tmux.names.session, self.tmux.names.opt("center"), new_center)
@@ -935,7 +1090,7 @@ class TmuxBridge:
         if current is not None and current.dead:
             self.tmux.run("kill-pane", "-t", current_center)
         self.tmux.run("select-pane", "-t", new_center)
-        self._evict_stale(keep={new_center, left, right} - {""}, main_window=main_window)
+        reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap)
 
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
@@ -946,22 +1101,6 @@ class TmuxBridge:
         self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
         _configure_center_pane(self.tmux, pane_id)
         return pane_id
-
-    def _evict_stale(self, keep: set[str], main_window: str) -> None:
-        """Kill the stalest hidden conversation panes beyond ``MAX_BG_CONVERSATIONS``.
-
-        Conversations agy is not running go first, then least recently used. The
-        centre and the side panes (even when collapsed into hidden windows) are kept.
-        """
-        hidden = [pane for pane in _session_panes(self.tmux)
-                  if pane.window_id != main_window and pane.pane_id not in keep]
-        excess = len(hidden) - MAX_BG_CONVERSATIONS
-        if excess <= 0:
-            return
-        running = _running_conversation_ids(self.provider)
-        hidden.sort(key=lambda pane: (pane.conv_id in running, pane.last_used))
-        for pane in hidden[:excess]:
-            self.tmux.run("kill-pane", "-t", pane.pane_id)
 
 
 def _center_argv(provider: Provider, conv_id: str | None) -> list[str]:

@@ -63,6 +63,7 @@ class FakeProvider:
     config_dir = FAKE_DIR / "config"
     quota_path = FAKE_DIR / "quota.json"
     needs_discovery = False
+    reports_status_since = False
     window_title = "Fake TUI"
     wm_class = "fake-tui"
     icon_name = "fake-tui"
@@ -72,6 +73,9 @@ class FakeProvider:
 
     def running_ids(self) -> set[str]:
         return {conv.conversation_id for conv in CONVS if conv.is_running}
+
+    def live_states(self) -> dict:
+        return {}  # reports no live processes
 
     def load_transcript(self, conv_id: str, *, stats_only: bool = False):
         return [], ContextStats(conversation_id=conv_id)

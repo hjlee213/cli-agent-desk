@@ -26,10 +26,15 @@ class ConversationSummary:
     project_id: str
     status: str
     parent_conversation_id: str
+    waiting_for: str | None = None  # "input needed" or "permission prompt" while the conversation waits on the user
 
     @property
     def is_running(self) -> bool:
         return "RUNNING" in self.status
+
+    @property
+    def is_waiting(self) -> bool:
+        return "WAITING" in self.status
 
 
 @dataclass(frozen=True)
