@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from agy_tui.data import ConversationSummary
 from agy_tui.providers.base import UiLabels
-from agy_tui.ui import GRAY
+from agy_tui.ui import AMBER, GRAY
 
 IDLE = "CASCADE_RUN_STATUS_IDLE"
 RUNNING = "CASCADE_RUN_STATUS_RUNNING"
@@ -17,8 +17,8 @@ STANDARD_SGR = frozenset({0, 1, 2, 7, 31, 32, 33, 34, 35, 36})  # the 16-colour 
 
 def palette_violations(code: str, labels: UiLabels) -> list[str]:
     """Parameters of one SGR sequence (``ESC[...m``) that are neither standard 16-colour values nor a 256-colour
-    code the provider may paint with: its accent, the meta-line gray, or one of its mascot blocks."""
-    allowed = {labels.accent_sgr, GRAY, *(cell for row in labels.brand_art for cell in row if cell)}
+    code the provider may paint with: its accent, the meta-line gray, the waiting amber, or one of its mascot blocks."""
+    allowed = {labels.accent_sgr, GRAY, AMBER, *(cell for row in labels.brand_art for cell in row if cell)}
     tokens = [token for token in code[2:-1].split(";") if token]
     bad: list[str] = []
     index = 0

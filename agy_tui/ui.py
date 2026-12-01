@@ -37,6 +37,7 @@ LABELS: UiLabels = AGY_LABELS
 BOLD = "1"
 DIM = "2"
 GRAY = "38;5;245"  # the age and workspace under a conversation title; reads on light and dark backgrounds alike
+AMBER = "38;5;178"  # a conversation waiting on the user; the 16-colour yellow is often a dull olive that reads as gray
 REVERSE = "7"
 RED = "31"
 GREEN = "32"
@@ -717,7 +718,7 @@ def _marker(item: ConversationSummary) -> tuple[str, str]:
     if item.is_running:
         return "●", GREEN
     if item.is_waiting:
-        return "◆", YELLOW
+        return "◆", AMBER
     return ("○", "") if item.is_alive else ("○", DIM)
 
 
@@ -725,7 +726,7 @@ def _run_state(item: ConversationSummary) -> tuple[str, str]:
     if item.is_running:
         return "RUNNING", GREEN
     if item.is_waiting:
-        return "WAITING", YELLOW
+        return "WAITING", AMBER
     return "IDLE", DIM
 
 

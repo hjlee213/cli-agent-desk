@@ -319,7 +319,7 @@ class RenderHotPathTests(unittest.TestCase):
         ]
         frame = render_pane("left", ViewState(conversations=items, now=now), 40, 30)
         self.assertIn("\x1b[32m● \x1b[0mBusy", frame)
-        self.assertIn("\x1b[33m◆ \x1b[0mAsking", frame)
+        self.assertIn("\x1b[38;5;178m◆ \x1b[0mAsking", frame)
         self.assertIn("\n○ Open", frame)  # the default colour: the process is open but not working
         self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)  # dim: nothing is running
 
