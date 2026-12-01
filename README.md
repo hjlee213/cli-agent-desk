@@ -1,3 +1,5 @@
+<p align="right"><b>English</b> | <a href="README.ko.md">한국어</a></p>
+
 # claude-tui
 
 A zero-dependency Python 3 TUI launcher and live context monitor for **Claude Code (`claude`)**: conversations on the left, a live `claude` session in the centre, a context monitor on the right.
