@@ -42,6 +42,12 @@ AGY_LABELS = UiLabels(
     cache_read="Cache read",
     accent_sgr="38;5;39",  # blue
     accent_tmux="colour39",
+    brand_name="agy",
+    brand_art=(  # an arch of seven blocks; the gradient runs blue -> green -> red along the path
+        ("38;5;43", "38;5;41", "38;5;148"),
+        ("38;5;39", "", "38;5;208"),
+        ("38;5;33", "", "38;5;196"),
+    ),
 )
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import re
 import sys
@@ -20,22 +21,25 @@ from agy_tui.data import (  # noqa: E402
     TranscriptMessage,
 )
 from agy_tui.providers.agy import AGY_LABELS  # noqa: E402
+from agy_tui.providers.base import UiLabels  # noqa: E402
 from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
 from agy_tui.ui import (  # noqa: E402
     ViewState,
     char_width,
     display_width,
+    emit,
     fit_line,
     list_window,
     pad_width,
     relative_time,
+    render_pane,
     render_screen,
     selected_item,
     strip_ansi,
     truncate_width,
     wrap_width,
 )
-from helpers import RUNNING, conv  # noqa: E402
+from helpers import RUNNING, conv, palette_violations  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 SIZES = [(120, 35), (95, 28), (70, 24), (60, 20), (59, 18), (40, 12), (20, 8), (5, 3), (1, 1)]
@@ -203,10 +207,8 @@ class FrameGeometryTests(unittest.TestCase):
             with self.subTest(provider=labels.provider):
                 frame = render_screen(sample_state(focus="right", labels=labels), 120, 35)
                 for code in ANSI_SGR.findall(frame):
-                    # The provider accent is the one 256-colour code allowed; everything else is 16-colour.
-                    params = code[2:-1].replace(labels.accent_sgr, "")
-                    for value in (int(p) for p in params.split(";") if p):
-                        self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+                    # The provider accent and its mascot blocks are the only 256-colour codes allowed.
+                    self.assertEqual(palette_violations(code, labels), [], code)
 
     def test_provider_accent_colours_the_chrome(self) -> None:
         claude = render_screen(sample_state(labels=CLAUDE_LABELS), 120, 35)
@@ -306,6 +308,110 @@ class RenderHotPathTests(unittest.TestCase):
 
     def test_a_long_paragraph_wraps_without_rescanning_the_rest(self) -> None:
         self.assertEqual(wrap_width("word " * 5000, 10), ["word word"] * 2500)
+
+
+def pane_state(labels: UiLabels, **overrides) -> ViewState:
+    """Right pane state with a pinned conversation and no transcript, so no context bar adds '█' blocks."""
+    base = dict(labels=labels, transcript=None, pinned=conv("aaaa1111-0000", "/w/one", title="Pinned", status=RUNNING))
+    base.update(overrides)
+    return sample_state(**base)
+
+
+class BrandMascotTests(unittest.TestCase):
+    """The Right pane mascot: a 3x3 grid of two-column blocks and a name, drawn only when all of it fits."""
+
+    def test_claude_mascot_is_an_x_of_five_accent_blocks(self) -> None:
+        rows = ui_mod._brand_rows(CLAUDE_LABELS, 30)
+        self.assertEqual(
+            [strip_ansi(emit(segs)) for segs, _base in rows],
+            [" " * 12 + "██  ██", " " * 12 + "  ██  ", " " * 12 + "██  ██", " " * 12 + "claude"],
+        )
+        codes = [code for segs, _base in rows for text, code in segs if text == "██"]
+        self.assertEqual(codes, [CLAUDE_LABELS.accent_sgr] * 5)
+
+    def test_agy_mascot_is_an_arch_of_seven_blocks_on_a_gradient(self) -> None:
+        rows = ui_mod._brand_rows(AGY_LABELS, 30)
+        self.assertEqual(
+            [strip_ansi(emit(segs)) for segs, _base in rows],
+            [" " * 12 + "██████", " " * 12 + "██  ██", " " * 12 + "██  ██", " " * 13 + "agy"],
+        )
+        grid = AGY_LABELS.brand_art
+        # Gradient along the path: bottom-left up, across the top, then down to bottom-right (blue first, red last).
+        path = [grid[2][0], grid[1][0], grid[0][0], grid[0][1], grid[0][2], grid[1][2], grid[2][2]]
+        self.assertEqual(path, ["38;5;33", "38;5;39", "38;5;43", "38;5;41", "38;5;148", "38;5;208", "38;5;196"])
+        self.assertEqual(len(set(path)), 7)
+        codes = [code for segs, _base in rows for text, code in segs if text == "██"]
+        self.assertEqual(sorted(codes), sorted(path))
+
+    def test_art_rows_are_six_columns_wide_before_centring(self) -> None:
+        for labels in (CLAUDE_LABELS, AGY_LABELS):
+            for width in (6, 7, 30):
+                with self.subTest(provider=labels.provider, width=width):
+                    left = (width - 6) // 2
+                    rows = ui_mod._brand_rows(labels, width)
+                    self.assertEqual(len(rows), 4)
+                    for segs, _base in rows[:3]:
+                        plain = strip_ansi(emit(segs))
+                        self.assertEqual(plain[:left], " " * left)
+                        self.assertEqual(display_width(plain[left:]), 6)
+                        self.assertLessEqual(display_width(plain), width)
+                    name = strip_ansi(emit(rows[3][0]))
+                    self.assertEqual(name.index(labels.brand_name), left + (6 - len(labels.brand_name)) // 2)
+
+    def test_no_mascot_without_art_or_six_columns(self) -> None:
+        self.assertEqual(ui_mod._brand_rows(CLAUDE_LABELS, 5), [])
+        self.assertEqual(len(ui_mod._brand_rows(CLAUDE_LABELS, 6)), 4)
+        self.assertEqual(ui_mod._brand_rows(dataclasses.replace(CLAUDE_LABELS, brand_art=()), 30), [])
+        self.assertEqual(ui_mod._brand_rows(UiLabels("x", "Quota", "Run", "Cache"), 30), [])
+
+    def test_mascot_is_drawn_in_the_right_pane_when_there_is_room(self) -> None:
+        for labels, blocks in ((CLAUDE_LABELS, 5), (AGY_LABELS, 7)):
+            with self.subTest(provider=labels.provider):
+                plain = strip_ansi(render_pane("right", pane_state(labels), 30, 30))
+                self.assertEqual(plain.count("██"), blocks)
+                self.assertTrue(any(line.strip() == labels.brand_name for line in plain.split("\n")))
+
+    def test_mascot_is_drawn_in_a_full_screen_frame_with_its_codes(self) -> None:
+        for labels in (CLAUDE_LABELS, AGY_LABELS):
+            with self.subTest(provider=labels.provider):
+                frame = render_screen(sample_state(labels=labels, focus="right"), 120, 35)
+                for row in labels.brand_art:
+                    for code in row:
+                        if code:
+                            self.assertIn(f"\x1b[{code}m██", frame)
+
+    def test_mascot_appears_exactly_when_its_rows_fit_beside_the_quota(self) -> None:
+        # Pane body is rows - 2 (footer). Head and body take 10 rows here; the quota block takes 4 rows plus a gap.
+        for labels, blocks in ((CLAUDE_LABELS, 5), (AGY_LABELS, 7)):
+            bare = dataclasses.replace(labels, brand_name="", brand_art=())
+            with self.subTest(provider=labels.provider):
+                short = render_pane("right", pane_state(labels), 30, 21)
+                self.assertEqual(strip_ansi(short).count("██"), 0)
+                self.assertIn(labels.quota_title, strip_ansi(short))  # the quota block still fits
+                self.assertEqual(short, render_pane("right", pane_state(bare), 30, 21))
+                tall = render_pane("right", pane_state(labels), 30, 22)
+                self.assertEqual(strip_ansi(tall).count("██"), blocks)
+
+    def test_mascot_is_all_or_nothing_and_never_pushes_the_quota_out(self) -> None:
+        for labels, blocks in ((CLAUDE_LABELS, 5), (AGY_LABELS, 7)):
+            bare = dataclasses.replace(labels, brand_name="", brand_art=())
+            drawn = 0
+            for width in (6, 7, 30):
+                for rows in range(1, 41):
+                    with self.subTest(provider=labels.provider, width=width, rows=rows):
+                        frame = render_pane("right", pane_state(labels), width, rows)
+                        assert_frame_fits(self, frame, width, rows)
+                        plain = strip_ansi(frame)
+                        if plain.count("██") == 0:
+                            # No mascot: the frame is exactly what the pane drew before mascots existed.
+                            self.assertEqual(frame, render_pane("right", pane_state(bare), width, rows))
+                            continue
+                        drawn += 1
+                        self.assertEqual(plain.count("██"), blocks)
+                        self.assertTrue(any(line.strip() == labels.brand_name for line in plain.split("\n")))
+                        if labels.quota_title in strip_ansi(render_pane("right", pane_state(bare), width, rows)):
+                            self.assertIn(labels.quota_title, plain)
+            self.assertGreater(drawn, 0)
 
 
 if __name__ == "__main__":

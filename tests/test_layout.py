@@ -22,7 +22,7 @@ from agy_tui.ui import (  # noqa: E402
     render_screen,
     strip_ansi,
 )
-from helpers import RUNNING, conv  # noqa: E402
+from helpers import RUNNING, conv, palette_violations  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
@@ -204,13 +204,12 @@ class PaneRendererTests(unittest.TestCase):
 
     def test_pane_sgr_codes_are_standard(self) -> None:
         for labels in (CLAUDE_LABELS, AGY_LABELS):
-            with self.subTest(provider=labels.provider):
-                frame = render_pane("right", state(pinned=conv("x", "/w", title="t"), labels=labels), 28, 24)
-                for code in ANSI_SGR.findall(frame):
-                    # The provider accent is the one 256-colour code allowed; everything else is 16-colour.
-                    params = code[2:-1].replace(labels.accent_sgr, "")
-                    for value in (int(p) for p in params.split(";") if p):
-                        self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+            for rows in (24, 30):  # 30 rows leaves room for the mascot, so its codes are checked too
+                with self.subTest(provider=labels.provider, rows=rows):
+                    frame = render_pane("right", state(pinned=conv("x", "/w", title="t"), labels=labels), 28, rows)
+                    for code in ANSI_SGR.findall(frame):
+                        # The provider accent and its mascot blocks are the only 256-colour codes allowed.
+                        self.assertEqual(palette_violations(code, labels), [], code)
 
     def test_mouse_status_in_footer_and_top_bar(self) -> None:
         on = strip_ansi(render_screen(state(mouse_enabled=True), 120, 35))

@@ -17,6 +17,7 @@ Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity 
 - **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll. In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
 - **`--gtk` touch host**: a `Vte.Terminal` window with inertial vertical scrolling, horizontal drag for pane borders and tap-to-click; mouse drag-to-select still works.
 - **CJK-safe alignment**: box widths use `unicodedata.east_asian_width`.
+- **Per-provider look**: each provider has its own accent colour (claude orange, agy blue) and a small block mascot in the Right pane when there is room.
 
 ## Requirements
 
@@ -194,7 +195,7 @@ Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` pro
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 621 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 637 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 

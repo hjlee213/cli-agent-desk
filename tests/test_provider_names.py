@@ -186,6 +186,14 @@ class AccentTests(unittest.TestCase):
         self.assertNotEqual(CLAUDE_LABELS.accent_sgr, AGY_LABELS.accent_sgr)
         self.assertNotEqual(CLAUDE_LABELS.accent_tmux, AGY_LABELS.accent_tmux)
 
+    def test_each_provider_has_its_own_mascot(self) -> None:
+        self.assertNotEqual(CLAUDE_LABELS.brand_art, AGY_LABELS.brand_art)
+        self.assertEqual((CLAUDE_LABELS.brand_name, AGY_LABELS.brand_name), ("claude", "agy"))
+        for labels, blocks in ((CLAUDE_LABELS, 5), (AGY_LABELS, 7)):
+            with self.subTest(provider=labels.provider):
+                self.assertEqual(sum(cell != "" for row in labels.brand_art for cell in row), blocks)
+        self.assertEqual(FAKE_LABELS.brand_art, ())  # a provider without art gets no mascot
+
     def test_pane_active_border_takes_the_provider_accent(self) -> None:
         for name in ("claude", "agy"):
             with self.subTest(provider=name), tempfile.TemporaryDirectory() as tmp:

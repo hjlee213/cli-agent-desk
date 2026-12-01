@@ -37,6 +37,8 @@ class UiLabels:
     cache_read: str  # label of the cache-read token row
     accent_sgr: str = "36"  # SGR code(s) for the chrome accent, e.g. "38;5;173"
     accent_tmux: str = "cyan"  # tmux colour name for the active pane border, e.g. "colour173"
+    brand_name: str = ""  # caption under the Right pane mascot, e.g. "claude"
+    brand_art: tuple[tuple[str, ...], ...] = ()  # 3x3 mascot: SGR code per filled 2-column block, "" for an empty cell
 
     @property
     def new_session_title(self) -> str:

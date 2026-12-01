@@ -32,13 +32,20 @@ CLAUDE_TMUX = TmuxNames(
     bin_name="claude-tui",
 )
 
+_ORANGE = "38;5;173"  # Claude orange (256-colour, so it also works under TERM=screen-256color)
 CLAUDE_LABELS = UiLabels(
     provider="claude",
     quota_title="Quota (claude.json)",
     run_status="Run status",
     cache_read="Cache read",
-    accent_sgr="38;5;173",  # Claude orange (256-colour, so it also works under TERM=screen-256color)
+    accent_sgr=_ORANGE,
     accent_tmux="colour173",
+    brand_name="claude",
+    brand_art=(  # an X of five blocks
+        (_ORANGE, "", _ORANGE),
+        ("", _ORANGE, ""),
+        (_ORANGE, "", _ORANGE),
+    ),
 )
 
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "claude.json"

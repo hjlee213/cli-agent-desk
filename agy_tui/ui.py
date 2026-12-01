@@ -7,6 +7,7 @@ so the layout can be checked directly in tests. Colours are the standard
 16-colour SGR codes only (no hardcoded white or black), so light and dark
 terminal themes both stay readable. The one exception is the provider accent (``UiLabels.accent_sgr``),
 a 256-colour code that paints the chrome so each provider's workspace looks different.
+The mascot blocks (``UiLabels.brand_art``) are 256-colour codes too.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ TWO_PANEL_COLS = 60
 RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
 MIN_PANE_WIDTH = 20
 PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
+BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -828,6 +830,23 @@ def _quota_rows(quota: QuotaInfo | None, now: datetime, labels: UiLabels = LABEL
     return rows
 
 
+def _brand_rows(labels: UiLabels, width: int) -> list[Row]:
+    """Provider mascot: three rows of blocks and a dim name under them, centred in ``width``.
+
+    Empty when the provider has no art or the pane is narrower than the art.
+    """
+    if not labels.brand_art or width < BRAND_W:
+        return []
+    left = (width - BRAND_W) // 2
+    rows: list[Row] = [
+        _line([(" " * left, "")] + [("██", code) if code else ("  ", "") for code in cells])
+        for cells in labels.brand_art
+    ]
+    name_left = left + (BRAND_W - display_width(labels.brand_name)) // 2
+    rows.append(_line([(" " * max(0, name_left), ""), (labels.brand_name, DIM)]))
+    return rows
+
+
 def _right_panel(
     state: ViewState,
     width: int,
@@ -881,11 +900,20 @@ def _right_panel(
         labelled.append(("Last turn", last))
         body += [_text(f"{label:<14}{value}") for label, value in labelled]
 
+    # Priority: head and body, then the quota (with a blank row above it), then the mascot. Each block is all or nothing.
     quota = _quota_rows(state.quota, now, state.labels)
-    if quota and len(head) + len(body) + 1 + len(quota) <= height:
-        pad = height - len(head) - len(body) - len(quota)
-        return (head + body + [_text("")] * pad + quota)[:height]
-    return (head + body)[:height]
+    room = height - len(head) - len(body)
+    if quota and room < len(quota) + 1:
+        quota = []  # no room for the quota block, so it is left out
+    bottom = quota
+    brand = _brand_rows(state.labels, width)
+    if brand:
+        mascot = brand + [_text("")] + quota  # 4 rows, a blank separator, then the quota
+        if room >= len(mascot) + (1 if quota else 0):
+            bottom = mascot
+    if not bottom:
+        return (head + body)[:height]
+    return (head + body + [_text("")] * (room - len(bottom)) + bottom)[:height]
 
 
 def _build_panel(name: str, state: ViewState, width: int, height: int, now: datetime, pane: str | None) -> list[Row]:
