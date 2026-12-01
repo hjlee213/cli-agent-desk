@@ -578,6 +578,16 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("--center-runner", new[0][-1])
         self.assertIn(["set-option", "-p", "-t", "%8", "@agy_conv", ""], fake.commands())
 
+    def test_a_new_parked_pane_is_stamped_before_it_is_tied_to_a_conversation(self) -> None:
+        # The right pane sweeps parked conversations on its own clock: a pane that has a conversation but no stamp
+        # would look hidden since the epoch.
+        bridge, fake = self.bridge(workspace_layout(), pane_ids=["%7"])
+        bridge.switch(conv("next", self.workspace), "/x", [])
+        commands = fake.commands()
+        stamp = next(i for i, c in enumerate(commands) if c[:5] == ["set-option", "-p", "-t", "%7", "@agy_last_used"])
+        tie = next(i for i, c in enumerate(commands) if c[:5] == ["set-option", "-p", "-t", "%7", "@agy_conv"])
+        self.assertLess(stamp, tie)
+
     def test_missing_directory_is_replaced_by_home_for_the_new_window(self) -> None:
         bridge, fake = self.bridge(workspace_layout(), pane_ids=["%7"])
         bridge.switch(conv("gone", "/no/such/dir"), "/x", [])

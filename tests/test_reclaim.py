@@ -278,6 +278,12 @@ class ReclaimHiddenTests(unittest.TestCase):
         doomed, _ = self.run_sweep(table, StubProvider(live))
         self.assertEqual(doomed, [])
 
+    def test_a_pane_without_a_stamp_is_still_being_set_up_and_is_left_alone(self) -> None:
+        table = [*layout([]), pane_row("%10", "@5"), pane_row("%11", "@6", conv_id="new")]
+        doomed, fake = self.run_sweep(table, StubProvider({"new": LiveSession(RUN_IDLE, status_since=0.0)}))
+        self.assertEqual(doomed, [])
+        self.assertEqual([c for c in fake.commands() if c[0] == "kill-pane"], [])
+
     def test_a_pane_that_vanished_meanwhile_is_skipped_quietly(self) -> None:
         table = layout([parked(0, "gone", NOW_INT - 3600)])
         doomed, fake = self.run_sweep(table, StubProvider(), vanished=("%10",))

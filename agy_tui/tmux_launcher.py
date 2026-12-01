@@ -984,7 +984,9 @@ def reclaim_hidden(
     opt = tmux.names.opt
     fixed = {pane for pane in (_session_option(tmux, opt(name)) for name in ("center", "left", "right")) if pane}
     main_window = _session_option(tmux, opt("win"))
-    hidden = [pane for pane in _session_panes(tmux) if pane.window_id != main_window and pane.pane_id not in fixed]
+    # A pane without a last_used stamp is still being set up (the right pane sweeps while a switch creates one).
+    hidden = [pane for pane in _session_panes(tmux)
+              if pane.window_id != main_window and pane.pane_id not in fixed and pane.last_used > 0]
     if not hidden:
         return []
     live = provider.live_states()
@@ -1097,8 +1099,8 @@ class TmuxBridge:
         pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", bg_name, "-c", cwd,
                                 "-P", "-F", "#{pane_id}",
                                 center_command(conv_id, cwd, provider=self.provider, socket=self.tmux.socket))
-        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("conv"), conv_id or "")
         self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
+        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("conv"), conv_id or "")
         _configure_center_pane(self.tmux, pane_id)
         return pane_id
 
