@@ -40,6 +40,8 @@ AGY_LABELS = UiLabels(
     quota_title="Quota (agy.json)",
     run_status="Run status",
     cache_read="Cache read",
+    accent_sgr="38;5;39",  # blue
+    accent_tmux="colour39",
 )
 
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"

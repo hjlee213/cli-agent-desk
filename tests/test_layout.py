@@ -11,6 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agy_tui.data import ALL_WORKSPACES, ContextStats, QuotaInfo, TranscriptMessage  # noqa: E402
+from agy_tui.providers.agy import AGY_LABELS  # noqa: E402
+from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
 from agy_tui.ui import (  # noqa: E402
     ViewState,
     compute_geometry,
@@ -201,10 +203,14 @@ class PaneRendererTests(unittest.TestCase):
         self.assertNotIn("auto-refresh", strip_ansi(render_pane("left", state(), 32, 30)))
 
     def test_pane_sgr_codes_are_standard(self) -> None:
-        frame = render_pane("right", state(pinned=conv("x", "/w", title="t")), 28, 24)
-        for code in ANSI_SGR.findall(frame):
-            for value in (int(p) for p in code[2:-1].split(";") if p):
-                self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+        for labels in (CLAUDE_LABELS, AGY_LABELS):
+            with self.subTest(provider=labels.provider):
+                frame = render_pane("right", state(pinned=conv("x", "/w", title="t"), labels=labels), 28, 24)
+                for code in ANSI_SGR.findall(frame):
+                    # The provider accent is the one 256-colour code allowed; everything else is 16-colour.
+                    params = code[2:-1].replace(labels.accent_sgr, "")
+                    for value in (int(p) for p in params.split(";") if p):
+                        self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
 
     def test_mouse_status_in_footer_and_top_bar(self) -> None:
         on = strip_ansi(render_screen(state(mouse_enabled=True), 120, 35))

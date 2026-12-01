@@ -19,6 +19,8 @@ from agy_tui.data import (  # noqa: E402
     QuotaInfo,
     TranscriptMessage,
 )
+from agy_tui.providers.agy import AGY_LABELS  # noqa: E402
+from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
 from agy_tui.ui import (  # noqa: E402
     ViewState,
     char_width,
@@ -197,11 +199,33 @@ class FrameGeometryTests(unittest.TestCase):
         self.assertIn("Quota (agy.json)", strip_ansi(frame))
 
     def test_sgr_codes_only_use_standard_16_colour_palette(self) -> None:
-        frame = render_screen(sample_state(focus="right"), 120, 35)
-        for code in ANSI_SGR.findall(frame):
-            params = [int(p) for p in code[2:-1].split(";") if p]
-            for value in params:
-                self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+        for labels in (CLAUDE_LABELS, AGY_LABELS):
+            with self.subTest(provider=labels.provider):
+                frame = render_screen(sample_state(focus="right", labels=labels), 120, 35)
+                for code in ANSI_SGR.findall(frame):
+                    # The provider accent is the one 256-colour code allowed; everything else is 16-colour.
+                    params = code[2:-1].replace(labels.accent_sgr, "")
+                    for value in (int(p) for p in params.split(";") if p):
+                        self.assertIn(value, {0, 1, 2, 7, 31, 32, 33, 34, 35, 36}, code)
+
+    def test_provider_accent_colours_the_chrome(self) -> None:
+        claude = render_screen(sample_state(labels=CLAUDE_LABELS), 120, 35)
+        agy = render_screen(sample_state(labels=AGY_LABELS), 120, 35)
+        self.assertIn("\x1b[38;5;173m", claude)  # the [▼] pill and the focus rule
+        self.assertIn("\x1b[1;38;5;173m", claude)  # BOLD joined with the accent, as the Agent: prefix
+        self.assertNotIn("38;5;39", claude)
+        self.assertIn("\x1b[38;5;39m", agy)
+        self.assertNotIn("38;5;173", agy)
+        # Same layout: the provider wording differs, so compare line count and column widths rather than the text.
+        widths = [[display_width(line) for line in strip_ansi(frame).split("\n")] for frame in (claude, agy)]
+        self.assertEqual(widths[0], widths[1])
+        for frame in (claude, agy):
+            for code in ANSI_SGR.findall(frame):
+                self.assertNotIn("36", code[2:-1].split(";"), code)  # the old CYAN no longer paints chrome
+
+    def test_accent_combines_with_reverse_on_the_selected_row(self) -> None:
+        frame = render_screen(sample_state(labels=CLAUDE_LABELS, selected=0), 120, 35)
+        self.assertIn("\x1b[7;38;5;173m+ New Conversation", frame)
 
     def test_selection_is_reverse_video(self) -> None:
         state = sample_state(conversations=[conv("solo", "/w/a", title="Only one")], selected=1)

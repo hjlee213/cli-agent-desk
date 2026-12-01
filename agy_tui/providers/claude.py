@@ -37,6 +37,8 @@ CLAUDE_LABELS = UiLabels(
     quota_title="Quota (claude.json)",
     run_status="Run status",
     cache_read="Cache read",
+    accent_sgr="38;5;173",  # Claude orange (256-colour, so it also works under TERM=screen-256color)
+    accent_tmux="colour173",
 )
 
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "claude.json"

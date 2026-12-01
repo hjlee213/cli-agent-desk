@@ -35,6 +35,8 @@ class UiLabels:
     quota_title: str  # heading of the quota block in the Right pane
     run_status: str  # label before RUNNING / IDLE
     cache_read: str  # label of the cache-read token row
+    accent_sgr: str = "36"  # SGR code(s) for the chrome accent, e.g. "38;5;173"
+    accent_tmux: str = "cyan"  # tmux colour name for the active pane border, e.g. "colour173"
 
     @property
     def new_session_title(self) -> str:

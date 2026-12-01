@@ -5,7 +5,8 @@ result, so a click can never land on a different region than the one drawn.
 Frames are plain text with ``\\n`` separators and never touch the terminal,
 so the layout can be checked directly in tests. Colours are the standard
 16-colour SGR codes only (no hardcoded white or black), so light and dark
-terminal themes both stay readable.
+terminal themes both stay readable. The one exception is the provider accent (``UiLabels.accent_sgr``),
+a 256-colour code that paints the chrome so each provider's workspace looks different.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ REVERSE = "7"
 RED = "31"
 GREEN = "32"
 YELLOW = "33"
-CYAN = "36"
+CYAN = "36"  # no longer used for chrome; the accent comes from ``ViewState.labels.accent_sgr``
 
 RESET = "\x1b[0m"
 ELLIPSIS = "…"
@@ -605,31 +606,33 @@ def _add_box_rows(state: ViewState, width: int, room: int) -> list[Row]:
     if box_h == 0 or width < 4:
         return []
     inner = width - 2
+    accent = state.labels.accent_sgr
 
     def boxed(text: str, codes: str = "") -> Row:
-        return _line([(VLINE, CYAN), (pad_width(text, inner), codes), (VLINE, CYAN)])
+        return _line([(VLINE, accent), (pad_width(text, inner), codes), (VLINE, accent)])
 
-    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", CYAN)]
+    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", accent)]
     if box_h >= 4:
         rows.append(boxed("Add workspace path:", BOLD))
     rows.append(boxed("> " + _tail_fit(state.workspace_input, max(0, inner - 3)) + "_"))
     if box_h >= 5:
         rows.append(boxed("Tab complete · Enter save", DIM))
-    rows.append(_text("└" + HLINE * inner + "┘", CYAN))
+    rows.append(_text("└" + HLINE * inner + "┘", accent))
     return rows
 
 
 def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base: str) -> Row:
+    accent = state.labels.accent_sgr
     highlighted = bool(base)
     if entry.kind == "workspace":
         mark = "● " if entry.value == state.workspace else "  "
         suffix = " *" if entry.value in state.added_workspaces else ""
         text, codes = pad_width(mark + entry.label + suffix, inner), ""
     elif entry.kind in ("add", "back"):
-        text, codes = pad_width(entry.label, inner), "" if highlighted else CYAN
+        text, codes = pad_width(entry.label, inner), "" if highlighted else accent
     else:  # hidden_menu and hidden_ws are indented under the list
         text, codes = pad_width("  " + entry.label, inner), DIM
-    return _line([(VLINE, CYAN), (text, codes), (VLINE, CYAN)], base)
+    return _line([(VLINE, accent), (text, codes), (VLINE, accent)], base)
 
 
 def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
@@ -646,20 +649,22 @@ def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
     offset = list_window(cursor, state.dropdown_offset, visible, len(entries))
     state.dropdown_offset = offset
     inner = width - 2
-    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", CYAN)]
+    accent = state.labels.accent_sgr
+    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", accent)]
     for index in range(offset, offset + visible):
         base = REVERSE if index == cursor else ""
         rows.append(_dropdown_entry_row(state, entries[index], inner, base))
-    rows.append(_text("└" + HLINE * inner + "┘", CYAN))
+    rows.append(_text("└" + HLINE * inner + "┘", accent))
     return rows
 
 
 def _left_panel(state: ViewState, width: int, height: int, now: datetime, collapse_pill: bool = False) -> list[Row]:
     items = visible_items(state)
     selected = clamp_selection(state)
-    button_segs = [("Workspace: ", BOLD), (workspace_label(state.workspace), BOLD), (" [▼]", CYAN)]
+    accent = state.labels.accent_sgr
+    button_segs = [("Workspace: ", BOLD), (workspace_label(state.workspace), BOLD), (" [▼]", accent)]
     if collapse_pill:
-        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, CYAN))
+        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, accent))
         button = (button[0], REVERSE if state.dropdown_open else "")
     else:
         button = ([(text, codes) for text, codes in button_segs], REVERSE if state.dropdown_open else "")
@@ -671,9 +676,9 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         _text("all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace, DIM),
     ]
     if state.search_mode:
-        header.append(_line([("/ ", CYAN), (state.query + "_", "")]))
+        header.append(_line([("/ ", accent), (state.query + "_", "")]))
     else:
-        header.append(_text(HLINE * width, CYAN if state.focus == "list" else DIM))
+        header.append(_text(HLINE * width, accent if state.focus == "list" else DIM))
     header = header[:height]
     room = height - len(header)
     if room <= 0:
@@ -689,7 +694,7 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         item = items[index]
         base = REVERSE if index == selected else ""
         if item is None:
-            rows.append(_line([("+ New Conversation", CYAN)], base))
+            rows.append(_line([("+ New Conversation", accent)], base))
             rows.append(_line([(f"  in {target}", DIM)], base))
             continue
         dot, dot_codes = ("●", GREEN) if item.is_running else ("○", DIM)
@@ -701,7 +706,8 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
 
 def _new_session_rows(state: ViewState, width: int, rule_codes: str) -> list[Row]:
     target = target_workspace(state)
-    rows = [_text(state.labels.new_session_title, _join_codes(BOLD, CYAN)), _text(HLINE * width, rule_codes), _text("")]
+    accent = state.labels.accent_sgr
+    rows = [_text(state.labels.new_session_title, _join_codes(BOLD, accent)), _text(HLINE * width, rule_codes), _text("")]
     rows += [_text(line) for line in wrap_width(f"Workspace: {target}", width)]
     rows.append(_text(""))
     rows += [
@@ -728,13 +734,13 @@ def _prefixed_rows(text: str, prefix: str, codes: str, width: int) -> list[Row]:
     return rows
 
 
-def _transcript_rows(messages: list[TranscriptMessage], width: int) -> list[Row]:
+def _transcript_rows(messages: list[TranscriptMessage], width: int, accent: str) -> list[Row]:
     rows: list[Row] = []
     for message in messages:
         if message.role == "user":
             rows += _prefixed_rows(message.text, "You: ", BOLD, width)
         elif message.role == "assistant":
-            rows += _prefixed_rows(message.text, "Agent: ", _join_codes(BOLD, CYAN), width)
+            rows += _prefixed_rows(message.text, "Agent: ", _join_codes(BOLD, accent), width)
         if message.tool_names:
             rows.append(_text(f"[tools: {', '.join(message.tool_names)}]", DIM))
         rows.append(_text(""))
@@ -743,7 +749,8 @@ def _transcript_rows(messages: list[TranscriptMessage], width: int) -> list[Row]
 
 def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> list[Row]:
     item = selected_item(state)
-    rule_codes = CYAN if state.focus == "center" else DIM
+    accent = state.labels.accent_sgr
+    rule_codes = accent if state.focus == "center" else DIM
     if item is None:
         return _new_session_rows(state, width, rule_codes)[:height]
 
@@ -767,7 +774,7 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> l
     elif not messages:
         lines = [_text("(transcript has no readable messages yet)", DIM)]
     else:
-        lines = _transcript_rows(messages, width)
+        lines = _transcript_rows(messages, width, accent)
 
     content_h = max(0, height - len(header) - 1)
     back = min(max(0, state.transcript_scroll), max(0, len(lines) - content_h))
@@ -830,9 +837,10 @@ def _right_panel(
     empty_text: str = "No conversation selected. Pick one to see its context.",
     collapse_pill: bool = False,
 ) -> list[Row]:
-    rule_codes = CYAN if state.focus == "right" else DIM
+    accent = state.labels.accent_sgr
+    rule_codes = accent if state.focus == "right" else DIM
     title: Row = (
-        _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, CYAN))
+        _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, accent))
         if collapse_pill
         else _text("Context Monitor", BOLD)
     )

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,8 +26,9 @@ from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
 from agy_tui.layout_store import default_layout_path  # noqa: E402
 from agy_tui.models import ContextStats, QuotaInfo  # noqa: E402
 from agy_tui.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
-from agy_tui.providers.agy import AGY_TMUX  # noqa: E402
+from agy_tui.providers.agy import AGY_LABELS, AGY_TMUX  # noqa: E402
 from agy_tui.providers.base import TmuxNames, UiLabels  # noqa: E402
+from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
 from agy_tui.ui import ViewState  # noqa: E402
 from agy_tui.workspace_store import default_workspaces_path  # noqa: E402
 
@@ -179,10 +181,30 @@ class TmuxNameTests(unittest.TestCase):
         self.assertEqual(recorder.calls[-1], ["tmux", "-L", "fake-sock", "has-session", "-t", "fake-desk"])
 
 
+class AccentTests(unittest.TestCase):
+    def test_each_provider_has_its_own_accent(self) -> None:
+        self.assertNotEqual(CLAUDE_LABELS.accent_sgr, AGY_LABELS.accent_sgr)
+        self.assertNotEqual(CLAUDE_LABELS.accent_tmux, AGY_LABELS.accent_tmux)
+
+    def test_pane_active_border_takes_the_provider_accent(self) -> None:
+        for name in ("claude", "agy"):
+            with self.subTest(provider=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                provider = get_provider(name)
+                recorder = Recorder()
+                tmux = tl.Tmux(runner=recorder.runner, names=FAKE_TMUX)
+                with mock.patch.object(tl, "load_conversations", side_effect=lambda *a, **k: list(CONVS)):
+                    tl.create_workspace(tmux, 120, 35, "abcdef12-0000", "/w/one", root / "active.json", 15,
+                                        root / "layout.json", root / "workspaces.json", provider=provider)
+                self.assertIn(
+                    ["tmux", "-L", FAKE_TMUX.socket, "set-option", "-w", "-t", FAKE_TMUX.session,
+                     "pane-active-border-style", f"fg={provider.labels.accent_tmux}"],
+                    recorder.calls,
+                )
+
+
 class LeakTests(unittest.TestCase):
     def setUp(self) -> None:
-        import tempfile
-
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)

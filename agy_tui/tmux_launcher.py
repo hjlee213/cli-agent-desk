@@ -555,7 +555,7 @@ def create_workspace(
         tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
         tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", "fg=cyan")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={provider.labels.accent_tmux}")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
