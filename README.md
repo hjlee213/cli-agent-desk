@@ -200,4 +200,4 @@ Last run: 667 tests, all passing (Python 3.14, tmux 3.8). The tmux integration t
 
 ## License
 
-This repository has no LICENSE file. See [agy-tui](https://github.com/hjlee213/agy-tui) for the upstream terms.
+MIT, see [LICENSE](LICENSE).

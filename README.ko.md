@@ -200,4 +200,4 @@ python3 -m unittest discover -s tests -q
 
 ## 라이선스
 
-이 저장소에는 LICENSE 파일이 없습니다. 업스트림 조건은 [agy-tui](https://github.com/hjlee213/agy-tui)를 참고하세요.
+MIT. [LICENSE](LICENSE)를 참고하세요.
