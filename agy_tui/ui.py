@@ -83,6 +83,7 @@ class ViewState:
     workspace_index: int = 0
     selected: int = 0
     list_offset: int = 0
+    list_follow: bool = True  # False after a wheel scroll: the list view moves on its own while the focus stays put
     transcript_scroll: int = 0
     focus: str = "list"  # list | center | right
     query: str = ""
@@ -688,7 +689,10 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
 
     # Each item takes two rows (title line + meta line), so scroll in item units.
     visible = max(1, room // 2)
-    offset = list_window(selected, state.list_offset, visible, len(items))
+    if state.list_follow:
+        offset = list_window(selected, state.list_offset, visible, len(items))
+    else:
+        offset = min(max(0, state.list_offset), max(0, len(items) - visible))
     state.list_offset = offset
     target = workspace_label(target_workspace(state))
     rows: list[Row] = []
@@ -702,7 +706,7 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         dot, dot_codes = ("●", GREEN) if item.is_running else ("○", DIM)
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, "")], base))
         age = relative_time(item.last_modified_time, now)
-        rows.append(_line([(f"  {age} · {item.step_count} steps", DIM)], base))
+        rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", DIM)], base))
     return header + rows
 
 

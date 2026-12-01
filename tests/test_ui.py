@@ -297,6 +297,13 @@ class RenderHotPathTests(unittest.TestCase):
         self.assertEqual(spy.call_count, 1)
         self.assertEqual(item.conversation_id, "b")
 
+    def test_list_rows_name_the_workspace_instead_of_the_step_count(self) -> None:
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        state = ViewState(conversations=[conv("a", "/w/alpha", title="A", step_count=7)], now=now)
+        plain = strip_ansi(render_pane("left", state, 40, 20))
+        self.assertIn("· alpha", plain)
+        self.assertNotIn("steps", plain)
+
     def test_wrap_width_matches_the_original_algorithm(self) -> None:
         rng = random.Random(7)
         alphabet = "ab  c漢字\n"

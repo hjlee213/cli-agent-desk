@@ -129,15 +129,35 @@ class StandaloneMouseTests(Harness):
         self.assertEqual(args, [])
         self.assertEqual(workspace, str(Path.home()))
 
-    def test_wheel_moves_selection_in_list_and_scrolls_transcript_in_centre(self) -> None:
+    def test_wheel_scrolls_the_list_view_and_the_transcript_in_centre(self) -> None:
+        self.app.state.conversations = [conv(f"c{n}", "/w/one") for n in range(30)]
+        self.render()
         self.wheel(2, 10, up=False)
-        self.assertEqual(self.app.state.selected, 1)
+        self.render()
+        self.assertEqual(self.app.state.list_offset, 1)
+        self.assertEqual(self.app.state.selected, 0)  # the wheel moves the view, not the focus
         self.wheel(2, 10, up=True)
-        self.assertEqual(self.app.state.selected, 0)
+        self.wheel(2, 10, up=True)
+        self.render()
+        self.assertEqual(self.app.state.list_offset, 0)
         self.wheel(40, 10, up=True)
         self.assertEqual(self.app.state.transcript_scroll, app_mod.WHEEL_LINES)
         self.wheel(40, 10, up=False)
         self.assertEqual(self.app.state.transcript_scroll, 0)
+
+    def test_wheel_stops_at_the_end_and_a_key_brings_the_focus_back_into_view(self) -> None:
+        self.app.state.conversations = [conv(f"c{n}", "/w/one") for n in range(30)]
+        self.render()
+        for _ in range(100):
+            self.wheel(2, 10, up=False)
+        self.render()
+        end = self.app.state.list_offset
+        self.assertEqual(end, 31 - (ROWS - 1 - 3) // 2)  # New + 30 items, as many rows as fit
+        self.assertEqual(self.app.state.selected, 0)
+        self.app._handle_key("j")
+        self.render()
+        self.assertEqual(self.app.state.selected, 1)
+        self.assertEqual(self.app.state.list_offset, 1)  # the view followed the focus again
 
     def test_top_bar_click_refreshes(self) -> None:
         self.click(10, 0)

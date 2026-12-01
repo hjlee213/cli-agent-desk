@@ -689,11 +689,17 @@ class App:
 
     def _move_selection(self, step: int) -> None:
         state = self.state
+        state.list_follow = True
         count = len(visible_items(state))
         new = min(max(0, state.selected + step), count - 1)
         if new != state.selected:
             state.selected = new
             state.transcript_scroll = 0
+
+    def _scroll_list(self, step: int) -> None:
+        """Wheel over the list: move the view only; the focus stays on its conversation."""
+        self.state.list_follow = False
+        self.state.list_offset = max(0, self.state.list_offset + step)
 
     def _scroll_transcript(self, lines: int) -> None:
         self.state.transcript_scroll = max(0, self.state.transcript_scroll + lines)
@@ -706,6 +712,7 @@ class App:
         state.workspace_index = (state.workspace_index + step) % count
         state.selected = 0
         state.list_offset = 0
+        state.list_follow = True
         state.transcript_scroll = 0
 
     def _set_query(self, query: str) -> None:
@@ -713,6 +720,7 @@ class App:
         state.query = query
         state.selected = 0
         state.list_offset = 0
+        state.list_follow = True
         state.transcript_scroll = 0
 
     def _open_dropdown(self) -> None:
@@ -747,6 +755,7 @@ class App:
         self._close_dropdown()
         state.selected = 0
         state.list_offset = 0
+        state.list_follow = True
         state.transcript_scroll = 0
 
     def _activate_dropdown_entry(self, index: int) -> None:
@@ -815,6 +824,7 @@ class App:
         if select is not None or state.workspace != previous:
             state.selected = 0
             state.list_offset = 0
+            state.list_follow = True
             state.transcript_scroll = 0
         return True
 
@@ -1102,6 +1112,7 @@ class App:
     def _click_item(self, index: int) -> None:
         state = self.state
         state.focus = "list"
+        state.list_follow = True
         state.selected = index
         state.transcript_scroll = 0
         if self.mode == "left" and index == 0:
@@ -1125,7 +1136,7 @@ class App:
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)
         elif kind in ("item", "list_header", "list_blank", "button") and self.mode != "right":
-            self._move_selection(step)
+            self._scroll_list(step)
 
     # ----- launching -------------------------------------------------------
 
