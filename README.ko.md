@@ -54,7 +54,7 @@ ln -sfn "$(pwd)/bin/desk-claude" ~/.local/bin/desk-claude
 Type=Application
 Name=Claude Desk
 Exec=/home/you/.local/bin/desk-claude --gtk --title "Claude Desk" --wm-class desk-claude
-Icon=/path/to/desk-claude/assets/desk-claude.svg
+Icon=/path/to/cli-agent-desk/assets/desk-claude.svg
 ```
 
 `assets/desk-claude.svg`는 런처 아이콘입니다. GTK 창의 기본 아이콘 이름은 `desk-claude`입니다. `mkdir -p ~/.local/share/icons && cp assets/desk-claude.svg ~/.local/share/icons/`로 설치하면 `--gtk` 창과 독이 이름으로 아이콘을 찾습니다.
@@ -65,6 +65,7 @@ Icon=/path/to/desk-claude/assets/desk-claude.svg
 
 ```bash
 ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy
+cp assets/desk-agy.svg ~/.local/share/icons/   # --gtk 창과 독에서 쓰는 아이콘
 ```
 
 - **별도 워크스페이스**: `desk-agy`는 자체 tmux 소켓 `cli-agent-desk-agy`, 세션 `agy-desk`, 캐시/설정 디렉터리를 쓰므로 `desk-claude`와 함께 실행할 수 있습니다. `desk-agy --kill`은 agy 워크스페이스만 중지합니다. 오른쪽 패널에는 agy의 파란 강조색과 아치 마스코트가 나옵니다.
@@ -141,7 +142,7 @@ desk-claude --install-statusline     # ~/.claude/settings.json (또는 $CLAUDE_C
 desk-agy --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 ```
 
-`{"statusLine": {"type": "command", "command": "python3 /path/to/desk-claude/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
+`{"statusLine": {"type": "command", "command": "python3 /path/to/cli-agent-desk/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
 
 훅은 상태 줄로 모델 이름을 출력하고 캐시를 원자적으로 다시 씁니다. 사용량 수치가 없으면 마지막 캐시를 그대로 둡니다. Claude Code는 statusLine에 `rate_limits`를 claude.ai Pro, Max, Ultra 구독자에게만, 그리고 첫 API 응답 이후에만 전달합니다. API 키로 로그인하면 이 파일은 만들어지지 않습니다.
 

@@ -54,7 +54,7 @@ Desktop entry, for example `~/.local/share/applications/desk-claude.desktop`:
 Type=Application
 Name=Claude Desk
 Exec=/home/you/.local/bin/desk-claude --gtk --title "Claude Desk" --wm-class desk-claude
-Icon=/path/to/desk-claude/assets/desk-claude.svg
+Icon=/path/to/cli-agent-desk/assets/desk-claude.svg
 ```
 
 `assets/desk-claude.svg` is the launcher icon. The GTK window's default icon name is `desk-claude`: install it with `mkdir -p ~/.local/share/icons && cp assets/desk-claude.svg ~/.local/share/icons/` so `--gtk` windows and the dock find it by name.
@@ -65,6 +65,7 @@ The same code drives the **Google Antigravity CLI (`agy`)**. `bin/desk-agy` is t
 
 ```bash
 ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy
+cp assets/desk-agy.svg ~/.local/share/icons/   # icon for --gtk windows and the dock
 ```
 
 - **Separate workspace**: `desk-agy` uses its own tmux socket `cli-agent-desk-agy`, session `agy-desk`, cache and config directories, so it runs alongside `desk-claude`. `desk-agy --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
@@ -141,7 +142,7 @@ desk-claude --install-statusline     # for ~/.claude/settings.json (or $CLAUDE_C
 desk-agy --install-statusline        # for ~/.gemini/antigravity-cli/settings.json
 ```
 
-It prints a `statusLine` entry such as `{"statusLine": {"type": "command", "command": "python3 /path/to/desk-claude/bin/statusline-usage claude"}}` for you to merge into the settings. It never edits the settings itself. If the file already has a `statusLine`, it shows that entry, leaves it untouched and prints the command to run from it. Then restart the CLI and let it finish one response.
+It prints a `statusLine` entry such as `{"statusLine": {"type": "command", "command": "python3 /path/to/cli-agent-desk/bin/statusline-usage claude"}}` for you to merge into the settings. It never edits the settings itself. If the file already has a `statusLine`, it shows that entry, leaves it untouched and prints the command to run from it. Then restart the CLI and let it finish one response.
 
 The hook prints the model name as the status line and rewrites the cache atomically. Without quota figures it leaves the last cache in place. Claude Code gives statusLine `rate_limits` only to claude.ai Pro, Max and Ultra subscribers, and only after the first API response; with an API key the file is never written.
 
