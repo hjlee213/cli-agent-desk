@@ -45,7 +45,14 @@ mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/desk-claude" ~/.local/bin/desk-claude
 ```
 
-`~/.local/bin`을 `PATH`에 추가한 뒤 `desk-claude`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 Termux 인터프리터이므로 다른 환경에서는 `#!/usr/bin/env python3`으로 바꾸거나, 체크아웃 안에서 `python3 -m cli_agent_desk --provider claude`를 실행하세요.
+`~/.local/bin`을 `PATH`에 추가한 뒤 `desk-claude`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 `#!/usr/bin/env python3`이며, 체크아웃 안에서 `python3 -m cli_agent_desk --provider claude`로 실행해도 됩니다.
+
+**Termux.** Android에는 `/usr/bin/env`가 없고, Termux는 termux-exec가 로드된 동안에만 이 경로를 풀어 줍니다. 일반 Termux 셸에서는 로드돼 있지만 X11 데스크톱 세션이나 거기서 띄운 런처에서는 아닐 수 있습니다. 그런 환경에서는 심볼릭 링크 대신 작은 래퍼를 설치하세요.
+
+```bash
+printf '#!%s/bin/sh\nexec %s/bin/python3 %s "$@"\n' "$PREFIX" "$PREFIX" "$(pwd)/bin/desk-claude" > ~/.local/bin/desk-claude
+chmod +x ~/.local/bin/desk-claude
+```
 
 데스크톱 항목 예시(`~/.local/share/applications/desk-claude.desktop`):
 
@@ -64,7 +71,7 @@ Icon=/path/to/cli-agent-desk/assets/desk-claude.svg
 같은 코드로 **Google Antigravity CLI(`agy`)** 도 구동합니다. `bin/desk-agy`는 agy용 래퍼(`--provider agy`, 기본값)이므로 `desk-claude` 옆에 설치하세요.
 
 ```bash
-ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy
+ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy   # Termux: 위의 래퍼를 bin/desk-agy 로
 cp assets/desk-agy.svg ~/.local/share/icons/   # --gtk 창과 독에서 쓰는 아이콘
 ```
 

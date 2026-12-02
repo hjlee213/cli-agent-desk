@@ -45,7 +45,14 @@ mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/desk-claude" ~/.local/bin/desk-claude
 ```
 
-Put `~/.local/bin` in `PATH`, then run `desk-claude`. The wrapper runs the checkout directly and passes `--provider claude`. Its first line is the Termux interpreter; elsewhere, change it to `#!/usr/bin/env python3`, or run `python3 -m cli_agent_desk --provider claude` from the checkout.
+Put `~/.local/bin` in `PATH`, then run `desk-claude`. The wrapper runs the checkout directly and passes `--provider claude`. It starts with `#!/usr/bin/env python3`; you can also run `python3 -m cli_agent_desk --provider claude` from the checkout.
+
+**Termux.** Android has no `/usr/bin/env`; Termux only resolves it while termux-exec is loaded, which is true in a normal Termux shell but not always in an X11 desktop session or a launcher it starts. To be safe there, install a small wrapper instead of the symlink:
+
+```bash
+printf '#!%s/bin/sh\nexec %s/bin/python3 %s "$@"\n' "$PREFIX" "$PREFIX" "$(pwd)/bin/desk-claude" > ~/.local/bin/desk-claude
+chmod +x ~/.local/bin/desk-claude
+```
 
 Desktop entry, for example `~/.local/share/applications/desk-claude.desktop`:
 
@@ -64,7 +71,7 @@ Icon=/path/to/cli-agent-desk/assets/desk-claude.svg
 The same code drives the **Google Antigravity CLI (`agy`)**. `bin/desk-agy` is the agy wrapper (`--provider agy`, the default), so install it next to `desk-claude`:
 
 ```bash
-ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy
+ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy   # Termux: the wrapper above, with bin/desk-agy
 cp assets/desk-agy.svg ~/.local/share/icons/   # icon for --gtk windows and the dock
 ```
 

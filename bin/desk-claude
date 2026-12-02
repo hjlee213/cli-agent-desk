@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/python3
+#!/usr/bin/env python3
 """``desk-claude``: shim for ``cli-agent-desk --provider claude``, run straight from the project checkout."""
 
 import sys

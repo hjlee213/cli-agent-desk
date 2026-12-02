@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/python3
+#!/usr/bin/env python3
 """Run cli-agent-desk straight from the project checkout (no install step); pick the agent with ``--provider``."""
 
 import sys

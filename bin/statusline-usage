@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/python3
+#!/usr/bin/env python3
 """statusLine hook for Claude Code (``claude``) or the agy CLI (``agy``): writes the quota cache the Right pane reads."""
 
 import sys
