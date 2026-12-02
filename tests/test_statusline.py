@@ -16,10 +16,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import statusline  # noqa: E402
-from agy_tui.__main__ import main  # noqa: E402
-from agy_tui.providers.agy import load_quota as load_agy_quota  # noqa: E402
-from agy_tui.providers.claude import load_quota as load_claude_quota  # noqa: E402
+from cli_agent_desk import statusline  # noqa: E402
+from cli_agent_desk.__main__ import main  # noqa: E402
+from cli_agent_desk.providers.agy import load_quota as load_agy_quota  # noqa: E402
+from cli_agent_desk.providers.claude import load_quota as load_claude_quota  # noqa: E402
 
 NOW = 1_800_000_000
 CLAUDE_PAYLOAD = {

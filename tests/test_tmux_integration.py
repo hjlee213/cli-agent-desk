@@ -21,9 +21,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.active_state import read_active_state  # noqa: E402
-from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, LiveSession  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.active_state import read_active_state  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, LiveSession  # noqa: E402
 from helpers import conv  # noqa: E402
 
 

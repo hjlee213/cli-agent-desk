@@ -1,4 +1,4 @@
-"""Unit tests for the pure-Python touch controller and config helpers in agy_tui.gtk_host."""
+"""Unit tests for the pure-Python touch controller and config helpers in cli_agent_desk.gtk_host."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import gtk_host as gh  # noqa: E402
+from cli_agent_desk import gtk_host as gh  # noqa: E402
 
 
 class CoordinateAndSgrTests(unittest.TestCase):

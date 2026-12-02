@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 
 BIN = Path(__file__).resolve().parent.parent / "bin" / "agy-tui"
 

@@ -13,17 +13,17 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import ui as ui_mod  # noqa: E402
-from agy_tui.data import (  # noqa: E402
+from cli_agent_desk import ui as ui_mod  # noqa: E402
+from cli_agent_desk.data import (  # noqa: E402
     ALL_WORKSPACES,
     ContextStats,
     QuotaInfo,
     TranscriptMessage,
 )
-from agy_tui.providers.agy import AGY_LABELS  # noqa: E402
-from agy_tui.providers.base import UiLabels  # noqa: E402
-from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
-from agy_tui.ui import (  # noqa: E402
+from cli_agent_desk.providers.agy import AGY_LABELS  # noqa: E402
+from cli_agent_desk.providers.base import UiLabels  # noqa: E402
+from cli_agent_desk.providers.claude import CLAUDE_LABELS  # noqa: E402
+from cli_agent_desk.ui import (  # noqa: E402
     ViewState,
     char_width,
     display_width,

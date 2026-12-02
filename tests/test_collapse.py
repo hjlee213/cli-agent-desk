@@ -13,12 +13,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.app import App  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES  # noqa: E402
-from agy_tui.keys import incomplete_tail, tokenize_keys  # noqa: E402
-from agy_tui.ui import (  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.app import App  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES  # noqa: E402
+from cli_agent_desk.keys import incomplete_tail, tokenize_keys  # noqa: E402
+from cli_agent_desk.ui import (  # noqa: E402
     ViewState,
     compute_geometry,
     display_width,
@@ -47,7 +47,7 @@ class FunctionKeyTests(unittest.TestCase):
         self.assertEqual(tokenize_keys("\x1b1\x1b2\x1b0"), ["alt_1", "alt_2", "alt_0"])
 
     def test_function_keys_mix_with_text_and_mouse(self) -> None:
-        from agy_tui.keys import MouseEvent
+        from cli_agent_desk.keys import MouseEvent
 
         keys = tokenize_keys("j\x1b[12~\x1b[<0;3;4Mk\x1b1x")
         self.assertEqual(keys[0], "j")
@@ -279,13 +279,13 @@ class AppTmuxRoutingTests(unittest.TestCase):
 
 
 def _click(col: int, row: int):
-    from agy_tui.keys import MouseEvent
+    from cli_agent_desk.keys import MouseEvent
 
     return MouseEvent(0, col, row, True)
 
 
 def _pane_click(app: App, x: int, y: int):
-    from agy_tui.keys import MouseEvent
+    from cli_agent_desk.keys import MouseEvent
 
     return MouseEvent(0, x + 1, y + 1, True)
 

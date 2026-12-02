@@ -40,7 +40,7 @@ mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
 ```
 
-Put `~/.local/bin` in `PATH`, then run `claude-tui`. The wrapper runs the checkout directly and passes `--provider claude`. Its first line is the Termux interpreter; elsewhere, change it to `#!/usr/bin/env python3`, or run `python3 -m agy_tui --provider claude` from the checkout.
+Put `~/.local/bin` in `PATH`, then run `claude-tui`. The wrapper runs the checkout directly and passes `--provider claude`. Its first line is the Termux interpreter; elsewhere, change it to `#!/usr/bin/env python3`, or run `python3 -m cli_agent_desk --provider claude` from the checkout.
 
 Desktop entry, for example `~/.local/share/applications/claude-tui.desktop`:
 
@@ -186,7 +186,7 @@ Tested by piping sample statusLine JSON into `bin/statusline-usage` (with `XDG_C
 
 ## Provider architecture
 
-Agent-specific code lives in `agy_tui/providers/`: `base.py` (the `Provider` protocol), `claude.py`, `agy.py`, and `__init__.py`, the `--provider` registry (default `agy`). The package keeps the upstream name `agy_tui`.
+Agent-specific code lives in `cli_agent_desk/providers/`: `base.py` (the `Provider` protocol), `claude.py`, `agy.py`, and `__init__.py`, the `--provider` registry (default `agy`).
 
 ## Development
 

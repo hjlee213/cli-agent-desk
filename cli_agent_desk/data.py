@@ -2,7 +2,7 @@
 
 The agy loaders (SQLite listing, transcript parsing, quota, launch environment) live in
 ``providers/agy.py``. They and the shared records are re-exported here so existing
-``agy_tui.data`` imports keep working.
+``cli_agent_desk.data`` imports keep working.
 """
 
 from __future__ import annotations

@@ -8,8 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.app import tokenize_keys  # noqa: E402
-from agy_tui.keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail  # noqa: E402
+from cli_agent_desk.app import tokenize_keys  # noqa: E402
+from cli_agent_desk.keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail  # noqa: E402
 
 
 class SgrMouseTests(unittest.TestCase):

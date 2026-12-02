@@ -16,12 +16,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
-from agy_tui.app import App, reload_state, tokenize_keys  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
-from agy_tui.providers.claude import ClaudeProvider  # noqa: E402
-from agy_tui.ui import ViewState, clamp_selection, selected_item  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
+from cli_agent_desk.app import App, reload_state, tokenize_keys  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
+from cli_agent_desk.providers.claude import ClaudeProvider  # noqa: E402
+from cli_agent_desk.ui import ViewState, clamp_selection, selected_item  # noqa: E402
 from helpers import conv  # noqa: E402
 from test_new_session import SessionFake  # noqa: E402  (claude-like provider: the id is known at launch)
 
@@ -131,7 +131,7 @@ class LaunchTests(AppHarness):
     def test_resume_runs_agy_with_conversation_id_in_its_workspace(self) -> None:
         self.keys("j")  # select conversation "a" in /w/one (directory may not exist)
         with mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch("agy_tui.data.is_termux", return_value=True), \
+                mock.patch("cli_agent_desk.data.is_termux", return_value=True), \
                 mock.patch.object(app_mod.subprocess, "run") as run, \
                 mock.patch.object(App, "_leave_screen"), mock.patch.object(App, "_enter_screen"):
             self.keys("\r")
@@ -143,7 +143,7 @@ class LaunchTests(AppHarness):
     def test_non_termux_launch_omits_termux_version(self) -> None:
         self.keys("j")
         with mock.patch.dict(os.environ, {"DISPLAY": ":1"}, clear=True), \
-                mock.patch("agy_tui.data.is_termux", return_value=False), \
+                mock.patch("cli_agent_desk.data.is_termux", return_value=False), \
                 mock.patch.object(app_mod.subprocess, "run") as run, \
                 mock.patch.object(app_mod.shutil, "which", return_value="/usr/bin/xfce4-terminal"), \
                 mock.patch.object(app_mod.subprocess, "Popen") as popen, \

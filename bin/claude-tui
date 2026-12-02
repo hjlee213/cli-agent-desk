@@ -1,12 +1,12 @@
 #!/data/data/com.termux/files/usr/bin/python3
-"""Run agy-tui with the Claude provider (``--provider claude``) straight from the project checkout."""
+"""``claude-tui``: shim for ``cli-agent-desk --provider claude``, run straight from the project checkout."""
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.__main__ import main  # noqa: E402
+from cli_agent_desk.__main__ import main  # noqa: E402
 
 if __name__ == "__main__":
     # Prepended, so an explicit --provider later on the command line still wins.

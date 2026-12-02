@@ -10,7 +10,7 @@
 ``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
 ``agy-tui --install-statusline``  print the statusLine entry that feeds the quota block
 
-``--provider NAME`` picks the agent CLI (default: the registry default, see ``agy_tui.providers``).
+``--provider NAME`` picks the agent CLI (default: the registry default, see ``cli_agent_desk.providers``).
 """
 
 from __future__ import annotations
@@ -248,7 +248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .gtk_host import launch_gtk_host
         try:
             return launch_gtk_host(
-                agy_tui_args=child_args,
+                app_args=child_args,
                 title=args.title,
                 font=args.font,
                 bg=args.bg,

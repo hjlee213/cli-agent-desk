@@ -17,12 +17,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui.active_state import ActiveState, read_active_state, write_active_state  # noqa: E402
-from agy_tui.app import App  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
-from agy_tui.keys import MOUSE_OFF, MOUSE_ON, MouseEvent  # noqa: E402
-from agy_tui.ui import ViewState, render_pane, render_screen  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk.active_state import ActiveState, read_active_state, write_active_state  # noqa: E402
+from cli_agent_desk.app import App  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
+from cli_agent_desk.keys import MOUSE_OFF, MOUSE_ON, MouseEvent  # noqa: E402
+from cli_agent_desk.ui import ViewState, render_pane, render_screen  # noqa: E402
 from helpers import RUNNING, conv  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)

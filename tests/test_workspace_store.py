@@ -15,15 +15,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import __main__ as cli  # noqa: E402
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui import workspace_store as wsp  # noqa: E402
-from agy_tui._storage import config_dir  # noqa: E402
-from agy_tui.app import App  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ContextStats, discover_workspaces  # noqa: E402
-from agy_tui.keys import MouseEvent  # noqa: E402
-from agy_tui.ui import (  # noqa: E402
+from cli_agent_desk import __main__ as cli  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk import workspace_store as wsp  # noqa: E402
+from cli_agent_desk._storage import config_dir  # noqa: E402
+from cli_agent_desk.app import App  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, ContextStats, discover_workspaces  # noqa: E402
+from cli_agent_desk.keys import MouseEvent  # noqa: E402
+from cli_agent_desk.ui import (  # noqa: E402
     DropdownEntry,
     ViewState,
     _add_box_height,
@@ -66,7 +66,7 @@ class DefaultPathTests(unittest.TestCase):
         env.pop("XDG_CONFIG_HOME", None)
         if xdg is not None:
             env["XDG_CONFIG_HOME"] = xdg
-        code = "from agy_tui.workspace_store import DEFAULT_WORKSPACES_PATH as p; print(p)"
+        code = "from cli_agent_desk.workspace_store import DEFAULT_WORKSPACES_PATH as p; print(p)"
         proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
         return proc.stdout.strip()
 
@@ -145,14 +145,14 @@ class WriteWorkspacePrefsTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), {"added": ["/a", "/b"], "hidden": ["/h"]})
 
     def test_replace_goes_through_os_replace_looked_up_at_call_time(self) -> None:
-        with mock.patch("agy_tui.workspace_store.os.replace", wraps=os.replace) as spy:
+        with mock.patch("cli_agent_desk.workspace_store.os.replace", wraps=os.replace) as spy:
             wsp.write_workspace_prefs(wsp.WorkspacePrefs(added=("/a",)), self.path)
         spy.assert_called_once()
         self.assertEqual(spy.call_args[0][1], self.path)
 
     def test_failed_replace_keeps_the_old_file_and_leaves_no_temp_file(self) -> None:
         wsp.write_workspace_prefs(wsp.WorkspacePrefs(added=("/old",)), self.path)
-        with mock.patch("agy_tui.workspace_store.os.replace", side_effect=OSError("disk full")):
+        with mock.patch("cli_agent_desk.workspace_store.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 wsp.write_workspace_prefs(wsp.WorkspacePrefs(added=("/new",)), self.path)
         self.assertEqual(wsp.read_workspace_prefs(self.path), wsp.WorkspacePrefs(added=("/old",)))

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from agy_tui.data import ConversationSummary
-from agy_tui.providers.base import UiLabels
-from agy_tui.ui import AMBER, GRAY
+from cli_agent_desk.data import ConversationSummary
+from cli_agent_desk.providers.base import UiLabels
+from cli_agent_desk.ui import AMBER, GRAY
 
 IDLE = "CASCADE_RUN_STATUS_IDLE"
 RUNNING = "CASCADE_RUN_STATUS_RUNNING"

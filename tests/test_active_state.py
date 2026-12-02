@@ -13,8 +13,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import active_state as active  # noqa: E402
-from agy_tui.active_state import ActiveState, read_active_state, resolve_new_conversation, write_active_state  # noqa: E402
+from cli_agent_desk import active_state as active  # noqa: E402
+from cli_agent_desk.active_state import ActiveState, read_active_state, resolve_new_conversation, write_active_state  # noqa: E402
 from helpers import RUNNING, conv  # noqa: E402
 
 LAUNCHED = "2026-11-30T12:00:00+00:00"

@@ -15,9 +15,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import data  # noqa: E402
-from agy_tui.providers import agy as agy_provider  # noqa: E402
-from agy_tui.data import (  # noqa: E402
+from cli_agent_desk import data  # noqa: E402
+from cli_agent_desk.providers import agy as agy_provider  # noqa: E402
+from cli_agent_desk.data import (  # noqa: E402
     ALL_WORKSPACES,
     agy_env,
     clean_user_text,
@@ -392,7 +392,7 @@ class CacheHomeTests(unittest.TestCase):
     def test_empty_xdg_cache_home_falls_back_to_home_cache(self) -> None:
         root = Path(__file__).resolve().parent.parent
         code = (
-            "from agy_tui import active_state, data, layout_store;"
+            "from cli_agent_desk import active_state, data, layout_store;"
             "print(data.AI_USAGE_CACHE);"
             "print(active_state.DEFAULT_STATE_PATH);"
             "print(layout_store.DEFAULT_LAYOUT_PATH)"

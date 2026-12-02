@@ -8,7 +8,7 @@ slides into SGR mouse wheel reports at the touched cell while leaving physical
 mouse clicks, drags and clipboard selection untouched.
 
 ``gi`` (PyGObject) is imported lazily inside :func:`launch_gtk_host`, so the
-rest of ``agy_tui`` remains zero-dependency pure Python.
+rest of ``cli_agent_desk`` remains zero-dependency pure Python.
 """
 
 from __future__ import annotations
@@ -321,9 +321,9 @@ class TouchScrollController:
         return out, keep_going
 
 
-def build_child_argv(agy_tui_args: Sequence[str] = (), provider: Provider | None = None) -> list[str]:
+def build_child_argv(app_args: Sequence[str] = (), provider: Provider | None = None) -> list[str]:
     """Command executed inside the VTE PTY, loading interactive shell PATH when available."""
-    cmd = shlex.join([*self_command(provider), *agy_tui_args])
+    cmd = shlex.join([*self_command(provider), *app_args])
     shell = os.environ.get("SHELL") or shutil.which("zsh") or shutil.which("bash")
     if shell:
         name = Path(shell).name
@@ -332,7 +332,7 @@ def build_child_argv(agy_tui_args: Sequence[str] = (), provider: Provider | None
         else:
             script = f"{cmd} || {{ echo; printf 'Exited with error. Press Enter...'; read -r _; }}"
         return [shell, "-i", "-c", script]
-    return [*self_command(provider), *agy_tui_args]
+    return [*self_command(provider), *app_args]
 
 
 def _child_env(bg: str, provider: Provider | None = None) -> list[str]:
@@ -347,7 +347,7 @@ def _child_env(bg: str, provider: Provider | None = None) -> list[str]:
 
 
 def launch_gtk_host(
-    agy_tui_args: Sequence[str] = (),
+    app_args: Sequence[str] = (),
     title: str | None = None,
     font: str | None = None,
     bg: str | None = None,
@@ -592,7 +592,7 @@ def launch_gtk_host(
     _spawn_terminal(
         terminal,
         os.getcwd(),
-        build_child_argv(agy_tui_args, provider),
+        build_child_argv(app_args, provider),
         _child_env(resolved_bg, provider),
         on_spawned,
         Vte,

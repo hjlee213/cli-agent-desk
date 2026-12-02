@@ -17,20 +17,20 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import gtk_host as gh  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui import ui as ui_mod  # noqa: E402
-from agy_tui.active_state import default_state_path  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
-from agy_tui.layout_store import default_layout_path  # noqa: E402
-from agy_tui.models import ContextStats, QuotaInfo  # noqa: E402
-from agy_tui.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
-from agy_tui.providers.agy import AGY_LABELS, AGY_TMUX  # noqa: E402
-from agy_tui.providers.base import TmuxNames, UiLabels  # noqa: E402
-from agy_tui.providers.claude import CLAUDE_LABELS  # noqa: E402
-from agy_tui.ui import ViewState  # noqa: E402
-from agy_tui.workspace_store import default_workspaces_path  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import gtk_host as gh  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk import ui as ui_mod  # noqa: E402
+from cli_agent_desk.active_state import default_state_path  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
+from cli_agent_desk.layout_store import default_layout_path  # noqa: E402
+from cli_agent_desk.models import ContextStats, QuotaInfo  # noqa: E402
+from cli_agent_desk.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
+from cli_agent_desk.providers.agy import AGY_LABELS, AGY_TMUX  # noqa: E402
+from cli_agent_desk.providers.base import TmuxNames, UiLabels  # noqa: E402
+from cli_agent_desk.providers.claude import CLAUDE_LABELS  # noqa: E402
+from cli_agent_desk.ui import ViewState  # noqa: E402
+from cli_agent_desk.workspace_store import default_workspaces_path  # noqa: E402
 
 FAKE_TMUX = TmuxNames(
     socket="fake-sock",

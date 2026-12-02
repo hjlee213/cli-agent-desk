@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.providers.agy import (  # noqa: E402
+from cli_agent_desk.providers.agy import (  # noqa: E402
     AGY_LABELS,
     AGY_TMUX,
     AgyProvider,
@@ -23,7 +23,7 @@ from agy_tui.providers.agy import (  # noqa: E402
     load_conversations,
     presence_pids,
 )
-from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, LiveSession, Provider  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, LiveSession, Provider  # noqa: E402
 
 try:
     import fcntl

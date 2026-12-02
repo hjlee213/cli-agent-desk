@@ -1,0 +1,12 @@
+#!/data/data/com.termux/files/usr/bin/python3
+"""Run cli-agent-desk straight from the project checkout (no install step); pick the agent with ``--provider``."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cli_agent_desk.__main__ import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

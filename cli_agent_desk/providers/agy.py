@@ -242,7 +242,7 @@ def load_conversations(
 
 def agy_env(base: Mapping[str, str] | None = None, *, termux: bool | None = None) -> dict[str, str]:
     """Environment for spawning ``agy``: ensure ``TERMUX_VERSION`` only on Termux."""
-    from .. import data  # looked up at call time so tests can patch agy_tui.data.is_termux
+    from .. import data  # looked up at call time so tests can patch cli_agent_desk.data.is_termux
 
     env = dict(os.environ if base is None else base)
     if data.is_termux(env) if termux is None else termux:

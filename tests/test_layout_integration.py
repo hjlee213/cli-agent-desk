@@ -13,9 +13,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.app import App  # noqa: E402
-from agy_tui.layout_store import SavedLayout, read_layout, write_layout  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.app import App  # noqa: E402
+from cli_agent_desk.layout_store import SavedLayout, read_layout, write_layout  # noqa: E402
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")

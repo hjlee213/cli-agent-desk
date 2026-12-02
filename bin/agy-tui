@@ -1,12 +1,13 @@
 #!/data/data/com.termux/files/usr/bin/python3
-"""Run agy-tui straight from the project checkout (no install step)."""
+"""``agy-tui``: shim for ``cli-agent-desk --provider agy``, run straight from the project checkout."""
 
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.__main__ import main  # noqa: E402
+from cli_agent_desk.__main__ import main  # noqa: E402
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Prepended, so an explicit --provider later on the command line still wins.
+    raise SystemExit(main(["--provider", "agy", *sys.argv[1:]]))

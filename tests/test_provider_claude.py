@@ -20,11 +20,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui.models import DEFAULT_WINDOW  # noqa: E402
-from agy_tui.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
-from agy_tui.providers import claude as claude_mod  # noqa: E402
-from agy_tui.providers.base import RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
-from agy_tui.providers.claude import AI_USAGE_CACHE, ClaudeProvider, clean_user_text, load_quota  # noqa: E402
+from cli_agent_desk.models import DEFAULT_WINDOW  # noqa: E402
+from cli_agent_desk.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
+from cli_agent_desk.providers import claude as claude_mod  # noqa: E402
+from cli_agent_desk.providers.base import RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
+from cli_agent_desk.providers.claude import AI_USAGE_CACHE, ClaudeProvider, clean_user_text, load_quota  # noqa: E402
 
 SID = "11111111-2222-4333-8444-555555555555"
 SID2 = "66666666-7777-4888-8999-aaaaaaaaaaaa"

@@ -15,10 +15,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import __main__ as cli  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
-from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
+from cli_agent_desk import __main__ as cli  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from helpers import conv  # noqa: E402
 
 NOW_TS = "5000"  # the patched clock; every @agy_last_used stamp the code writes is this value
@@ -606,7 +606,7 @@ class CenterRunnerTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out), \
                 mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch("agy_tui.data.is_termux", return_value=True):
+                mock.patch("cli_agent_desk.data.is_termux", return_value=True):
             code = tl.run_center_runner("abc", "/", runner=runner, read_line=lambda: next(answers))
         self.assertEqual(code, 0)
         self.assertEqual([c[0] for c in calls], [["agy", "-r", "abc"], ["agy", "-r", "abc"]])
@@ -617,7 +617,7 @@ class CenterRunnerTests(unittest.TestCase):
         envs: list[dict[str, str]] = []
         with redirect_stdout(io.StringIO()), \
                 mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch("agy_tui.data.is_termux", return_value=False):
+                mock.patch("cli_agent_desk.data.is_termux", return_value=False):
             tl.run_center_runner("abc", "/", runner=lambda argv, env, **kw: envs.append(env), read_line=lambda: "")
         self.assertNotIn("TERMUX_VERSION", envs[0])
 
@@ -870,7 +870,7 @@ class GtkHostCliTests(unittest.TestCase):
         self.assertIn("--gtk", err.getvalue())
 
     def test_gtk_flag_forwards_options_and_returns_host_exit_code(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         with (
             mock.patch.dict(os.environ, {}, clear=True),
@@ -879,7 +879,7 @@ class GtkHostCliTests(unittest.TestCase):
             code = cli.main(["--gtk", "--title", "My TUI", "--font", "D2Coding 13", "--bg", "#ffffff", "--fg", "#000000"])
         self.assertEqual(code, 0)
         launch.assert_called_once_with(
-            agy_tui_args=[],
+            app_args=[],
             title="My TUI",
             font="D2Coding 13",
             bg="#ffffff",
@@ -891,7 +891,7 @@ class GtkHostCliTests(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs["provider"].name, "agy")
 
     def test_gtk_flag_reports_runtime_error_cleanly(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         err = io.StringIO()
         with (

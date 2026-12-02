@@ -19,12 +19,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import __main__ as cli  # noqa: E402
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.providers import agy as agy_mod  # noqa: E402
-from agy_tui.providers import get_provider  # noqa: E402
-from agy_tui.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
+from cli_agent_desk import __main__ as cli  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.providers import agy as agy_mod  # noqa: E402
+from cli_agent_desk.providers import get_provider  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from test_tmux import WORKSPACE_OPTIONS, FakeTmux, pane_row  # noqa: E402
 
 NOW = 10_000.0
@@ -346,11 +346,11 @@ class IdleOptionTests(unittest.TestCase):
         self.assertIn("--idle-cap 3", left[0])
 
     def test_gtk_forwards_non_default_idle_options(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
             cli.main(["--gtk", "--idle-ttl", "2", "--idle-cap", "3"])
-        self.assertEqual(launch.call_args.kwargs["agy_tui_args"], ["--idle-ttl", "2", "--idle-cap", "3"])
+        self.assertEqual(launch.call_args.kwargs["app_args"], ["--idle-ttl", "2", "--idle-cap", "3"])
 
 
 class RightPaneSweepTests(unittest.TestCase):

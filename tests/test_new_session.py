@@ -21,14 +21,14 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import __main__ as cli  # noqa: E402
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import providers  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.active_state import read_active_state  # noqa: E402
-from agy_tui.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
-from agy_tui.providers.agy import AgyProvider  # noqa: E402
-from agy_tui.providers.base import new_session_id  # noqa: E402
+from cli_agent_desk import __main__ as cli  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import providers  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.active_state import read_active_state  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
+from cli_agent_desk.providers.agy import AgyProvider  # noqa: E402
+from cli_agent_desk.providers.base import new_session_id  # noqa: E402
 from test_provider_names import FAKE_TMUX, CONVS, FakeProvider, Recorder  # noqa: E402  (shared fakes)
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
@@ -233,7 +233,7 @@ class CliWiringTests(unittest.TestCase):
         with mock.patch.dict(providers._FACTORIES, {"fake": FakeProvider}):
             with mock.patch.object(cli, "run_center_runner", return_value=0) as runner:
                 cli.main(["--center-runner", "--conv", "abc", "--cwd", "/w/one", "--provider", "fake"])
-            from agy_tui import gtk_host as gh
+            from cli_agent_desk import gtk_host as gh
 
             with mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
                 cli.main(["--gtk", "--provider", "fake"])
@@ -241,7 +241,7 @@ class CliWiringTests(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs["provider"].name, "fake")
 
     def test_the_in_workspace_checks_use_the_provider_marker(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         with mock.patch.dict(providers._FACTORIES, {"fake": FakeProvider}), \
                 mock.patch.dict(os.environ, {"AGY_TUI_IN_TMUX": "1"}, clear=True), \
@@ -254,7 +254,7 @@ class CliWiringTests(unittest.TestCase):
             self.assertEqual(cli.main(["--gtk", "--provider", "fake"]), 1)
 
     def test_the_claude_wrapper_runs_the_launcher_with_the_claude_provider_first(self) -> None:
-        with mock.patch("agy_tui.__main__.main", return_value=0) as main, \
+        with mock.patch("cli_agent_desk.__main__.main", return_value=0) as main, \
                 mock.patch.object(sys, "argv", ["claude-tui", "--interval", "5"]):
             with self.assertRaises(SystemExit) as caught:
                 runpy.run_path(str(BIN / "claude-tui"), run_name="__main__")

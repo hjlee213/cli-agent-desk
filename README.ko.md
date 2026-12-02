@@ -40,7 +40,7 @@ mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
 ```
 
-`~/.local/bin`을 `PATH`에 추가한 뒤 `claude-tui`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 Termux 인터프리터이므로 다른 환경에서는 `#!/usr/bin/env python3`으로 바꾸거나, 체크아웃 안에서 `python3 -m agy_tui --provider claude`를 실행하세요.
+`~/.local/bin`을 `PATH`에 추가한 뒤 `claude-tui`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 Termux 인터프리터이므로 다른 환경에서는 `#!/usr/bin/env python3`으로 바꾸거나, 체크아웃 안에서 `python3 -m cli_agent_desk --provider claude`를 실행하세요.
 
 데스크톱 항목 예시(`~/.local/share/applications/claude-tui.desktop`):
 
@@ -186,7 +186,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 
 ## 프로바이더 구조
 
-에이전트별 코드는 `agy_tui/providers/`에 있습니다. `base.py`(`Provider` 프로토콜), `claude.py`, `agy.py`, 그리고 `--provider` 레지스트리인 `__init__.py`(기본값 `agy`)로 이루어져 있습니다. 패키지는 업스트림 이름인 `agy_tui`를 유지합니다.
+에이전트별 코드는 `cli_agent_desk/providers/`에 있습니다. `base.py`(`Provider` 프로토콜), `claude.py`, `agy.py`, 그리고 `--provider` 레지스트리인 `__init__.py`(기본값 `agy`)로 이루어져 있습니다.
 
 ## 개발
 

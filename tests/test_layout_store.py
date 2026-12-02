@@ -13,10 +13,10 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui.app import App  # noqa: E402
-from agy_tui.layout_store import (  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk.app import App  # noqa: E402
+from cli_agent_desk.layout_store import (  # noqa: E402
     DEFAULT_LAYOUT_PATH,
     SavedLayout,
     clear_layout,
@@ -103,7 +103,7 @@ class LayoutFileTests(unittest.TestCase):
 
     def test_failed_replace_keeps_the_old_file(self) -> None:
         write_layout(SavedLayout(left_width=31), self.path)
-        with mock.patch("agy_tui.layout_store.os.replace", side_effect=OSError("disk full")):
+        with mock.patch("cli_agent_desk.layout_store.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 write_layout(SavedLayout(left_width=50), self.path)
         self.assertEqual(read_layout(self.path).left_width, 31)
@@ -492,7 +492,7 @@ class PanePersistenceTests(unittest.TestCase):
 
 class LaunchCliTests(unittest.TestCase):
     def test_layout_file_defaults_to_the_cache_location_and_can_be_set(self) -> None:
-        from agy_tui.__main__ import build_parser
+        from cli_agent_desk.__main__ import build_parser
 
         self.assertEqual(build_parser().parse_args([]).layout_file, DEFAULT_LAYOUT_PATH)
         self.assertEqual(build_parser().parse_args(["--layout-file", "/x/l.json"]).layout_file, Path("/x/l.json"))

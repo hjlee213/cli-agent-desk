@@ -14,13 +14,13 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agy_tui import __main__ as cli  # noqa: E402
-from agy_tui import __version__  # noqa: E402
-from agy_tui import app as app_mod  # noqa: E402
-from agy_tui import tmux_launcher as tl  # noqa: E402
-from agy_tui import providers  # noqa: E402
-from agy_tui.active_state import default_state_path  # noqa: E402
-from agy_tui.providers.agy import AGY_TMUX  # noqa: E402
+from cli_agent_desk import __main__ as cli  # noqa: E402
+from cli_agent_desk import __version__  # noqa: E402
+from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk import providers  # noqa: E402
+from cli_agent_desk.active_state import default_state_path  # noqa: E402
+from cli_agent_desk.providers.agy import AGY_TMUX  # noqa: E402
 from test_provider_names import FAKE_TMUX, FakeProvider  # noqa: E402  (shared fake provider)
 
 
@@ -86,7 +86,7 @@ class BinNameTests(unittest.TestCase):
         self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "agy-tui")
 
     def test_pane_re_invocation_runs_the_selected_providers_wrapper(self) -> None:
-        from agy_tui.providers.claude import ClaudeProvider
+        from cli_agent_desk.providers.claude import ClaudeProvider
 
         claude = ClaudeProvider()
         self.assertEqual(tl.self_command(claude)[-1].rsplit("/", 1)[-1], "claude-tui")
@@ -103,7 +103,7 @@ class BinNameTests(unittest.TestCase):
         self.assertIn("(default: agy)", self._run_main(["--help"])[1])
 
     def test_workspace_errors_name_the_selected_provider(self) -> None:
-        from agy_tui.providers.claude import CLAUDE_TMUX
+        from cli_agent_desk.providers.claude import CLAUDE_TMUX
 
         silent = tl.Tmux(runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""), names=CLAUDE_TMUX)
         with self.assertRaises(tl.TmuxError) as raised:
@@ -112,7 +112,7 @@ class BinNameTests(unittest.TestCase):
         self.assertNotIn("agy", str(raised.exception))
 
     def test_non_tty_refusals_name_the_selected_provider(self) -> None:
-        from agy_tui.providers.claude import ClaudeProvider
+        from cli_agent_desk.providers.claude import ClaudeProvider
 
         read_fd, write_fd = os.pipe()
         self.addCleanup(os.close, read_fd)
@@ -124,8 +124,8 @@ class BinNameTests(unittest.TestCase):
         self.assertEqual(str(app_exit.exception), "claude-tui needs an interactive terminal; use --once for a static frame")
 
     def test_header_names_the_selected_provider(self) -> None:
-        from agy_tui.providers.claude import CLAUDE_LABELS
-        from agy_tui.ui import ViewState, render_screen
+        from cli_agent_desk.providers.claude import CLAUDE_LABELS
+        from cli_agent_desk.ui import ViewState, render_screen
 
         claude_frame = render_screen(ViewState(bin_name="claude-tui", labels=CLAUDE_LABELS), 120, 8)
         self.assertIn(f" claude-tui {__version__}", claude_frame.splitlines()[0])
@@ -171,20 +171,20 @@ class ProviderPassThroughTests(unittest.TestCase):
         self.assertEqual(kwargs["state_path"], default_state_path(FakeProvider()))
 
     def test_gtk_child_receives_a_non_default_provider(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         with mock.patch.dict(providers._FACTORIES, {"fake": FakeProvider}), \
                 mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
             cli.main(["--gtk", "--provider", "fake"])
-        self.assertIn("--provider", launch.call_args.kwargs["agy_tui_args"])
-        self.assertEqual(launch.call_args.kwargs["agy_tui_args"][-1], "fake")
+        self.assertIn("--provider", launch.call_args.kwargs["app_args"])
+        self.assertEqual(launch.call_args.kwargs["app_args"][-1], "fake")
 
     def test_gtk_child_args_stay_empty_for_the_default_provider(self) -> None:
-        from agy_tui import gtk_host as gh
+        from cli_agent_desk import gtk_host as gh
 
         with mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
             cli.main(["--gtk"])
-        self.assertEqual(launch.call_args.kwargs["agy_tui_args"], [])
+        self.assertEqual(launch.call_args.kwargs["app_args"], [])
 
 
 if __name__ == "__main__":
