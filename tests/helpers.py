@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from cli_agent_desk.data import ConversationSummary
 from cli_agent_desk.providers.base import UiLabels
@@ -13,6 +15,13 @@ RUNNING = "CASCADE_RUN_STATUS_RUNNING"
 WAITING = "CLAUDE_RUN_STATUS_WAITING"
 DEFAULT_TIME = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 STANDARD_SGR = frozenset({0, 1, 2, 7, 31, 32, 33, 34, 35, 36})  # the 16-colour attributes and colours the renderer uses
+
+
+def skip_state_migration() -> None:
+    """``setUpModule`` for modules whose tests run ``main()`` on a launch path: keeps it off the real ~/.cache and ~/.config."""
+    patcher = mock.patch("cli_agent_desk.__main__.migrate_legacy_state", return_value=[])
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def palette_violations(code: str, labels: UiLabels) -> list[str]:

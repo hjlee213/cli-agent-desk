@@ -54,7 +54,7 @@ class LayoutFileTests(unittest.TestCase):
 
     def test_default_path_lives_under_the_cache_directory(self) -> None:
         self.assertEqual(DEFAULT_LAYOUT_PATH.name, "layout.json")
-        self.assertEqual(DEFAULT_LAYOUT_PATH.parent.name, "agy-tui")
+        self.assertEqual(DEFAULT_LAYOUT_PATH.parent.name, "agy")
 
     def test_missing_file_reads_as_no_saved_layout(self) -> None:
         self.assertEqual(read_layout(self.path), SavedLayout())

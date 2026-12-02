@@ -22,6 +22,9 @@ from cli_agent_desk import providers  # noqa: E402
 from cli_agent_desk.active_state import default_state_path  # noqa: E402
 from cli_agent_desk.providers.agy import AGY_TMUX  # noqa: E402
 from test_provider_names import FAKE_TMUX, FakeProvider  # noqa: E402  (shared fake provider)
+from helpers import skip_state_migration  # noqa: E402
+
+setUpModule = skip_state_migration
 
 
 class ProviderFlagTests(unittest.TestCase):

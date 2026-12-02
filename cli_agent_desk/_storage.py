@@ -1,4 +1,4 @@
-"""Shared helpers for the small JSON files kept under ``~/.cache/agy-tui``.
+"""Shared helpers for the small JSON files kept under ``~/.cache/cli-agent-desk/<provider>``.
 
 ``atomic_write_json`` writes to a temp file in the target's directory and then
 replaces the target, so a reader never sees a half-written file.
@@ -11,6 +11,9 @@ import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+
+
+APP_DIR = "cli-agent-desk"  # each provider keeps its files in ``<cache or config dir>/cli-agent-desk/<provider>``
 
 
 def cache_dir() -> Path:

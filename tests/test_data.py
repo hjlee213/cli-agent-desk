@@ -403,8 +403,8 @@ class CacheHomeTests(unittest.TestCase):
         cache = Path.home() / ".cache"
         self.assertEqual(out, [
             str(cache / "ai-usage" / "agy.json"),
-            str(cache / "agy-tui" / "active.json"),
-            str(cache / "agy-tui" / "layout.json"),
+            str(cache / "cli-agent-desk" / "agy" / "active.json"),
+            str(cache / "cli-agent-desk" / "agy" / "layout.json"),
         ])
 
 

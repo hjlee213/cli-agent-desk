@@ -24,7 +24,7 @@ try:
 except ImportError:  # no flock here: no session can be seen as open, so none is marked alive
     fcntl = None
 
-from .._storage import cache_dir, config_dir as user_config_dir
+from .._storage import APP_DIR, cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
 from .base import RUN_BUSY, RUN_IDLE, LiveSession, TmuxNames, UiLabels
 
@@ -32,9 +32,9 @@ if TYPE_CHECKING:
     from ..active_state import ActiveState
 
 AGY_TMUX = TmuxNames(
-    socket="agy-tui",
-    session="agy-desktop",
-    in_tmux_env="AGY_TUI_IN_TMUX",
+    socket="cli-agent-desk-agy",
+    session="agy-desk",
+    in_tmux_env="CLI_AGENT_DESK_AGY_IN_TMUX",
     new_title="new agy session",
     option_prefix="agy",
     bin_name="agy-tui",
@@ -476,8 +476,8 @@ class AgyProvider:
     window_title = "Antigravity TUI"
     wm_class = "agy-tui-terminal"
     icon_name = "agy-tui"
-    state_dir = cache_dir() / "agy-tui"
-    config_dir = user_config_dir() / "agy-tui"
+    state_dir = cache_dir() / APP_DIR / "agy"
+    config_dir = user_config_dir() / APP_DIR / "agy"
     quota_path = AI_USAGE_CACHE
     needs_discovery = True
     reports_status_since = True  # status_since is the conversation's last-modified time, see live_states

@@ -26,9 +26,12 @@ from cli_agent_desk.providers import agy as agy_mod  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from test_tmux import WORKSPACE_OPTIONS, FakeTmux, pane_row  # noqa: E402
+from helpers import skip_state_migration  # noqa: E402
 
 NOW = 10_000.0
 NOW_INT = int(NOW)
+
+setUpModule = skip_state_migration
 
 
 def idle(pane_id: str, hidden: float, since: float | None = None, kids: bool = False) -> tl.HiddenPane:

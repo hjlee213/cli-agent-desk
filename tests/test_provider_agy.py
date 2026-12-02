@@ -77,7 +77,7 @@ class AgyProviderTests(unittest.TestCase):
     def test_tmux_names_match_the_agy_literals(self) -> None:
         self.assertEqual(
             (AGY_TMUX.socket, AGY_TMUX.session, AGY_TMUX.in_tmux_env, AGY_TMUX.new_title, AGY_TMUX.option_prefix),
-            ("agy-tui", "agy-desktop", "AGY_TUI_IN_TMUX", "new agy session", "agy"),
+            ("cli-agent-desk-agy", "agy-desk", "CLI_AGENT_DESK_AGY_IN_TMUX", "new agy session", "agy"),
         )
 
     def test_ui_labels_match_the_agy_literals(self) -> None:

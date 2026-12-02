@@ -169,7 +169,7 @@ class TmuxResizeCommandTests(unittest.TestCase):
     def test_resize_pane_builds_the_directional_command(self) -> None:
         fake = FakeTmux()
         tl.Tmux(runner=fake).resize_pane("%1", "R")
-        self.assertEqual(fake.calls[0], ["tmux", "-L", "agy-tui", "resize-pane", "-t", "%1", "-R", "3"])
+        self.assertEqual(fake.calls[0], ["tmux", "-L", "cli-agent-desk-agy", "resize-pane", "-t", "%1", "-R", "3"])
 
     def test_resize_pane_accepts_dash_prefixed_and_custom_amounts(self) -> None:
         fake = FakeTmux()
@@ -208,7 +208,7 @@ class TmuxResizeCommandTests(unittest.TestCase):
         fake = FakeTmux(width="100")
         widths = tl.reset_pane_widths(tl.Tmux(runner=fake))
         self.assertEqual(widths, tl.layout_widths(100))
-        self.assertIn(["display-message", "-p", "-t", "agy-desktop", "#{window_width}"], fake.commands())
+        self.assertIn(["display-message", "-p", "-t", "agy-desk", "#{window_width}"], fake.commands())
 
         fake = FakeTmux()
         tl.reset_pane_widths(tl.Tmux(runner=fake), total_cols=120)

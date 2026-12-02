@@ -71,12 +71,12 @@ class DefaultPathTests(unittest.TestCase):
         return proc.stdout.strip()
 
     def test_uses_xdg_config_home(self) -> None:
-        self.assertEqual(self.default_path("/xdg/cfg"), str(Path("/xdg/cfg") / "agy-tui" / "workspaces.json"))
+        self.assertEqual(self.default_path("/xdg/cfg"), str(Path("/xdg/cfg") / "cli-agent-desk" / "agy" / "workspaces.json"))
 
     def test_empty_xdg_config_home_falls_back_to_home(self) -> None:
         self.assertEqual(
             self.default_path(""),
-            str(Path.home() / ".config" / "agy-tui" / "workspaces.json"),
+            str(Path.home() / ".config" / "cli-agent-desk" / "agy" / "workspaces.json"),
         )
 
 

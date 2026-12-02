@@ -410,7 +410,7 @@ def launch_gtk_host(
             GLib.source_remove(inertia_id[0])
             inertia_id[0] = None
 
-    debug_touch = os.environ.get("AGY_TUI_DEBUG_TOUCH") == "1"
+    debug_touch = os.environ.get("CLI_AGENT_DESK_DEBUG_TOUCH") == "1"
     debug_log_path = provider.state_dir / "touch.log"
 
     def log_touch(msg: str) -> None:

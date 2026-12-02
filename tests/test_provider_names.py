@@ -253,7 +253,7 @@ class LeakTests(unittest.TestCase):
         self.assertIn("fake-desk", joined)
         self.assertIn("@fake_win", joined)
         self.assertIn("@fake_center", joined)
-        self.assertNotIn("agy-desktop", joined)
+        self.assertNotIn("agy-desk", joined)
 
     def test_the_bridge_switch_uses_the_injected_names(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, "abcdef12-0000", "/w/one", self.state, 15, self.layout, self.prefs,

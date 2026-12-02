@@ -20,14 +20,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .._storage import atomic_write_json, cache_dir, config_dir as user_config_dir
+from .._storage import APP_DIR, atomic_write_json, cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
 from .base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession, TmuxNames, UiLabels
 
 CLAUDE_TMUX = TmuxNames(
-    socket="claude-tui",
-    session="claude-desktop",
-    in_tmux_env="CLAUDE_TUI_IN_TMUX",
+    socket="cli-agent-desk-claude",
+    session="claude-desk",
+    in_tmux_env="CLI_AGENT_DESK_CLAUDE_IN_TMUX",
     new_title="new claude session",
     option_prefix="claude",
     bin_name="claude-tui",
@@ -747,9 +747,9 @@ class ClaudeProvider:
         quota_path: Path | None = None,
     ) -> None:
         self.claude_dir = Path(claude_dir) if claude_dir is not None else claude_root()
-        self.state_dir = Path(state_dir) if state_dir is not None else cache_dir() / "claude-tui"
+        self.state_dir = Path(state_dir) if state_dir is not None else cache_dir() / APP_DIR / "claude"
         self.index_path = self.state_dir / index_file_name(self.claude_dir)  # one index per claude root
-        self.config_dir = user_config_dir() / "claude-tui"
+        self.config_dir = user_config_dir() / APP_DIR / "claude"
         self.quota_path = Path(quota_path) if quota_path is not None else AI_USAGE_CACHE
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:

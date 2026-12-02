@@ -19,10 +19,12 @@ from cli_agent_desk import __main__ as cli  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
-from helpers import conv  # noqa: E402
+from helpers import conv, skip_state_migration  # noqa: E402
 
 NOW_TS = "5000"  # the patched clock; every @agy_last_used stamp the code writes is this value
 WORKSPACE_OPTIONS = {"@agy_center": "%1", "@agy_left": "%0", "@agy_right": "%2", "@agy_win": "@0"}
+
+setUpModule = skip_state_migration
 
 
 class FakeTmux:
@@ -155,7 +157,7 @@ class TmuxWrapperTests(unittest.TestCase):
         fake = FakeTmux()
         tmux = tl.Tmux(runner=fake)
         tmux.run("list-sessions")
-        self.assertEqual(fake.calls[0][:3], ["tmux", "-L", "agy-tui"])
+        self.assertEqual(fake.calls[0][:3], ["tmux", "-L", "cli-agent-desk-agy"])
 
     def test_failures_raise_with_tmux_stderr(self) -> None:
         tmux = tl.Tmux(runner=FakeTmux(returncode=1, stderr="no server running"))
@@ -174,10 +176,10 @@ class TmuxWrapperTests(unittest.TestCase):
         self.assertIn(["tmux", "-L", "custom-sock", "kill-server"], running.calls)
         self.assertFalse(running.session_alive)
 
-        stopped = FakeTmux(returncode=1, stderr="no server running on /tmp/tmux-1000/agy-tui")
+        stopped = FakeTmux(returncode=1, stderr="no server running on /tmp/tmux-1000/cli-agent-desk-agy")
         self.assertFalse(tl.kill_workspace(tl.Tmux(runner=stopped)))
 
-        missing = FakeTmux(returncode=1, stderr="error connecting to /tmp/tmux-1000/agy-tui (No such file or directory)")
+        missing = FakeTmux(returncode=1, stderr="error connecting to /tmp/tmux-1000/cli-agent-desk-agy (No such file or directory)")
         self.assertFalse(tl.Tmux(runner=missing).kill_server())
 
         broken = tl.Tmux(runner=FakeTmux(returncode=1, stderr="permission denied"))
@@ -186,7 +188,7 @@ class TmuxWrapperTests(unittest.TestCase):
         self.assertIn("permission denied", str(ctx.exception))
 
     def test_attach_argv_and_env_allow_nesting(self) -> None:
-        self.assertEqual(tl.attach_argv(), ["tmux", "-L", "agy-tui", "attach-session", "-t", "agy-desktop"])
+        self.assertEqual(tl.attach_argv(), ["tmux", "-L", "cli-agent-desk-agy", "attach-session", "-t", "agy-desk"])
         env = tl.attach_env({"TMUX": "/tmp/outer,1,0", "HOME": "/h"})
         self.assertNotIn("TMUX", env)
         self.assertEqual(env["HOME"], "/h")
@@ -203,10 +205,10 @@ class CreateWorkspaceTests(unittest.TestCase):
         new = self.fake.find("new-session")[0]
         self.assertEqual(new[new.index("-x") + 1], "120")
         self.assertEqual(new[new.index("-y") + 1], "35")
-        self.assertEqual(new[new.index("-s") + 1], "agy-desktop")
+        self.assertEqual(new[new.index("-s") + 1], "agy-desk")
         flat = [" ".join(argv[3:]) for argv in self.fake.calls]
-        self.assertIn("set-option -t agy-desktop mouse on", flat)
-        self.assertIn("set-option -t agy-desktop status off", flat)
+        self.assertIn("set-option -t agy-desk mouse on", flat)
+        self.assertIn("set-option -t agy-desk status off", flat)
         self.assertIn("set-option -s focus-events on", flat)
         self.assertIn("set-option -s escape-time 10", flat)
 

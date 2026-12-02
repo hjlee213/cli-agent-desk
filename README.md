@@ -8,7 +8,7 @@ Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity 
 
 ## Features
 
-- **Three-pane `tmux` workspace (default)** on a private server (`tmux -L claude-tui`, session `claude-desktop`). `~/.tmux.conf` is not modified.
+- **Three-pane `tmux` workspace (default)** on a private server (`tmux -L cli-agent-desk-claude`, session `claude-desk`). `~/.tmux.conf` is not modified.
   - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`. Each conversation shows its title, a status marker, and its last-modified time and workspace name in gray. The focus follows its conversation when the list reorders: a focus on the current conversation stays on it, a focus on another one stays there, and a focus on `+ New Conversation` moves to the new session once it is listed.
   - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
   - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 60) and when the active conversation changes. The conversation list also refreshes at once (at most once a second) when a live session's run marker changes (busy, waiting, idle, or a session opening or closing), so `--interval` is only a fallback.
@@ -62,7 +62,7 @@ The same code drives the **Google Antigravity CLI (`agy`)**. `bin/agy-tui` is th
 ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
 ```
 
-- **Separate workspace**: `agy-tui` uses its own tmux socket `agy-tui`, session `agy-desktop`, cache and config directories, so it runs alongside `claude-tui`. `agy-tui --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
+- **Separate workspace**: `agy-tui` uses its own tmux socket `cli-agent-desk-agy`, session `agy-desk`, cache and config directories, so it runs alongside `claude-tui`. `agy-tui --kill` stops only the agy workspace. The Right pane shows agy's blue accent and its arch mascot.
 - **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota) for the hook that writes it). Like `claude-tui`, it only reads them.
 - **Run states**: `agy` does not record its waiting state (`WAITING`) on disk, so `agy-tui` tells apart only three markers: working (green `●`), open but idle (gray `●`) and closed (dim `○`). The amber `◆` waiting marker never appears.
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
@@ -81,10 +81,10 @@ claude-tui --interval 60            Auto-refresh interval in seconds, minimum 1 
 claude-tui --idle-ttl 5             Minutes a parked idle session stays open, 0 = never close by age (default 5)
 claude-tui --idle-cap 4             Parked idle sessions kept open at most (default 4)
 claude-tui --provider claude        Agent CLI (bin/claude-tui sets claude; agy also accepted)
-claude-tui --tmux-socket NAME       tmux socket to use (default: claude-tui)
-claude-tui --state-file PATH        Active-conversation JSON (default: ~/.cache/claude-tui/active.json)
-claude-tui --layout-file PATH       Saved pane widths (default: ~/.cache/claude-tui/layout.json)
-claude-tui --workspaces-file PATH   Added/hidden workspaces (default: ~/.config/claude-tui/workspaces.json)
+claude-tui --tmux-socket NAME       tmux socket to use (default: cli-agent-desk-claude)
+claude-tui --state-file PATH        Active-conversation JSON (default: ~/.cache/cli-agent-desk/claude/active.json)
+claude-tui --layout-file PATH       Saved pane widths (default: ~/.cache/cli-agent-desk/claude/layout.json)
+claude-tui --workspaces-file PATH   Added/hidden workspaces (default: ~/.config/cli-agent-desk/claude/workspaces.json)
 claude-tui --title/--font/--bg/--fg/--icon/--wm-class   Window options, used with --gtk
 claude-tui --version
 ```
@@ -176,13 +176,13 @@ Tested by piping sample statusLine JSON into `bin/statusline-usage` (with `XDG_C
 |---|---|---|
 | Claude data (read only) | `~/.claude` | `CLAUDE_CONFIG_DIR` |
 | Quota (read only) | `~/.cache/ai-usage/claude.json` | `XDG_CACHE_HOME` |
-| Session index | `~/.cache/claude-tui/index.json` | `XDG_CACHE_HOME` (other roots: `index-<hash>.json`) |
-| Active conversation | `~/.cache/claude-tui/active.json` | `--state-file` |
-| Pane widths | `~/.cache/claude-tui/layout.json` | `--layout-file` |
-| Added / hidden workspaces | `~/.config/claude-tui/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
-| tmux socket / session | `claude-tui` / `claude-desktop` | `--tmux-socket` (socket only) |
+| Session index | `~/.cache/cli-agent-desk/claude/index.json` | `XDG_CACHE_HOME` (other roots: `index-<hash>.json`) |
+| Active conversation | `~/.cache/cli-agent-desk/claude/active.json` | `--state-file` |
+| Pane widths | `~/.cache/cli-agent-desk/claude/layout.json` | `--layout-file` |
+| Added / hidden workspaces | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
+| tmux socket / session | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (socket only) |
 
-`agy-tui` and `claude-tui` can run together: they use separate sockets, sessions (`agy-desktop`), env markers (`AGY_TUI_IN_TMUX` / `CLAUDE_TUI_IN_TMUX`) and directories. `claude-tui --kill` stops only the claude workspace.
+`agy-tui` and `claude-tui` can run together: they use separate sockets, sessions (`agy-desk`), env markers (`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`) and directories. `claude-tui --kill` stops only the claude workspace.
 
 ## Provider architecture
 
@@ -199,6 +199,7 @@ Last run: 745 tests, all passing (Python 3.14, tmux 3.8). The tmux integration t
 ## Limitations
 
 - After an upgrade, an existing workspace keeps running the old pane code. Run `claude-tui --restart`, because a running session is reused.
+- The rename to cli-agent-desk changed the tmux socket names (`claude-tui` to `cli-agent-desk-claude`, `agy-tui` to `cli-agent-desk-agy`). A workspace started before the rename runs on the old socket, which the new code neither finds nor stops: end it with `tmux -L claude-tui kill-server` (or `agy-tui`), or quit its panes, then start again. The first launch moves `~/.cache/claude-tui` and `~/.config/claude-tui` to `~/.cache/cli-agent-desk/claude` and `~/.config/cli-agent-desk/claude` (agy likewise) and leaves the old paths as symlinks, so the old workspace keeps its layout and active conversation until it is restarted.
 - The workspace's tmux server starts with your `~/.tmux.conf` applied; claude-tui does not pass `-f`.
 - Without the statusLine hook, the quota block only shows `not set up (see README)`; without `rate_limits` it stays empty. Python 3.10 is the stated minimum; only 3.14 was tested.
 

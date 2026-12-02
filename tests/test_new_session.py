@@ -30,9 +30,12 @@ from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E40
 from cli_agent_desk.providers.agy import AgyProvider  # noqa: E402
 from cli_agent_desk.providers.base import new_session_id  # noqa: E402
 from test_provider_names import FAKE_TMUX, CONVS, FakeProvider, Recorder  # noqa: E402  (shared fakes)
+from helpers import skip_state_migration  # noqa: E402
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
 FRESH_ID = "11111111-2222-4333-8444-555555555555"
+
+setUpModule = skip_state_migration
 
 
 class SessionFake(FakeProvider):
@@ -197,7 +200,7 @@ class PaneArgvTests(unittest.TestCase):
     def test_a_non_default_provider_names_itself_and_its_marker_in_every_pane_command(self) -> None:
         words = words_of(tl.pane_shell_command(["--pane", "right"], provider=FakeProvider()))
         self.assertIn("FAKE_IN_TMUX=1", words)
-        self.assertNotIn("AGY_TUI_IN_TMUX=1", words)
+        self.assertNotIn("CLI_AGENT_DESK_AGY_IN_TMUX=1", words)
         self.assertEqual(words[-2:], ["--provider", "fake"])
         self.assertEqual(words[-4:-2], ["--pane", "right"])
 
@@ -210,7 +213,7 @@ class PaneArgvTests(unittest.TestCase):
     def test_the_default_provider_adds_nothing_to_the_pane_argv(self) -> None:
         words = words_of(tl.pane_shell_command(["--pane", "right"]))
         self.assertEqual(words[-2:], ["--pane", "right"])
-        self.assertIn("AGY_TUI_IN_TMUX=1", words)
+        self.assertIn("CLI_AGENT_DESK_AGY_IN_TMUX=1", words)
 
     def test_toggle_bindings_name_the_provider(self) -> None:
         self.assertTrue(tl.toggle_command("zen", "sock", FakeProvider()).endswith("--tmux-socket sock --provider fake"))
@@ -244,7 +247,7 @@ class CliWiringTests(unittest.TestCase):
         from cli_agent_desk import gtk_host as gh
 
         with mock.patch.dict(providers._FACTORIES, {"fake": FakeProvider}), \
-                mock.patch.dict(os.environ, {"AGY_TUI_IN_TMUX": "1"}, clear=True), \
+                mock.patch.dict(os.environ, {"CLI_AGENT_DESK_AGY_IN_TMUX": "1"}, clear=True), \
                 mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
             self.assertEqual(cli.main(["--gtk", "--provider", "fake"]), 0)  # agy's marker is not ours
         launch.assert_called_once()

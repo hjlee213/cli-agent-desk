@@ -158,7 +158,7 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         self.assertEqual(
             (self.provider.tmux.socket, self.provider.tmux.session, self.provider.tmux.in_tmux_env,
              self.provider.tmux.new_title, self.provider.tmux.option_prefix),
-            ("claude-tui", "claude-desktop", "CLAUDE_TUI_IN_TMUX", "new claude session", "claude"),
+            ("cli-agent-desk-claude", "claude-desk", "CLI_AGENT_DESK_CLAUDE_IN_TMUX", "new claude session", "claude"),
         )
 
     def test_bin_name_is_the_claude_launcher(self) -> None:
@@ -183,8 +183,8 @@ class ProtocolAndRegistryTests(ProviderTestCase):
             default = ClaudeProvider()
         self.assertEqual(default.claude_dir, Path.home() / ".claude")
         self.assertEqual(default.quota_path, AI_USAGE_CACHE)
-        self.assertEqual(default.config_dir.name, "claude-tui")
-        self.assertEqual(default.state_dir.name, "claude-tui")
+        self.assertEqual(default.config_dir.name, "claude")
+        self.assertEqual(default.state_dir.name, "claude")
 
     def test_claude_config_dir_overrides_the_root(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/x/claude-root"}):

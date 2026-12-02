@@ -42,6 +42,7 @@ from .tmux_launcher import (
     tmux_available,
     toggle_pane,
 )
+from .migrate import CONFLICT, FOREIGN, migrate_legacy_state
 from .providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names
 from .statusline import install_instructions
 from .ui import render_pane, render_screen
@@ -160,6 +161,22 @@ def launch_tmux_workspace(
     return True  # pragma: no cover - exec_fn replaces the process
 
 
+def _migrate_state(provider: Provider) -> None:
+    """Move the provider's files out of the pre-rename directories; a failure is reported, never fatal."""
+    try:
+        outcomes = migrate_legacy_state(provider)
+    except OSError as exc:
+        print(f"{provider.bin_name}: could not move old state ({exc}); the old directory is unchanged", file=sys.stderr)
+        return
+    for old, new, outcome in outcomes:
+        if outcome == CONFLICT:
+            print(f"{provider.bin_name}: {old} and {new} both hold data; left both alone, "
+                  f"keep the one you need and remove the other", file=sys.stderr)
+        elif outcome == FOREIGN:
+            print(f"{provider.bin_name}: {old} is not a directory or links elsewhere; not moved to {new}",
+                  file=sys.stderr)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     argv_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser(_bin_name_for(argv_list), _requested_provider(argv_list))
@@ -172,6 +189,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--idle-cap must be 0 or more")
     provider = get_provider(args.provider)
     _apply_provider_paths(args, provider)
+    # Only commands that open the workspace move state; pane, toggle, kill and one-frame runs only read it.
+    if not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
+        _migrate_state(provider)
 
     if args.install_statusline:
         print(install_instructions(provider.name))
