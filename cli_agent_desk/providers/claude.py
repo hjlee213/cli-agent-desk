@@ -30,7 +30,7 @@ CLAUDE_TMUX = TmuxNames(
     in_tmux_env="CLI_AGENT_DESK_CLAUDE_IN_TMUX",
     new_title="new claude session",
     option_prefix="claude",
-    bin_name="claude-tui",
+    bin_name="desk-claude",
 )
 
 _ORANGE = "38;5;173"  # Claude orange (256-colour, so it also works under TERM=screen-256color)
@@ -734,9 +734,9 @@ class ClaudeProvider:
     bin_name = CLAUDE_TMUX.bin_name
     tmux = CLAUDE_TMUX
     labels = CLAUDE_LABELS
-    window_title = "Claude TUI"
-    wm_class = "claude-tui"
-    icon_name = "claude-tui"
+    window_title = "Claude Desk"
+    wm_class = "desk-claude"
+    icon_name = "desk-claude"
     needs_discovery = False  # ``--session-id`` names the new session up front
     reports_status_since = True  # run markers carry ``statusUpdatedAt``
 

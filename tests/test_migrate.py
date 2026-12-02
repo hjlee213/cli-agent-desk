@@ -231,7 +231,7 @@ class CliMigrationTests(unittest.TestCase):
                 with mock.patch.object(cli, "migrate_legacy_state", **kwargs), redirect_stderr(err):
                     cli._migrate_state(provider)
                 self.assertIn(expected, err.getvalue())
-                self.assertTrue(err.getvalue().startswith("claude-tui: "))
+                self.assertTrue(err.getvalue().startswith("desk-claude: "))
 
 
 if __name__ == "__main__":

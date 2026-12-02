@@ -1,4 +1,4 @@
-"""Interactive event loop, mouse handling and launcher for agy-tui.
+"""Interactive event loop, mouse handling and launcher for desk-agy.
 
 One loop serves three modes:
 

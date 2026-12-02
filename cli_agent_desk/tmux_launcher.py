@@ -77,11 +77,11 @@ def project_root() -> Path:
 
 
 def self_command(provider: Provider | None = None) -> list[str]:
-    """Interpreter plus the provider's bin wrapper (agy-tui's when it has none), so pane commands do not depend on the caller's cwd."""
+    """Interpreter plus the provider's bin wrapper (desk-agy's when it has none), so pane commands do not depend on the caller's cwd."""
     bin_dir = project_root() / "bin"
-    wrapper = bin_dir / (provider.bin_name if provider is not None else "agy-tui")
+    wrapper = bin_dir / (provider.bin_name if provider is not None else "desk-agy")
     if not wrapper.exists():
-        wrapper = bin_dir / "agy-tui"
+        wrapper = bin_dir / "desk-agy"
     return [sys.executable, str(wrapper)]
 
 
@@ -522,7 +522,7 @@ def tmux_available() -> bool:
 
 
 def kill_workspace(tmux: Tmux) -> bool:
-    """Shut down the private agy-tui tmux server (all panes and background sessions)."""
+    """Shut down the private desk-agy tmux server (all panes and background sessions)."""
     stopped = tmux.kill_server()
     if stopped:
         # Wait briefly for tmux to tear down the socket so an immediate restart never races.

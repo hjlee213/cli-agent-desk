@@ -258,9 +258,9 @@ class CliWiringTests(unittest.TestCase):
 
     def test_the_claude_wrapper_runs_the_launcher_with_the_claude_provider_first(self) -> None:
         with mock.patch("cli_agent_desk.__main__.main", return_value=0) as main, \
-                mock.patch.object(sys, "argv", ["claude-tui", "--interval", "5"]):
+                mock.patch.object(sys, "argv", ["desk-claude", "--interval", "5"]):
             with self.assertRaises(SystemExit) as caught:
-                runpy.run_path(str(BIN / "claude-tui"), run_name="__main__")
+                runpy.run_path(str(BIN / "desk-claude"), run_name="__main__")
         main.assert_called_once_with(["--provider", "claude", "--interval", "5"])
         self.assertEqual(caught.exception.code, 0)
 

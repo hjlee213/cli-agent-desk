@@ -123,7 +123,7 @@ class CommandBuilderTests(unittest.TestCase):
         words = shlex.split(command)
         self.assertEqual(words[0], "env")
         self.assertIn(f"{tl.PANE_ENV}=1", words)
-        self.assertTrue(words[-3].endswith("agy-tui") or any(w.endswith("bin/agy-tui") for w in words))
+        self.assertTrue(words[-3].endswith("desk-agy") or any(w.endswith("bin/desk-agy") for w in words))
         self.assertEqual(words[-2:], ["--pane", "right"])
 
     def test_pane_commands_name_the_socket_only_when_it_is_not_the_default(self) -> None:

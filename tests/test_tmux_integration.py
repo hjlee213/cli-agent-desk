@@ -1,4 +1,4 @@
-"""Runs the real tmux binary on a throwaway socket, with stub commands instead of agy-tui/agy."""
+"""Runs the real tmux binary on a throwaway socket, with stub commands instead of desk-agy/agy."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         # Private tmux socket dir so this never collides with a user's tmux server.
         self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name})
         self._env.start()
-        self.socket = f"agy-tui-test-{os.getpid()}"
+        self.socket = f"desk-agy-test-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
         self.state_path = Path(self._tmp.name) / "active.json"
         stubs = [
@@ -221,7 +221,7 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertFalse(tl.kill_workspace(self.tmux))
 
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
-        bin_path = Path(__file__).resolve().parent.parent / "bin" / "agy-tui"
+        bin_path = Path(__file__).resolve().parent.parent / "bin" / "desk-agy"
         first = subprocess.run(
             [sys.executable, str(bin_path), "--kill", "--tmux-socket", self.socket],
             capture_output=True, text=True, env=os.environ.copy(), check=False,

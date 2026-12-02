@@ -24,7 +24,7 @@ class RealTmuxResizeTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name})
         self._env.start()
-        self.socket = f"agy-tui-resize-{os.getpid()}"
+        self.socket = f"desk-agy-resize-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
         stubs = [
             mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300"),

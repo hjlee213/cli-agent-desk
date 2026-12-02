@@ -24,7 +24,7 @@ T0 = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 class StateFileTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self._tmp.name) / "nested" / "agy-tui"
+        self.dir = Path(self._tmp.name) / "nested" / "desk-agy"
         self.path = self.dir / "active.json"
 
     def tearDown(self) -> None:

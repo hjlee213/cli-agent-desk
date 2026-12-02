@@ -47,7 +47,7 @@ class LayoutFileTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self._tmp.name)
-        self.path = self.dir / "agy-tui" / "layout.json"
+        self.path = self.dir / "desk-agy" / "layout.json"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()

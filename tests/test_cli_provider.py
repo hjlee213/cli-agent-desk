@@ -60,46 +60,46 @@ class BinNameTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_version_names_the_selected_provider(self) -> None:
-        self.assertEqual(self._run_main(["--version"]), (0, f"agy-tui {__version__}\n", ""))
-        self.assertEqual(self._run_main(["--version", "--provider", "claude"]), (0, f"claude-tui {__version__}\n", ""))
-        self.assertEqual(self._run_main(["--provider=claude", "--version"])[1], f"claude-tui {__version__}\n")
+        self.assertEqual(self._run_main(["--version"]), (0, f"desk-agy {__version__}\n", ""))
+        self.assertEqual(self._run_main(["--version", "--provider", "claude"]), (0, f"desk-claude {__version__}\n", ""))
+        self.assertEqual(self._run_main(["--provider=claude", "--version"])[1], f"desk-claude {__version__}\n")
 
     def test_help_usage_names_the_selected_provider(self) -> None:
         code, out, _ = self._run_main(["--help", "--provider", "claude"])
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("usage: claude-tui "), out[:40])
-        self.assertTrue(self._run_main(["--help"])[1].startswith("usage: agy-tui "))
+        self.assertTrue(out.startswith("usage: desk-claude "), out[:40])
+        self.assertTrue(self._run_main(["--help"])[1].startswith("usage: desk-agy "))
 
     def test_wrapper_style_prepended_provider_gives_the_claude_name(self) -> None:
-        # bin/claude-tui calls main(["--provider", "claude", *argv]); the name must come from that prefix.
-        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--version"]), "claude-tui")
-        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--provider", "agy"]), "agy-tui")
+        # bin/desk-claude calls main(["--provider", "claude", *argv]); the name must come from that prefix.
+        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--version"]), "desk-claude")
+        self.assertEqual(cli._bin_name_for(["--provider", "claude", "--provider", "agy"]), "desk-agy")
 
     def test_unknown_provider_falls_back_to_the_agy_name(self) -> None:
-        self.assertEqual(cli._bin_name_for(["--provider", "nope"]), "agy-tui")
-        self.assertEqual(cli._bin_name_for([]), "agy-tui")
+        self.assertEqual(cli._bin_name_for(["--provider", "nope"]), "desk-agy")
+        self.assertEqual(cli._bin_name_for([]), "desk-agy")
 
     def test_messages_use_the_selected_provider_name(self) -> None:
         with mock.patch.object(cli, "tmux_available", return_value=False):
-            self.assertEqual(self._run_main(["--kill", "--provider", "claude"])[2], "claude-tui: tmux is not installed\n")
-            self.assertEqual(self._run_main(["--kill"])[2], "agy-tui: tmux is not installed\n")
+            self.assertEqual(self._run_main(["--kill", "--provider", "claude"])[2], "desk-claude: tmux is not installed\n")
+            self.assertEqual(self._run_main(["--kill"])[2], "desk-agy: tmux is not installed\n")
 
     def test_pane_re_invocation_still_runs_the_agy_wrapper(self) -> None:
         # The visible name changed; what a pane executes did not.
-        self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "agy-tui")
+        self.assertEqual(tl.self_command()[-1].rsplit("/", 1)[-1], "desk-agy")
 
     def test_pane_re_invocation_runs_the_selected_providers_wrapper(self) -> None:
         from cli_agent_desk.providers.claude import ClaudeProvider
 
         claude = ClaudeProvider()
-        self.assertEqual(tl.self_command(claude)[-1].rsplit("/", 1)[-1], "claude-tui")
-        self.assertIn("/bin/claude-tui", tl.pane_shell_command(["--pane", "right"], claude))
-        self.assertIn("/bin/claude-tui", tl.toggle_command("%1", "claude-tui", claude))
-        self.assertEqual(tl.self_command(providers.get_provider())[-1].rsplit("/", 1)[-1], "agy-tui")
+        self.assertEqual(tl.self_command(claude)[-1].rsplit("/", 1)[-1], "desk-claude")
+        self.assertIn("/bin/desk-claude", tl.pane_shell_command(["--pane", "right"], claude))
+        self.assertIn("/bin/desk-claude", tl.toggle_command("%1", "desk-claude", claude))
+        self.assertEqual(tl.self_command(providers.get_provider())[-1].rsplit("/", 1)[-1], "desk-agy")
 
     def test_a_provider_without_a_wrapper_falls_back_to_the_agy_wrapper(self) -> None:
         self.assertFalse((tl.project_root() / "bin" / FakeProvider.bin_name).exists())
-        self.assertEqual(tl.self_command(FakeProvider())[-1].rsplit("/", 1)[-1], "agy-tui")
+        self.assertEqual(tl.self_command(FakeProvider())[-1].rsplit("/", 1)[-1], "desk-agy")
 
     def test_help_shows_the_default_provider_of_the_launcher_that_was_run(self) -> None:
         self.assertIn("(default: claude)", self._run_main(["--provider", "claude", "--help"])[1])
@@ -111,7 +111,7 @@ class BinNameTests(unittest.TestCase):
         silent = tl.Tmux(runner=lambda argv: subprocess.CompletedProcess(argv, 0, "", ""), names=CLAUDE_TMUX)
         with self.assertRaises(tl.TmuxError) as raised:
             tl.read_workspace_meta(silent)
-        self.assertIn("start the workspace with claude-tui", str(raised.exception))
+        self.assertIn("start the workspace with desk-claude", str(raised.exception))
         self.assertNotIn("agy", str(raised.exception))
 
     def test_non_tty_refusals_name_the_selected_provider(self) -> None:
@@ -124,16 +124,16 @@ class BinNameTests(unittest.TestCase):
             provider = ClaudeProvider(claude_dir=Path(tmp) / "c", state_dir=Path(tmp) / "s", quota_path=Path(tmp) / "q")
             with self.assertRaises(SystemExit) as app_exit:
                 app_mod.App(provider=provider, fd=read_fd).run()
-        self.assertEqual(str(app_exit.exception), "claude-tui needs an interactive terminal; use --once for a static frame")
+        self.assertEqual(str(app_exit.exception), "desk-claude needs an interactive terminal; use --once for a static frame")
 
     def test_header_names_the_selected_provider(self) -> None:
         from cli_agent_desk.providers.claude import CLAUDE_LABELS
         from cli_agent_desk.ui import ViewState, render_screen
 
-        claude_frame = render_screen(ViewState(bin_name="claude-tui", labels=CLAUDE_LABELS), 120, 8)
-        self.assertIn(f" claude-tui {__version__}", claude_frame.splitlines()[0])
+        claude_frame = render_screen(ViewState(bin_name="desk-claude", labels=CLAUDE_LABELS), 120, 8)
+        self.assertIn(f" desk-claude {__version__}", claude_frame.splitlines()[0])
         self.assertNotIn("agy", claude_frame)
-        self.assertIn(f" agy-tui {__version__}", render_screen(ViewState(), 120, 8).splitlines()[0])
+        self.assertIn(f" desk-agy {__version__}", render_screen(ViewState(), 120, 8).splitlines()[0])
 
 
 class TmuxSocketTests(unittest.TestCase):

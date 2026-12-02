@@ -136,7 +136,7 @@ class WriteWorkspacePrefsTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.path = self.dir / "agy-tui" / "workspaces.json"
+        self.path = self.dir / "desk-agy" / "workspaces.json"
 
     def test_round_trip_and_creates_the_parent_directory(self) -> None:
         prefs = wsp.WorkspacePrefs(added=("/a", "/b"), hidden=("/h",))
@@ -501,7 +501,7 @@ class WorkspaceAppHarness(unittest.TestCase):
         (self.projects / "beta").mkdir()
         self.extra = root / "extra"
         self.extra.mkdir()
-        self.prefs_path = root / "config" / "agy-tui" / "workspaces.json"
+        self.prefs_path = root / "config" / "desk-agy" / "workspaces.json"
         self.convs = [conv("a", "/w/one"), conv("b", "/w/two")]
         # The real discover_workspaces binds PROJECT_ROOT as a default at definition time,
         # so point the app at a temp ~/Project by passing it explicitly.

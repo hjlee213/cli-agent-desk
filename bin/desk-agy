@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/python3
-"""``claude-tui``: shim for ``cli-agent-desk --provider claude``, run straight from the project checkout."""
+"""``desk-agy``: shim for ``cli-agent-desk --provider agy``, run straight from the project checkout."""
 
 import sys
 from pathlib import Path
@@ -10,4 +10,4 @@ from cli_agent_desk.__main__ import main  # noqa: E402
 
 if __name__ == "__main__":
     # Prepended, so an explicit --provider later on the command line still wins.
-    raise SystemExit(main(["--provider", "claude", *sys.argv[1:]]))
+    raise SystemExit(main(["--provider", "agy", *sys.argv[1:]]))

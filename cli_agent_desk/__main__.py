@@ -1,14 +1,14 @@
 """Command-line entry point.
 
-``agy-tui``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
-``agy-tui --standalone``          single-screen TUI, the provider's CLI runs inline
-``agy-tui --pane left|right``     the tmux sidebar or context monitor (used inside the workspace)
-``agy-tui --center-runner``       the centre pane's CLI wrapper (used inside the workspace)
-``agy-tui --once [--pane ...]``   print one frame and exit (smoke testing)
-``agy-tui --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
-``agy-tui --kill``                shut down the running agy-tui tmux workspace
-``agy-tui --restart``             shut down any running agy-tui tmux workspace and start a fresh one
-``agy-tui --install-statusline``  print the statusLine entry that feeds the quota block
+``desk-agy``                       tmux 3-pane workspace (attaches or creates it); standalone when tmux is unavailable
+``desk-agy --standalone``          single-screen TUI, the provider's CLI runs inline
+``desk-agy --pane left|right``     the tmux sidebar or context monitor (used inside the workspace)
+``desk-agy --center-runner``       the centre pane's CLI wrapper (used inside the workspace)
+``desk-agy --once [--pane ...]``   print one frame and exit (smoke testing)
+``desk-agy --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
+``desk-agy --kill``                shut down the running desk-agy tmux workspace
+``desk-agy --restart``             shut down any running desk-agy tmux workspace and start a fresh one
+``desk-agy --install-statusline``  print the statusLine entry that feeds the quota block
 
 ``--provider NAME`` picks the agent CLI (default: the registry default, see ``cli_agent_desk.providers``).
 """

@@ -24,9 +24,9 @@ class RealTmuxLayoutTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name})
         self._env.start()
-        self.socket = f"agy-tui-layout-{os.getpid()}"
+        self.socket = f"desk-agy-layout-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
-        self.layout = Path(self._tmp.name) / "agy-tui" / "layout.json"
+        self.layout = Path(self._tmp.name) / "desk-agy" / "layout.json"
         self.state = Path(self._tmp.name) / "active.json"
         stub = mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300")
         stub.start()

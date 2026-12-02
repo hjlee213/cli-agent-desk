@@ -4,12 +4,12 @@
 
 에이전트 CLI를 위한 의존성 없는 Python 3 TUI 데스크입니다. 왼쪽에는 대화 목록, 가운데에는 실행 중인 에이전트 세션, 오른쪽에는 컨텍스트 모니터가 있습니다. 프로바이더는 두 가지가 기본으로 들어 있으며, 각각 다음 명령으로 실행합니다.
 
-- `claude-tui`: **Claude Code(`claude`)**
-- `agy-tui`: **Google Antigravity CLI(`agy`)** ([agy-tui 사용하기](#agy-tui-사용하기) 참고)
+- `desk-claude`: **Claude Code(`claude`)**
+- `desk-agy`: **Google Antigravity CLI(`agy`)** ([desk-agy 사용하기](#desk-agy-사용하기) 참고)
 
 `cli-agent-desk --provider claude|agy`는 두 명령이 감싸는 프로바이더 중립 진입점입니다. 주로 내부 및 문서용입니다.
 
-[agy-tui](https://github.com/hjlee213/agy-tui)(Google Antigravity CLI)에서 갈라져 나왔습니다. 터미널은 물론 태블릿/데스크톱, 그리고 X11 / XFCE를 쓰는 Termux에서도 동작합니다.
+터미널은 물론 태블릿/데스크톱, 그리고 X11 / XFCE를 쓰는 Termux에서도 동작합니다.
 
 ## 기능
 
@@ -31,7 +31,7 @@
 
 - **Python** 3.10 이상, 표준 라이브러리만 사용합니다(3.14에서 테스트).
 - `PATH`에 **`claude`**.
-- **`tmux`**(선택, 3.8에서 테스트). 없으면 `claude-tui`는 단독 모드로 실행됩니다. tmux 3.2 이전에는 `copy-command`가 없어 tmux가 자체 클립보드 처리를 유지합니다.
+- **`tmux`**(선택, 3.8에서 테스트). 없으면 `desk-claude`는 단독 모드로 실행됩니다. tmux 3.2 이전에는 `copy-command`가 없어 tmux가 자체 클립보드 처리를 유지합니다.
 - **`--gtk` 전용**: Gtk 3.0, Gdk 3.0, Vte 2.91을 갖춘 PyGObject, 그리고 X11 또는 Wayland 디스플레이.
 - **선택**: 클립보드용 `xclip` / `xsel` / `wl-copy`, `o` 키용 `$DISPLAY`가 설정된 `xfce4-terminal`.
 
@@ -40,58 +40,58 @@
 ```bash
 git clone <repo-url> cli-agent-desk
 cd cli-agent-desk
-chmod +x bin/claude-tui
+chmod +x bin/desk-claude
 mkdir -p ~/.local/bin
-ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
+ln -sfn "$(pwd)/bin/desk-claude" ~/.local/bin/desk-claude
 ```
 
-`~/.local/bin`을 `PATH`에 추가한 뒤 `claude-tui`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 Termux 인터프리터이므로 다른 환경에서는 `#!/usr/bin/env python3`으로 바꾸거나, 체크아웃 안에서 `python3 -m cli_agent_desk --provider claude`를 실행하세요.
+`~/.local/bin`을 `PATH`에 추가한 뒤 `desk-claude`를 실행하세요. 래퍼는 체크아웃을 직접 실행하며 `--provider claude`를 넘깁니다. 첫 줄은 Termux 인터프리터이므로 다른 환경에서는 `#!/usr/bin/env python3`으로 바꾸거나, 체크아웃 안에서 `python3 -m cli_agent_desk --provider claude`를 실행하세요.
 
-데스크톱 항목 예시(`~/.local/share/applications/claude-tui.desktop`):
+데스크톱 항목 예시(`~/.local/share/applications/desk-claude.desktop`):
 
 ```ini
 [Desktop Entry]
 Type=Application
-Name=Claude TUI
-Exec=/home/you/.local/bin/claude-tui --gtk --title "Claude TUI" --wm-class claude-tui
-Icon=/path/to/claude-tui/assets/claude-tui.svg
+Name=Claude Desk
+Exec=/home/you/.local/bin/desk-claude --gtk --title "Claude Desk" --wm-class desk-claude
+Icon=/path/to/desk-claude/assets/desk-claude.svg
 ```
 
-`assets/claude-tui.svg`는 런처 아이콘입니다. GTK 창의 기본 아이콘 이름은 `claude-tui`입니다. `mkdir -p ~/.local/share/icons && cp assets/claude-tui.svg ~/.local/share/icons/`로 설치하면 `--gtk` 창과 독이 이름으로 아이콘을 찾습니다.
+`assets/desk-claude.svg`는 런처 아이콘입니다. GTK 창의 기본 아이콘 이름은 `desk-claude`입니다. `mkdir -p ~/.local/share/icons && cp assets/desk-claude.svg ~/.local/share/icons/`로 설치하면 `--gtk` 창과 독이 이름으로 아이콘을 찾습니다.
 
-## agy-tui 사용하기
+## desk-agy 사용하기
 
-같은 코드로 **Google Antigravity CLI(`agy`)** 도 구동합니다. `bin/agy-tui`는 agy용 래퍼(`--provider agy`, 기본값)이므로 `claude-tui` 옆에 설치하세요.
+같은 코드로 **Google Antigravity CLI(`agy`)** 도 구동합니다. `bin/desk-agy`는 agy용 래퍼(`--provider agy`, 기본값)이므로 `desk-claude` 옆에 설치하세요.
 
 ```bash
-ln -sfn "$(pwd)/bin/agy-tui" ~/.local/bin/agy-tui
+ln -sfn "$(pwd)/bin/desk-agy" ~/.local/bin/desk-agy
 ```
 
-- **별도 워크스페이스**: `agy-tui`는 자체 tmux 소켓 `cli-agent-desk-agy`, 세션 `agy-desk`, 캐시/설정 디렉터리를 쓰므로 `claude-tui`와 함께 실행할 수 있습니다. `agy-tui --kill`은 agy 워크스페이스만 중지합니다. 오른쪽 패널에는 agy의 파란 강조색과 아치 마스코트가 나옵니다.
-- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `claude-tui`와 마찬가지로 읽기만 합니다.
-- **실행 상태**: `agy`는 응답 대기(`WAITING`) 상태를 디스크에 기록하지 않으므로, `agy-tui`에서는 작업 중(초록 `●`), 열려 있는 유휴(회색 `●`), 닫힘(흐린 `○`) 3가지만 구분합니다. 금색 `◆` 대기 표시는 나타나지 않습니다.
+- **별도 워크스페이스**: `desk-agy`는 자체 tmux 소켓 `cli-agent-desk-agy`, 세션 `agy-desk`, 캐시/설정 디렉터리를 쓰므로 `desk-claude`와 함께 실행할 수 있습니다. `desk-agy --kill`은 agy 워크스페이스만 중지합니다. 오른쪽 패널에는 agy의 파란 강조색과 아치 마스코트가 나옵니다.
+- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `desk-claude`와 마찬가지로 읽기만 합니다.
+- **실행 상태**: `agy`는 응답 대기(`WAITING`) 상태를 디스크에 기록하지 않으므로, `desk-agy`에서는 작업 중(초록 `●`), 열려 있는 유휴(회색 `●`), 닫힘(흐린 `○`) 3가지만 구분합니다. 금색 `◆` 대기 표시는 나타나지 않습니다.
 - **프롬프트 상자는 하단 고정**: 가운데 패널은 `agy`를 직접 실행하며 별도 작성창이 없습니다. 기본적으로 `agy`는 인라인으로 그려지므로 패널을 스크롤하면 프롬프트도 함께 밀려납니다. `agy`에서 `/config`를 열어 **Rendering Mode**를 `full screen (altscreen)`으로 설정하세요. 프롬프트 바가 고정되고 휠이 대화를 스크롤하며, Claude Code와 같아집니다.
-- **플래그, 키, 경로**: [사용법과 CLI 플래그](#사용법과-cli-플래그), [조작](#조작), [상태 및 설정 경로](#상태-및-설정-경로)의 내용이 모두 적용됩니다. `claude-tui`는 `agy-tui`로, `claude`는 `agy`로 바꿔 읽으세요. `--gtk`의 창 제목, WM class, 아이콘 이름은 `Antigravity TUI`, `agy-tui-terminal`, `agy-tui`입니다.
+- **플래그, 키, 경로**: [사용법과 CLI 플래그](#사용법과-cli-플래그), [조작](#조작), [상태 및 설정 경로](#상태-및-설정-경로)의 내용이 모두 적용됩니다. `desk-claude`는 `desk-agy`로, `claude`는 `agy`로 바꿔 읽으세요. `--gtk`의 창 제목, WM class, 아이콘 이름은 `Antigravity Desk`, `desk-agy`, `desk-agy`입니다.
 
 ## 사용법과 CLI 플래그
 
 ```text
-claude-tui                          3분할 tmux 워크스페이스에 붙거나 새로 만듭니다
-claude-tui --standalone             tmux 없이 단일 프로세스 TUI
-claude-tui --gtk                    터치용 GTK3+VTE 창에서 워크스페이스 실행
-claude-tui --kill                   워크스페이스 서버와 모든 패널 중지
-claude-tui --restart                실행 중인 워크스페이스를 중지하고 새로 시작
-claude-tui --once                   한 프레임을 표준 출력으로 내보내고 종료 (크기: --cols / --rows)
-claude-tui --interval 60            자동 갱신 간격(초), 최소 1 (기본 60)
-claude-tui --idle-ttl 5             숨겨진 유휴 세션을 열어 두는 시간(분), 0 = 시간으로는 닫지 않음 (기본 5)
-claude-tui --idle-cap 4             숨겨진 유휴 세션을 열어 두는 최대 개수 (기본 4)
-claude-tui --provider claude        에이전트 CLI (bin/claude-tui는 claude로 지정, agy도 허용)
-claude-tui --tmux-socket NAME       사용할 tmux 소켓 (기본: cli-agent-desk-claude)
-claude-tui --state-file PATH        활성 대화 JSON (기본: ~/.cache/cli-agent-desk/claude/active.json)
-claude-tui --layout-file PATH       저장된 패널 폭 (기본: ~/.cache/cli-agent-desk/claude/layout.json)
-claude-tui --workspaces-file PATH   추가/숨긴 워크스페이스 (기본: ~/.config/cli-agent-desk/claude/workspaces.json)
-claude-tui --title/--font/--bg/--fg/--icon/--wm-class   창 옵션, --gtk와 함께 사용
-claude-tui --version
+desk-claude                          3분할 tmux 워크스페이스에 붙거나 새로 만듭니다
+desk-claude --standalone             tmux 없이 단일 프로세스 TUI
+desk-claude --gtk                    터치용 GTK3+VTE 창에서 워크스페이스 실행
+desk-claude --kill                   워크스페이스 서버와 모든 패널 중지
+desk-claude --restart                실행 중인 워크스페이스를 중지하고 새로 시작
+desk-claude --once                   한 프레임을 표준 출력으로 내보내고 종료 (크기: --cols / --rows)
+desk-claude --interval 60            자동 갱신 간격(초), 최소 1 (기본 60)
+desk-claude --idle-ttl 5             숨겨진 유휴 세션을 열어 두는 시간(분), 0 = 시간으로는 닫지 않음 (기본 5)
+desk-claude --idle-cap 4             숨겨진 유휴 세션을 열어 두는 최대 개수 (기본 4)
+desk-claude --provider claude        에이전트 CLI (bin/desk-claude는 claude로 지정, agy도 허용)
+desk-claude --tmux-socket NAME       사용할 tmux 소켓 (기본: cli-agent-desk-claude)
+desk-claude --state-file PATH        활성 대화 JSON (기본: ~/.cache/cli-agent-desk/claude/active.json)
+desk-claude --layout-file PATH       저장된 패널 폭 (기본: ~/.cache/cli-agent-desk/claude/layout.json)
+desk-claude --workspaces-file PATH   추가/숨긴 워크스페이스 (기본: ~/.config/cli-agent-desk/claude/workspaces.json)
+desk-claude --title/--font/--bg/--fg/--icon/--wm-class   창 옵션, --gtk와 함께 사용
+desk-claude --version
 ```
 
 `--restart`는 대화형 터미널이 필요하며 워크스페이스 안에서 실행하면 안 됩니다. `--pane`, `--center-runner`, `--toggle-pane`은 패널과 tmux 키 바인딩이 내부적으로 사용합니다.
@@ -114,7 +114,7 @@ claude-tui --version
 | 마우스 켜기 / 끄기 | `m` | — |
 | 종료 | `Ctrl+C` | — |
 
-`Ctrl+B` 다음 `d`를 누르면 세션을 실행 상태로 둔 채 셸로 분리됩니다. 모두 중지하려면 `claude-tui --kill`을 쓰세요.
+`Ctrl+B` 다음 `d`를 누르면 세션을 실행 상태로 둔 채 셸로 분리됩니다. 모두 중지하려면 `desk-claude --kill`을 쓰세요.
 
 tmux 가운데 패널의 복사 모드에서는 `Enter` 또는 `y`로 복사하고 종료, `Esc`로 종료, `Ctrl+C`로 선택 영역을 복사하거나 종료합니다. 복사 모드 밖에서는 Claude가 마우스 보고나 대체 화면을 켜 둔 경우 휠이 Claude로 전달되고(tmux 기본 `WheelUpPane` 바인딩), 그렇지 않으면 복사 모드로 들어갑니다.
 
@@ -122,7 +122,7 @@ tmux 가운데 패널의 복사 모드에서는 `Enter` 또는 `y`로 복사하�
 
 ## 데이터를 읽는 방식
 
-Claude의 파일은 읽기만 합니다. claude-tui는 자체 캐시와 설정 파일에만 씁니다. 네트워크 호출을 하지 않고 자격 증명도 읽지 않습니다.
+Claude의 파일은 읽기만 합니다. desk-claude는 자체 캐시와 설정 파일에만 씁니다. 네트워크 호출을 하지 않고 자격 증명도 읽지 않습니다.
 
 - **루트**: `$CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`.
 - **대화**: `projects/<dir>/<uuid>.jsonl`, 최상위만 읽습니다(서브에이전트 로그는 무시). 실제 사용자 프롬프트가 없는 세션은 숨깁니다. 제목은 사용자 지정 제목, AI 제목, 첫 프롬프트(120자) 순서입니다. 워크스페이스는 가장 자주 나온 `cwd`입니다. 스텝은 서로 다른 어시스턴트 메시지 ID의 수입니다.
@@ -132,16 +132,16 @@ Claude의 파일은 읽기만 합니다. claude-tui는 자체 캐시와 설정 �
 
 ## 사용량 한도
 
-오른쪽 패널은 갱신할 때마다 작은 캐시 파일을 읽습니다. claude-tui는 `~/.cache/ai-usage/claude.json`, agy-tui는 `~/.cache/ai-usage/agy.json`입니다(`$XDG_CACHE_HOME` 기준). CLI는 기본적으로 이 파일을 쓰지 않으므로, `statusLine` 훅이 수치를 복사해 두어야 합니다. 파일이 생기기 전까지 이 블록은 제목 아래에 `not set up (see README)`를 표시합니다.
+오른쪽 패널은 갱신할 때마다 작은 캐시 파일을 읽습니다. desk-claude는 `~/.cache/ai-usage/claude.json`, desk-agy는 `~/.cache/ai-usage/agy.json`입니다(`$XDG_CACHE_HOME` 기준). CLI는 기본적으로 이 파일을 쓰지 않으므로, `statusLine` 훅이 수치를 복사해 두어야 합니다. 파일이 생기기 전까지 이 블록은 제목 아래에 `not set up (see README)`를 표시합니다.
 
 **훅 설정.** `bin/statusline-usage`가 두 CLI 공용 훅입니다(Python 표준 라이브러리만 사용, `jq` 불필요). 추가할 항목을 출력합니다.
 
 ```bash
-claude-tui --install-statusline     # ~/.claude/settings.json (또는 $CLAUDE_CONFIG_DIR)용
-agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
+desk-claude --install-statusline     # ~/.claude/settings.json (또는 $CLAUDE_CONFIG_DIR)용
+desk-agy --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 ```
 
-`{"statusLine": {"type": "command", "command": "python3 /path/to/claude-tui/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
+`{"statusLine": {"type": "command", "command": "python3 /path/to/desk-claude/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
 
 훅은 상태 줄로 모델 이름을 출력하고 캐시를 원자적으로 다시 씁니다. 사용량 수치가 없으면 마지막 캐시를 그대로 둡니다. Claude Code는 statusLine에 `rate_limits`를 claude.ai Pro, Max, Ultra 구독자에게만, 그리고 첫 API 응답 이후에만 전달합니다. API 키로 로그인하면 이 파일은 만들어지지 않습니다.
 
@@ -171,7 +171,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 }
 ```
 
-**ai-usage.** [ai-usage](https://github.com/hjlee213/ai-usage)는 자체 TUI와 `/usage` 일회성 갱신을 갖춘 별도의 선택 도구입니다. 같은 캐시 파일을 쓰므로 여기서 아무것도 바꾸지 않아도 claude-tui, agy-tui와 함께 동작합니다. 필수는 아니며 위의 훅만으로 충분합니다. CLI마다 훅은 둘 중 하나만 쓰세요.
+**다른 도구.** 같은 형식으로 같은 캐시 파일을 쓰는 도구라면 여기서 아무것도 바꾸지 않아도 동작합니다. 이미 그런 statusLine 훅을 쓰고 있다면 CLI마다 훅은 하나만 두세요.
 
 테스트는 샘플 statusLine JSON을 `bin/statusline-usage`에 파이프로 넘기고(`XDG_CACHE_HOME`은 임시 디렉터리로 지정) 결과를 프로바이더로 읽어 확인했습니다. 실제 Claude Code나 agy 세션 안에서는 아직 실행해 보지 않았습니다.
 
@@ -187,7 +187,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 | 추가 / 숨긴 워크스페이스 | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
 | tmux 소켓 / 세션 | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (소켓만) |
 
-`agy-tui`와 `claude-tui`는 함께 실행할 수 있습니다. 소켓, 세션(`agy-desk`), 환경 변수 표식(`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`), 디렉터리가 서로 분리되어 있습니다. `claude-tui --kill`은 claude 워크스페이스만 중지합니다.
+`desk-agy`와 `desk-claude`는 함께 실행할 수 있습니다. 소켓, 세션(`agy-desk`), 환경 변수 표식(`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`), 디렉터리가 서로 분리되어 있습니다. `desk-claude --kill`은 claude 워크스페이스만 중지합니다.
 
 ## 프로바이더 구조
 
@@ -203,9 +203,9 @@ python3 -m unittest discover -s tests -q
 
 ## 제한 사항
 
-- 업그레이드 후에도 기존 워크스페이스는 예전 패널 코드를 계속 실행합니다. 실행 중인 세션을 재사용하므로 `claude-tui --restart`를 실행하세요.
-- cli-agent-desk 로 개명하면서 tmux 소켓 이름이 바뀌었습니다(`claude-tui` → `cli-agent-desk-claude`, `agy-tui` → `cli-agent-desk-agy`). 개명 전에 시작한 워크스페이스는 옛 소켓에서 돌고, 새 코드는 그 서버를 찾지도 멈추지도 못합니다. `tmux -L claude-tui kill-server`(또는 `agy-tui`)로 끝내거나 패널을 닫은 뒤 다시 시작하세요. 첫 실행 때 `~/.cache/claude-tui`, `~/.config/claude-tui` 를 `~/.cache/cli-agent-desk/claude`, `~/.config/cli-agent-desk/claude` 로 옮기고(agy 도 같은 방식) 옛 경로는 심볼릭 링크로 남기므로, 옛 워크스페이스도 다시 시작하기 전까지 레이아웃과 활성 대화를 그대로 씁니다.
-- 워크스페이스의 tmux 서버는 `~/.tmux.conf`를 적용한 채 시작됩니다. claude-tui는 `-f`를 넘기지 않습니다.
+- 업그레이드 후에도 기존 워크스페이스는 예전 패널 코드를 계속 실행합니다. 실행 중인 세션을 재사용하므로 `desk-claude --restart`를 실행하세요.
+- cli-agent-desk 로 개명하면서 명령 이름이 바뀌었습니다(`claude-tui` → `desk-claude`, `agy-tui` → `desk-agy`). `~/.local/bin` 링크, 런처, 데스크톱 항목을 새 이름으로 바꾸세요. tmux 소켓 이름도 바뀌었습니다(`claude-tui` → `cli-agent-desk-claude`, `agy-tui` → `cli-agent-desk-agy`). 개명 전에 시작한 워크스페이스는 옛 소켓에서 돌고, 새 코드는 그 서버를 찾지도 멈추지도 못합니다. `tmux -L claude-tui kill-server`(또는 `agy-tui`)로 끝내거나 패널을 닫은 뒤 다시 시작하세요. 첫 실행 때 `~/.cache/claude-tui`, `~/.config/claude-tui` 를 `~/.cache/cli-agent-desk/claude`, `~/.config/cli-agent-desk/claude` 로 옮기고(agy 도 같은 방식) 옛 경로는 심볼릭 링크로 남기므로, 옛 워크스페이스도 다시 시작하기 전까지 레이아웃과 활성 대화를 그대로 씁니다.
+- 워크스페이스의 tmux 서버는 `~/.tmux.conf`를 적용한 채 시작됩니다. desk-claude는 `-f`를 넘기지 않습니다.
 - statusLine 훅이 없으면 사용량 한도 블록은 `not set up (see README)`만 표시하고, `rate_limits`가 없으면 비어 있습니다. Python 3.10이 명시된 최소 버전이지만, 테스트는 3.14에서만 했습니다.
 
 ## 라이선스

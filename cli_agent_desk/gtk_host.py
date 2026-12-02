@@ -356,7 +356,7 @@ def launch_gtk_host(
     wm_class: str | None = None,
     provider: Provider | None = None,
 ) -> int:
-    """Open a GTK3 + VTE 2.91 window running ``agy-tui`` with native touch scrolling."""
+    """Open a GTK3 + VTE 2.91 window running ``desk-agy`` with native touch scrolling."""
     provider = get_provider() if provider is None else provider
     try:
         import gi

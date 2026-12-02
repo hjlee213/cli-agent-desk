@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 
-BIN = Path(__file__).resolve().parent.parent / "bin" / "agy-tui"
+BIN = Path(__file__).resolve().parent.parent / "bin" / "desk-agy"
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
@@ -24,7 +24,7 @@ class RealTmuxCollapseTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name})
         self._env.start()
-        self.socket = f"agy-tui-collapse-{os.getpid()}"
+        self.socket = f"desk-agy-collapse-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
         stubs = [
             mock.patch.object(tl, "pane_shell_command", side_effect=lambda args, **kw: "sleep 300"),
@@ -146,7 +146,7 @@ class RealTmuxCollapseTests(unittest.TestCase):
             capture_output=True, text=True, env=os.environ.copy(), check=False,
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("agy-tui:", proc.stderr)
+        self.assertIn("desk-agy:", proc.stderr)
 
 
 if __name__ == "__main__":

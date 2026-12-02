@@ -92,8 +92,8 @@ class AgyProviderTests(unittest.TestCase):
         )
 
     def test_bin_name_is_the_agy_launcher(self) -> None:
-        self.assertEqual(AgyProvider().bin_name, "agy-tui")
-        self.assertEqual(AGY_TMUX.bin_name, "agy-tui")
+        self.assertEqual(AgyProvider().bin_name, "desk-agy")
+        self.assertEqual(AGY_TMUX.bin_name, "desk-agy")
 
     def test_argv_delegates_to_the_agy_commands(self) -> None:
         provider = AgyProvider()

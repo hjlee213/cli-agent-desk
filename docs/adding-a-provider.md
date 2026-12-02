@@ -13,7 +13,7 @@ Read the shipped providers alongside this guide: `cli_agent_desk/providers/claud
 | `cli_agent_desk/providers/codex.py` | New: the `Provider` class, `TmuxNames`, `UiLabels`. |
 | `cli_agent_desk/providers/__init__.py` | Register the class in `_FACTORIES`. |
 | `cli_agent_desk/statusline.py` | Quota builder in `_BUILDERS`, settings path in `settings_path()`. |
-| `bin/codex-tui` | New: shim copied from `bin/claude-tui`. |
+| `bin/desk-codex` | New: shim copied from `bin/desk-claude`. |
 | `tests/test_provider_codex.py` | New tests, plus small additions to existing test modules. |
 
 The app and tmux layers take the provider as a parameter, so they need no change. `providers/base.py` holds the shared shapes, and `_storage.py` holds `APP_DIR` and the directory helpers.
@@ -35,7 +35,7 @@ CODEX_TMUX = TmuxNames(
     in_tmux_env="CLI_AGENT_DESK_CODEX_IN_TMUX",
     new_title="new codex session",
     option_prefix="codex",
-    bin_name="codex-tui",
+    bin_name="desk-codex",
 )
 CODEX_LABELS = UiLabels(
     provider="codex",
@@ -54,8 +54,8 @@ class CodexProvider:
     tmux = CODEX_TMUX
     labels = CODEX_LABELS
     window_title = "Codex TUI"
-    wm_class = "codex-tui"
-    icon_name = "codex-tui"
+    wm_class = "desk-codex"
+    icon_name = "desk-codex"
     state_dir = cache_dir() / APP_DIR / "codex"
     config_dir = user_config_dir() / APP_DIR / "codex"
     quota_path = cache_dir() / "ai-usage" / "codex.json"
@@ -83,7 +83,7 @@ Defined in `cli_agent_desk/providers/base.py`. `isinstance(obj, Provider)` check
 
 - `name`: the registry key and `--provider` value (`codex`). It also names the directory under `APP_DIR`.
 - `command`: the executable that runs the CLI (`codex`). It is the first item of the argv from `new_argv()` and `resume_argv()`.
-- `bin_name`: the launcher name the user types (`codex-tui`). It appears in `--version`, help and messages, and it selects the shim that panes re-run (see [The shim](#the-shim)).
+- `bin_name`: the launcher name the user types (`desk-codex`). It appears in `--version`, help and messages, and it selects the shim that panes re-run (see [The shim](#the-shim)).
 - `tmux`: a `TmuxNames` (see below).
 - `labels`: a `UiLabels` (see below).
 - `window_title`, `wm_class`, `icon_name`: defaults for the `--gtk` window.
@@ -128,7 +128,7 @@ Defined in `base.py`, and each provider sets one. Derive every value from the pr
 | `in_tmux_env` | `CLI_AGENT_DESK_<NAME>_IN_TMUX` | `CLI_AGENT_DESK_CODEX_IN_TMUX` |
 | `new_title` | `new <name> session` | `new codex session` |
 | `option_prefix` | `<name>` | `codex` |
-| `bin_name` | `<name>-tui` | `codex-tui` |
+| `bin_name` | `desk-<name>` | `desk-codex` |
 
 - `socket` and `session` name the private tmux server and the workspace session on it.
 - `in_tmux_env` is set on the panes the launcher starts. A process that has it set counts as already inside that workspace: `__main__.py` does not start a workspace from there, and `--restart` refuses. The GTK host removes it from the child environment.
@@ -156,7 +156,7 @@ Defined in `base.py`. `provider`, `quota_title`, `run_status` and `cache_read` a
 
 Claude sets these in `__init__` and agy as class attributes; either works.
 
-A new provider needs no `LEGACY_NAMES` entry. `migrate.py` maps only the pre-rename `claude-tui` and `agy-tui` directories, and returns nothing for any other name. `tests/test_migrate.py` asserts that table exactly, so leave it unchanged.
+A new provider needs no `LEGACY_NAMES` entry. `migrate.py` maps only the pre-rename `desk-claude` and `desk-agy` directories, and returns nothing for any other name. `tests/test_migrate.py` asserts that table exactly, so leave it unchanged.
 
 ## Quota
 
@@ -197,15 +197,15 @@ _FACTORIES: dict[str, Callable[[], Provider]] = {
 
 ## The shim
 
-`bin/codex-tui` is a copy of `bin/claude-tui` with the provider changed:
+`bin/desk-codex` is a copy of `bin/desk-claude` with the provider changed:
 
 ```python
 raise SystemExit(main(["--provider", "codex", *sys.argv[1:]]))
 ```
 
-Make it executable with `chmod +x bin/codex-tui`. Its first line is the Termux interpreter, as in the other shims. The README explains the change for other systems.
+Make it executable with `chmod +x bin/desk-codex`. Its first line is the Termux interpreter, as in the other shims. The README explains the change for other systems.
 
-Panes re-run `bin/<bin_name>` (`tmux_launcher.self_command`). Without the shim they fall back to `bin/agy-tui`, with `--provider codex` still appended. The workspace then works, but its panes launch through agy's wrapper.
+Panes re-run `bin/<bin_name>` (`tmux_launcher.self_command`). Without the shim they fall back to `bin/desk-agy`, with `--provider codex` still appended. The workspace then works, but its panes launch through agy's wrapper.
 
 ## Tests
 
@@ -224,7 +224,7 @@ Run the suite with `python3 -m unittest discover -s tests -q`.
 - [ ] `state_dir` and `config_dir` under `APP_DIR`; `quota_path` at `ai-usage/codex.json`.
 - [ ] Registered in `_FACTORIES`; `DEFAULT_PROVIDER` unchanged.
 - [ ] `statusline.py`: a `_BUILDERS` entry and a `settings_path()` branch.
-- [ ] `bin/codex-tui`: copied from `bin/claude-tui`, `--provider codex`, executable.
+- [ ] `bin/desk-codex`: copied from `bin/desk-claude`, `--provider codex`, executable.
 - [ ] No `LEGACY_NAMES` entry.
 - [ ] Tests: `test_provider_codex.py`, the accent and mascot checks, the leak lifecycle, and statusline and `--version` cases.
 - [ ] `python3 -m unittest discover -s tests -q` passes.

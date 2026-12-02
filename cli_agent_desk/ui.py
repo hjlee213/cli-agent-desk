@@ -1,4 +1,4 @@
-"""Pure stdlib ANSI renderer for the agy-tui panels.
+"""Pure stdlib ANSI renderer for the desk-agy panels.
 
 Rendering and mouse hit-testing both read the same ``compute_geometry``
 result, so a click can never land on a different region than the one drawn.
@@ -112,7 +112,7 @@ class ViewState:
     show_left: bool = True  # standalone: False collapses the sidebar and gives its columns to the centre
     show_right: bool = True  # standalone: False collapses the context monitor likewise
     labels: UiLabels = LABELS  # wording for the provider in use; set from the provider by the app layer
-    bin_name: str = "agy-tui"  # launcher name in the top bar; set from the provider by the app layer
+    bin_name: str = "desk-agy"  # launcher name in the top bar; set from the provider by the app layer
 
     @property
     def workspace(self) -> str:

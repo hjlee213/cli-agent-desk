@@ -162,8 +162,8 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         )
 
     def test_bin_name_is_the_claude_launcher(self) -> None:
-        self.assertEqual(self.provider.bin_name, "claude-tui")
-        self.assertEqual(self.provider.tmux.bin_name, "claude-tui")
+        self.assertEqual(self.provider.bin_name, "desk-claude")
+        self.assertEqual(self.provider.tmux.bin_name, "desk-claude")
 
     def test_ui_labels_and_window_identity(self) -> None:
         labels = self.provider.labels
@@ -174,7 +174,7 @@ class ProtocolAndRegistryTests(ProviderTestCase):
         )
         self.assertEqual(
             (self.provider.window_title, self.provider.wm_class, self.provider.icon_name),
-            ("Claude TUI", "claude-tui", "claude-tui"),
+            ("Claude Desk", "desk-claude", "desk-claude"),
         )
         self.assertFalse(self.provider.needs_discovery)
 

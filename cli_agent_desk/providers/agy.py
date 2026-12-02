@@ -37,7 +37,7 @@ AGY_TMUX = TmuxNames(
     in_tmux_env="CLI_AGENT_DESK_AGY_IN_TMUX",
     new_title="new agy session",
     option_prefix="agy",
-    bin_name="agy-tui",
+    bin_name="desk-agy",
 )
 
 AGY_LABELS = UiLabels(
@@ -473,9 +473,9 @@ class AgyProvider:
     bin_name = AGY_TMUX.bin_name
     tmux = AGY_TMUX
     labels = AGY_LABELS
-    window_title = "Antigravity TUI"
-    wm_class = "agy-tui-terminal"
-    icon_name = "agy-tui"
+    window_title = "Antigravity Desk"
+    wm_class = "desk-agy"
+    icon_name = "desk-agy"
     state_dir = cache_dir() / APP_DIR / "agy"
     config_dir = user_config_dir() / APP_DIR / "agy"
     quota_path = AI_USAGE_CACHE
