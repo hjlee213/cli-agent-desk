@@ -1,10 +1,15 @@
 <p align="right"><a href="README.md">English</a> | <b>한국어</b></p>
 
-# claude-tui
+# cli-agent-desk
 
-**Claude Code(`claude`)** 를 위한 의존성 없는 Python 3 TUI 런처이자 실시간 컨텍스트 모니터입니다. 왼쪽에는 대화 목록, 가운데에는 실행 중인 `claude` 세션, 오른쪽에는 컨텍스트 모니터가 있습니다.
+에이전트 CLI를 위한 의존성 없는 Python 3 TUI 데스크입니다. 왼쪽에는 대화 목록, 가운데에는 실행 중인 에이전트 세션, 오른쪽에는 컨텍스트 모니터가 있습니다. 프로바이더는 두 가지가 기본으로 들어 있으며, 각각 다음 명령으로 실행합니다.
 
-[agy-tui](https://github.com/hjlee213/agy-tui)(Google Antigravity CLI)에서 갈라져 나왔고, 이 체크아웃은 Antigravity CLI도 `agy-tui`로 실행할 수 있습니다([agy-tui 사용하기](#agy-tui-사용하기) 참고). 터미널은 물론 태블릿/데스크톱, 그리고 X11 / XFCE를 쓰는 Termux에서도 동작합니다.
+- `claude-tui`: **Claude Code(`claude`)**
+- `agy-tui`: **Google Antigravity CLI(`agy`)** ([agy-tui 사용하기](#agy-tui-사용하기) 참고)
+
+`cli-agent-desk --provider claude|agy`는 두 명령이 감싸는 프로바이더 중립 진입점입니다. 주로 내부 및 문서용입니다.
+
+[agy-tui](https://github.com/hjlee213/agy-tui)(Google Antigravity CLI)에서 갈라져 나왔습니다. 터미널은 물론 태블릿/데스크톱, 그리고 X11 / XFCE를 쓰는 Termux에서도 동작합니다.
 
 ## 기능
 
@@ -33,8 +38,8 @@
 ## 설치
 
 ```bash
-git clone <repo-url> claude-tui
-cd claude-tui
+git clone <repo-url> cli-agent-desk
+cd cli-agent-desk
 chmod +x bin/claude-tui
 mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
@@ -186,7 +191,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 
 ## 프로바이더 구조
 
-에이전트별 코드는 `cli_agent_desk/providers/`에 있습니다. `base.py`(`Provider` 프로토콜), `claude.py`, `agy.py`, 그리고 `--provider` 레지스트리인 `__init__.py`(기본값 `agy`)로 이루어져 있습니다.
+에이전트별 코드는 `cli_agent_desk/providers/`에 있습니다. `base.py`(`Provider` 프로토콜), `claude.py`, `agy.py`, 그리고 `--provider` 레지스트리인 `__init__.py`(기본값 `agy`)로 이루어져 있습니다. 다른 에이전트 CLI를 추가하려면 [Adding a provider](docs/adding-a-provider.md)(영문)를 참고하세요.
 
 ## 개발
 
@@ -194,7 +199,7 @@ agy-tui --install-statusline        # ~/.gemini/antigravity-cli/settings.json용
 python3 -m unittest discover -s tests -q
 ```
 
-마지막 실행: 테스트 745개 모두 통과(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
+마지막 실행: 테스트 765개 모두 통과(Python 3.14, tmux 3.8). tmux 통합 테스트는 `TMUX_TMPDIR`을 임시 디렉터리로 지정한 일회용 소켓을 사용합니다.
 
 ## 제한 사항
 

@@ -34,7 +34,7 @@ class TmuxNames:
     in_tmux_env: str  # env var marking panes the launcher started
     new_title: str  # window title for a brand-new conversation
     option_prefix: str  # session/pane options are named ``@<prefix>_<name>``
-    bin_name: str  # launcher program name the user sees and types (``agy-tui``); pane commands do not use it
+    bin_name: str  # launcher program name the user sees and types (``agy-tui``); pane commands re-run ``bin/<bin_name>``
 
     def opt(self, name: str) -> str:
         """Full name of a user option on this workspace's session or panes: ``@<option_prefix>_<name>``."""

@@ -1,10 +1,15 @@
 <p align="right"><b>English</b> | <a href="README.ko.md">한국어</a></p>
 
-# claude-tui
+# cli-agent-desk
 
-A zero-dependency Python 3 TUI launcher and live context monitor for **Claude Code (`claude`)**: conversations on the left, a live `claude` session in the centre, a context monitor on the right.
+A zero-dependency Python 3 TUI desk for agent CLIs: conversations on the left, a live agent session in the centre, a context monitor on the right. Two providers ship with it, each run by its own command:
 
-Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity CLI), and this checkout also runs the Antigravity CLI as `agy-tui` (see [Using agy-tui](#using-agy-tui)). Works in terminals and on tablets/desktops, including Termux with X11 / XFCE.
+- `claude-tui`: **Claude Code (`claude`)**
+- `agy-tui`: **Google Antigravity CLI (`agy`)**, see [Using agy-tui](#using-agy-tui)
+
+`cli-agent-desk --provider claude|agy` is the provider-neutral entry point that both commands wrap. It is mainly for internal and docs use.
+
+Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity CLI). Works in terminals and on tablets/desktops, including Termux with X11 / XFCE.
 
 ## Features
 
@@ -33,8 +38,8 @@ Derived from [agy-tui](https://github.com/hjlee213/agy-tui) (Google Antigravity 
 ## Installation
 
 ```bash
-git clone <repo-url> claude-tui
-cd claude-tui
+git clone <repo-url> cli-agent-desk
+cd cli-agent-desk
 chmod +x bin/claude-tui
 mkdir -p ~/.local/bin
 ln -sfn "$(pwd)/bin/claude-tui" ~/.local/bin/claude-tui
@@ -186,7 +191,7 @@ Tested by piping sample statusLine JSON into `bin/statusline-usage` (with `XDG_C
 
 ## Provider architecture
 
-Agent-specific code lives in `cli_agent_desk/providers/`: `base.py` (the `Provider` protocol), `claude.py`, `agy.py`, and `__init__.py`, the `--provider` registry (default `agy`).
+Agent-specific code lives in `cli_agent_desk/providers/`: `base.py` (the `Provider` protocol), `claude.py`, `agy.py`, and `__init__.py`, the `--provider` registry (default `agy`). To add another agent CLI, see [Adding a provider](docs/adding-a-provider.md).
 
 ## Development
 
@@ -194,7 +199,7 @@ Agent-specific code lives in `cli_agent_desk/providers/`: `base.py` (the `Provid
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 745 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 765 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 
