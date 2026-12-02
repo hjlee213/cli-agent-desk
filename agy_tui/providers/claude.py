@@ -59,7 +59,7 @@ SYNTHETIC_MODEL = "<synthetic>"  # placeholder model Claude Code writes for erro
 TAIL_BYTES = 256 * 1024  # stats_only reads only this much from the end of a session file
 TITLE_MAX = 120
 PREVIEW_MAX = 300
-INDEX_VERSION = 2  # 2 records the claude root in the index; version 1 files are rebuilt
+INDEX_VERSION = 3  # 3 adds last_active; 2 records the claude root in the index; older files are rebuilt
 # Bulky bookkeeping lines. Their ``type`` is the first key, so a prefix test drops them before json.loads.
 SKIP_PREFIXES = (
     '{"type":"api-request',
@@ -211,8 +211,9 @@ def find_session_file(claude_dir: Path, conv_id: str) -> Path | None:
 # ---- session index -------------------------------------------------------------------------
 
 def _scan_session(path: Path) -> dict | None:
-    """One pass over a session log: titles, first real prompt, distinct step ids and cwd counts."""
+    """One pass over a session log: titles, first real prompt, distinct step ids, cwd counts and last message time."""
     custom_title = ai_title = first_prompt = ""
+    last_active: float | None = None
     message_ids: set[str] = set()
     cwds: dict[str, int] = {}
     try:
@@ -229,6 +230,9 @@ def _scan_session(path: Path) -> dict | None:
                 elif kind == "ai-title":
                     ai_title = _text(entry.get("aiTitle")) or ai_title
                 elif kind in ("user", "assistant") and not entry.get("isSidechain"):
+                    stamp = parse_time(entry.get("timestamp"))
+                    if stamp is not None and (last_active is None or stamp.timestamp() > last_active):
+                        last_active = stamp.timestamp()
                     cwd = entry.get("cwd")
                     if isinstance(cwd, str) and cwd:
                         cwds[cwd] = cwds.get(cwd, 0) + 1
@@ -245,6 +249,7 @@ def _scan_session(path: Path) -> dict | None:
         "first_prompt": first_prompt,
         "steps": len(message_ids),
         "cwds": cwds,
+        "last_active": last_active,
     }
 
 
@@ -399,6 +404,11 @@ def live_stamp(claude_dir: Path) -> tuple:
 
 # ---- conversations -------------------------------------------------------------------------
 
+def _last_active(record: dict, mtime_ns: int) -> float:
+    """Epoch seconds of a session's last message, or its log's mtime when no message carries a timestamp."""
+    stamp = _number(record.get("last_active"))
+    return stamp if stamp is not None else mtime_ns / 1_000_000_000
+
 def load_conversations(
     claude_dir: Path,
     index_path: Path | None = None,
@@ -408,8 +418,14 @@ def load_conversations(
     live = live_sessions(claude_dir)
     conversations: list[ConversationSummary] = []
     seen: set[str] = set()
-    sessions = sorted(index_sessions(claude_dir, index_path), key=lambda item: item[1], reverse=True)
-    for path, mtime_ns, record in sessions:
+    # The log's mtime also moves when Claude Code opens or closes a session and appends bookkeeping
+    # lines, so the last message's own timestamp orders the list; the mtime only backs a log without one.
+    sessions = sorted(
+        ((path, _last_active(record, mtime_ns), record) for path, mtime_ns, record in index_sessions(claude_dir, index_path)),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    for path, active, record in sessions:
         if len(conversations) >= limit:
             break
         session_id = path.stem
@@ -429,7 +445,7 @@ def load_conversations(
                 title=_clip(title, TITLE_MAX) or session_id[:8],
                 preview=first_prompt,
                 step_count=_count(record.get("steps")),
-                last_modified_time=datetime.fromtimestamp(mtime_ns / 1_000_000_000, tz=timezone.utc),
+                last_modified_time=datetime.fromtimestamp(active, tz=timezone.utc),
                 workspace_path=_dominant_cwd(record.get("cwds")),
                 project_id=path.parent.name,
                 status=IDLE_STATUS if state is None else _LISTED_STATUS.get(state.status, IDLE_STATUS),

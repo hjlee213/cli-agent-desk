@@ -365,19 +365,37 @@ class ListingTests(ProviderTestCase):
         self.assertEqual((conv.title, conv.step_count), ("Still listed", 1))
 
     def test_limit_keeps_the_newest_sessions(self) -> None:
-        base = 1_700_000_000
         for offset, sid in enumerate((SID, SID2, SID3)):
-            path = write_session(self.root, [user_line(f"prompt {offset}", sid=sid)], sid=sid)
-            os.utime(path, (base + offset * 10, base + offset * 10))
+            write_session(self.root, [user_line(f"prompt {offset}", sid=sid, ts=f"2026-12-01T00:00:0{offset}Z")], sid=sid)
         ids = [conv.conversation_id for conv in self.provider.list_conversations(limit=2)]
         self.assertEqual(ids, [SID3, SID2])
 
-    def test_last_modified_time_comes_from_the_file_mtime(self) -> None:
-        path = write_session(self.root, [user_line("x")])
+    def test_last_modified_time_falls_back_to_the_file_mtime_without_message_times(self) -> None:
+        line = user_line("x")
+        del line["timestamp"]
+        path = write_session(self.root, [line])
         os.utime(path, (1_800_000_000, 1_800_000_000))
         conv = self.provider.list_conversations()[0]
         self.assertEqual(conv.last_modified_time, datetime.fromtimestamp(1_800_000_000, tz=timezone.utc))
         self.assertEqual(conv.project_id, "-w-project")
+
+    def test_last_modified_time_is_the_last_message_not_the_file_mtime(self) -> None:
+        path = write_session(self.root, [
+            user_line("x", ts="2026-12-01T11:00:00.000Z"),
+            assistant_line("msg_a", [text("done")], ts="2026-12-01T11:46:57.484Z"),
+            user_line("side", ts="2026-12-05T00:00:00.000Z", sidechain=True),
+            {"type": "last-prompt", "lastPrompt": "x", "sessionId": SID},  # appended on open and close
+        ])
+        os.utime(path, (1_800_000_000, 1_800_000_000))
+        conv = self.provider.list_conversations()[0]
+        self.assertEqual(conv.last_modified_time, datetime(2026, 12, 1, 11, 46, 57, 484000, tzinfo=timezone.utc))
+
+    def test_reopening_a_session_does_not_reorder_the_list(self) -> None:
+        older = write_session(self.root, [user_line("older", ts="2026-12-01T01:00:00Z", sid=SID)], sid=SID)
+        newer = write_session(self.root, [user_line("newer", ts="2026-12-01T02:00:00Z", sid=SID2)], sid=SID2)
+        os.utime(newer, (1_700_000_000, 1_700_000_000))
+        os.utime(older, (1_700_000_100, 1_700_000_100))  # opened and closed after the newer one was written
+        self.assertEqual([c.title for c in self.provider.list_conversations()], ["newer", "older"])
 
 
 class RunningStateTests(ProviderTestCase):
@@ -581,7 +599,7 @@ class IndexCacheTests(ProviderTestCase):
             "root": "/some/other/claude",
             "files": {f"projects/-w-project/{SID}.jsonl": {
                 "mtime_ns": st.st_mtime_ns, "size": st.st_size, "custom_title": "", "ai_title": "",
-                "first_prompt": "BOGUS", "steps": 0, "cwds": {},
+                "first_prompt": "BOGUS", "steps": 0, "cwds": {}, "last_active": 0,
             }},
         }
         self.state.mkdir(parents=True)
@@ -597,7 +615,7 @@ class IndexCacheTests(ProviderTestCase):
             "version": 1,
             "files": {f"projects/-w-project/{SID}.jsonl": {
                 "mtime_ns": st.st_mtime_ns, "size": st.st_size, "custom_title": "", "ai_title": "",
-                "first_prompt": "BOGUS", "steps": 0, "cwds": {},
+                "first_prompt": "BOGUS", "steps": 0, "cwds": {}, "last_active": 0,
             }},
         }
         self.state.mkdir(parents=True)
