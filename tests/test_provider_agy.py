@@ -18,6 +18,7 @@ from cli_agent_desk.providers.agy import (  # noqa: E402
     AGY_LABELS,
     AGY_TMUX,
     AgyProvider,
+    has_active_step,
     live_lock_ids,
     live_stamp,
     load_conversations,
@@ -68,6 +69,47 @@ def make_db(path: Path, rows: list[tuple[str, str]]) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def make_full_db(
+    path: Path,
+    rows: list[tuple[str, str, int, str, int]],
+) -> None:
+    """Write ``conversation_summaries`` with ``not_fully_idle``: ``(cid, status, not_fully_idle, parent_id, killed)``."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,"
+            " step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT, status TEXT, project_id TEXT,"
+            " parent_conversation_id TEXT, not_fully_idle NUMERIC NOT NULL DEFAULT 0,"
+            " killed INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.executemany(
+            "INSERT INTO conversation_summaries (conversation_id, title, step_count, last_modified_time,"
+            " workspace_uris, status, project_id, parent_conversation_id, not_fully_idle, killed)"
+            " VALUES (?, ?, 1, '2026-12-01T00:00:00Z', '[]', ?, '', ?, ?, ?)",
+            [(cid, cid, status, parent_id, nfi, killed) for cid, status, nfi, parent_id, killed in rows],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def make_conv_db(conversations_dir: Path, conv_id: str, statuses: list[int]) -> Path:
+    """Write ``conversations/<conv_id>.db`` with a ``steps`` table holding the given integer statuses."""
+    conversations_dir.mkdir(parents=True, exist_ok=True)
+    db_file = conversations_dir / f"{conv_id}.db"
+    conn = sqlite3.connect(db_file)
+    try:
+        conn.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0)")
+        conn.executemany(
+            "INSERT INTO steps (idx, step_type, status) VALUES (?, 132, ?)",
+            [(idx, status) for idx, status in enumerate(statuses)],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_file
 
 
 class AgyProviderTests(unittest.TestCase):
@@ -214,6 +256,137 @@ class LiveStampTests(PresenceFixture):
         provider.db_path = db
         provider.presence_dir = self.presence
         self.assertEqual(provider.live_stamp(), live_stamp(db, self.presence))
+
+    @requires_flock
+    def test_the_stamp_moves_when_an_open_sessions_conversation_db_or_wal_changes(self) -> None:
+        db = self.base / "conversation_summaries.db"
+        db.write_bytes(b"a")
+        conv_dir = self.base / "conversations"
+        conv_dir.mkdir()
+        open_db = conv_dir / "open.db"
+        open_wal = conv_dir / "open.db-wal"
+        closed_db = conv_dir / "closed.db"
+        open_db.write_bytes(b"1")
+        closed_db.write_bytes(b"1")
+        with held_lock(self.presence / "open.lock"):
+            before = live_stamp(db, self.presence)
+            closed_db.write_bytes(b"12")  # closed session changes do not move the stamp
+            self.assertEqual(live_stamp(db, self.presence), before)
+            open_db.write_bytes(b"12")
+            after_db = live_stamp(db, self.presence)
+            self.assertNotEqual(after_db, before)
+            open_wal.write_bytes(b"w")
+            self.assertNotEqual(live_stamp(db, self.presence), after_db)
+
+
+class BackgroundTaskDetectionTests(PresenceFixture):
+    def test_has_active_step_recognises_pending_running_and_generating_and_ignores_terminal_steps(self) -> None:
+        conv_dir = self.base / "conversations"
+        make_conv_db(conv_dir, "pending", [3, 1])
+        make_conv_db(conv_dir, "bg", [3, 2, 3])  # step 1 still RUNNING after planner step 2 finished
+        make_conv_db(conv_dir, "gen", [3, 8])
+        make_conv_db(conv_dir, "done", [3, 4, 6, 7])
+        (conv_dir / "corrupt.db").write_bytes(b"not sqlite")
+        self.assertTrue(has_active_step("pending", conv_dir))
+        self.assertTrue(has_active_step("bg", conv_dir))
+        self.assertTrue(has_active_step("gen", conv_dir))
+        self.assertFalse(has_active_step("done", conv_dir))
+        self.assertFalse(has_active_step("corrupt", conv_dir))
+        self.assertFalse(has_active_step("missing", conv_dir))
+        self.assertFalse(has_active_step("../escape", conv_dir))
+
+    def test_not_fully_idle_marks_an_idle_summary_as_running_and_alive(self) -> None:
+        db = self.base / "conversation_summaries.db"
+        make_full_db(db, [
+            ("bg", "CASCADE_RUN_STATUS_IDLE", 1, "", 0),
+            ("idle", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+        ])
+        convs = {c.conversation_id: c for c in load_conversations(db)}
+        self.assertTrue(convs["bg"].is_running)
+        self.assertTrue(convs["bg"].is_alive)
+        self.assertFalse(convs["idle"].is_running)
+        self.assertFalse(convs["idle"].is_alive)
+
+    @requires_flock
+    def test_open_session_with_active_step_is_running_even_when_summary_was_reset_to_idle(self) -> None:
+        db = self.base / "conversation_summaries.db"
+        make_full_db(db, [
+            ("open_bg", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+            ("open_idle", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+            ("closed_stale", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+        ])
+        conv_dir = self.base / "conversations"
+        make_conv_db(conv_dir, "open_bg", [3, 2, 3])
+        make_conv_db(conv_dir, "open_idle", [3, 6, 7])
+        make_conv_db(conv_dir, "closed_stale", [3, 2])  # unlocked: must not count as running
+        give_fd(self.proc, 4242, "3", self.presence / "open_bg.lock")
+        give_fd(self.proc, 4343, "3", self.presence / "open_idle.lock")
+
+        provider = AgyProvider()
+        provider.db_path = db
+        provider.presence_dir = self.presence
+        provider.proc_root = self.proc
+        with held_lock(self.presence / "open_bg.lock"), held_lock(self.presence / "open_idle.lock"):
+            convs = {c.conversation_id: c for c in provider.list_conversations()}
+            states = provider.live_states()
+            running = provider.running_ids()
+
+        self.assertTrue(convs["open_bg"].is_running)
+        self.assertTrue(convs["open_bg"].is_alive)
+        self.assertFalse(convs["open_idle"].is_running)
+        self.assertTrue(convs["open_idle"].is_alive)
+        self.assertFalse(convs["closed_stale"].is_running)
+        self.assertFalse(convs["closed_stale"].is_alive)
+        self.assertEqual(running, {"open_bg"})
+        self.assertEqual(states, {
+            "open_bg": LiveSession(RUN_BUSY, status_since=STAMP.timestamp(), pid=4242),
+            "open_idle": LiveSession(RUN_IDLE, status_since=STAMP.timestamp(), pid=4343),
+        })
+
+    @requires_flock
+    def test_open_parent_with_a_running_child_subagent_is_running(self) -> None:
+        db = self.base / "conversation_summaries.db"
+        make_full_db(db, [
+            ("p_step", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+            ("c_step", "CASCADE_RUN_STATUS_IDLE", 0, "p_step", 0),
+            ("p_nfi", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+            ("c_nfi", "CASCADE_RUN_STATUS_IDLE", 1, "p_nfi", 0),
+            ("p_done", "CASCADE_RUN_STATUS_IDLE", 0, "", 0),
+            ("c_done", "CASCADE_RUN_STATUS_IDLE", 0, "p_done", 0),
+            ("c_killed", "CASCADE_RUN_STATUS_RUNNING", 1, "p_done", 1),
+        ])
+        conv_dir = self.base / "conversations"
+        make_conv_db(conv_dir, "p_step", [3])
+        make_conv_db(conv_dir, "c_step", [3, 8])  # child generating despite summary reset
+        make_conv_db(conv_dir, "p_nfi", [3])
+        make_conv_db(conv_dir, "p_done", [3])
+        make_conv_db(conv_dir, "c_done", [3])
+
+        with (
+            held_lock(self.presence / "p_step.lock"),
+            held_lock(self.presence / "p_nfi.lock"),
+            held_lock(self.presence / "p_done.lock"),
+        ):
+            convs = {c.conversation_id: c for c in load_conversations(db)}
+
+        self.assertEqual(
+            {cid: convs[cid].is_running for cid in ("p_step", "p_nfi", "p_done")},
+            {"p_step": True, "p_nfi": True, "p_done": False},
+        )
+
+    @requires_flock
+    def test_unlisted_open_session_with_active_step_is_reported_busy(self) -> None:
+        db = self.base / "conversation_summaries.db"
+        make_full_db(db, [])
+        make_conv_db(self.base / "conversations", "old_bg", [3, 2])
+        give_fd(self.proc, 5151, "3", self.presence / "old_bg.lock")
+        provider = AgyProvider()
+        provider.db_path = db
+        provider.presence_dir = self.presence
+        provider.proc_root = self.proc
+        with held_lock(self.presence / "old_bg.lock"):
+            states = provider.live_states()
+        self.assertEqual(states, {"old_bg": LiveSession(RUN_BUSY, pid=5151)})
 
 
 if __name__ == "__main__":

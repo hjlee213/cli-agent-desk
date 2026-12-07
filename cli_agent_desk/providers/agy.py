@@ -58,8 +58,14 @@ AGY_LABELS = UiLabels(
 AGY_DATA_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DATA_DIR / "conversation_summaries.db"
 PRESENCE_DIR = AGY_DATA_DIR / "presence"  # one <conv_id>.lock per open agy session, held with flock
+CONVERSATIONS_DIR = AGY_DATA_DIR / "conversations"  # one <conv_id>.db per conversation, written only by its own agy
 BRAIN_DIR = AGY_DATA_DIR / "brain"
 AI_USAGE_CACHE = cache_dir() / "ai-usage" / "agy.json"
+
+RUNNING_STATUS = "CASCADE_RUN_STATUS_RUNNING"
+# CortexStepStatus values in conversations/<id>.db while a step is still active:
+# 1=PENDING, 2=RUNNING (including background tasks), 8=GENERATING.
+_ACTIVE_STEP_STATUSES = (1, 2, 8)
 
 
 
@@ -71,7 +77,7 @@ MODEL_WINDOWS: tuple[tuple[str, int], ...] = (
 
 _CONVERSATION_SQL = """
 SELECT conversation_id, title, preview, step_count, last_modified_time,
-       workspace_uris, status, project_id, parent_conversation_id
+       workspace_uris, status, project_id, parent_conversation_id{not_fully_idle}
 FROM conversation_summaries
 WHERE killed = 0{children}
 ORDER BY last_modified_time DESC
@@ -123,8 +129,47 @@ def _to_int(value: object, default: int = 0) -> int:
     return default
 
 
+def _is_truthy(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return False
+
+
 def _sqlite_ro_uri(db_path: Path) -> str:
     return f"file:{urllib.parse.quote(str(db_path))}?mode=ro"
+
+
+def _conversations_dir(db_path: Path, conversations_dir: Path | None) -> Path:
+    if conversations_dir is not None:
+        return Path(conversations_dir)
+    return CONVERSATIONS_DIR if Path(db_path) == DB_PATH else Path(db_path).parent / "conversations"
+
+
+def has_active_step(conv_id: str, conversations_dir: Path = CONVERSATIONS_DIR) -> bool:
+    """True when ``conversations/<conv_id>.db`` has a pending, running (including background task) or generating step."""
+    if not conv_id or "/" in conv_id or conv_id in (".", ".."):
+        return False
+    db_file = Path(conversations_dir) / f"{conv_id}.db"
+    if not db_file.is_file():
+        return False
+    conn = None
+    try:
+        conn = sqlite3.connect(_sqlite_ro_uri(db_file), uri=True, timeout=0.5)
+        placeholders = ",".join("?" for _ in _ACTIVE_STEP_STATUSES)
+        row = conn.execute(
+            f"SELECT 1 FROM steps WHERE status IN ({placeholders}) LIMIT 1",
+            _ACTIVE_STEP_STATUSES,
+        ).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def live_lock_ids(presence_dir: Path = PRESENCE_DIR) -> frozenset[str]:
@@ -193,28 +238,61 @@ def load_conversations(
     limit: int = 200,
     *,
     presence_dir: Path | None = None,
+    conversations_dir: Path | None = None,
 ) -> list[ConversationSummary]:
     """Return non-killed conversations, newest first, opened read-only.
 
-    ``is_alive`` is true for a conversation whose session is open (presence lock held) or RUNNING.
-    ``presence_dir`` defaults to agy's own folder, or to ``presence/`` beside a custom ``db_path``.
+    ``is_alive`` is true for a conversation whose session is open (presence lock held) or busy.
+    A conversation counts as running when ``status`` says RUNNING, when ``not_fully_idle`` is set
+    (e.g. a background task, subagent or timer outliving the agent turn), or—for an open session—when
+    its own ``conversations/<id>.db`` (or a child conversation's) still has an active step, which
+    survives another ``agy`` process's startup reconciliation resetting ``conversation_summaries.db``.
+    ``presence_dir`` and ``conversations_dir`` default to agy's own folders, or sibling folders
+    beside a custom ``db_path``.
     """
     if not Path(db_path).is_file():
         return []
     if presence_dir is None:
         presence_dir = PRESENCE_DIR if Path(db_path) == DB_PATH else Path(db_path).parent / "presence"
+    conv_dir = _conversations_dir(Path(db_path), conversations_dir)
+    alive = live_lock_ids(presence_dir)
     children = "" if include_children else " AND (parent_conversation_id IS NULL OR parent_conversation_id = '')"
     conn = None
+    child_rows: list[tuple] = []
     try:
         conn = sqlite3.connect(_sqlite_ro_uri(Path(db_path)), uri=True, timeout=1.0)
-        rows = conn.execute(_CONVERSATION_SQL.format(children=children), (int(limit),)).fetchall()
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)").fetchall()}
+        nfi_col = ", not_fully_idle" if "not_fully_idle" in columns else ", 0"
+        rows = conn.execute(
+            _CONVERSATION_SQL.format(not_fully_idle=nfi_col, children=children),
+            (int(limit),),
+        ).fetchall()
+        if alive:
+            placeholders = ",".join("?" for _ in alive)
+            child_rows = conn.execute(
+                f"SELECT conversation_id, parent_conversation_id, status{nfi_col} "
+                f"FROM conversation_summaries "
+                f"WHERE killed = 0 AND parent_conversation_id IN ({placeholders})",
+                tuple(alive),
+            ).fetchall()
     except sqlite3.Error:
         return []
     finally:
         if conn is not None:
             conn.close()
 
-    alive = live_lock_ids(presence_dir)
+    active_parents: set[str] = set()
+    for child_id, parent_id, child_status, child_nfi in child_rows:
+        parent_key = str(parent_id or "")
+        if not parent_key or parent_key in active_parents:
+            continue
+        if (
+            "RUNNING" in str(child_status or "")
+            or _is_truthy(child_nfi)
+            or has_active_step(str(child_id or ""), conv_dir)
+        ):
+            active_parents.add(parent_key)
+
     conversations: list[ConversationSummary] = []
     for row in rows:
         conversation_id = str(row[0] or "")
@@ -223,6 +301,14 @@ def load_conversations(
         preview = str(row[2] or "")
         title = first_line(row[1]) or first_line(preview) or conversation_id[:8]
         status = str(row[6] or "")
+        not_fully_idle = _is_truthy(row[9])
+        is_locked = conversation_id in alive
+        is_busy = (
+            ("RUNNING" in status)
+            or not_fully_idle
+            or (is_locked and (conversation_id in active_parents or has_active_step(conversation_id, conv_dir)))
+        )
+        effective_status = RUNNING_STATUS if (is_busy and "RUNNING" not in status) else status
         conversations.append(
             ConversationSummary(
                 conversation_id=conversation_id,
@@ -232,9 +318,9 @@ def load_conversations(
                 last_modified_time=parse_time(row[4]),
                 workspace_path=decode_workspace(row[5]),
                 project_id=str(row[7] or ""),
-                status=status,
+                status=effective_status,
                 parent_conversation_id=str(row[8] or ""),
-                is_alive=(conversation_id in alive) or ("RUNNING" in status),
+                is_alive=is_locked or is_busy,
             )
         )
     return conversations
@@ -459,10 +545,20 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
     return (st.st_mtime_ns, st.st_size)
 
 
-def live_stamp(db_path: Path = DB_PATH, presence_dir: Path = PRESENCE_DIR) -> tuple:
-    """Moves when the conversation DB (or its WAL) changes or a session opens or closes; equal otherwise."""
+def live_stamp(
+    db_path: Path = DB_PATH,
+    presence_dir: Path = PRESENCE_DIR,
+    conversations_dir: Path | None = None,
+) -> tuple:
+    """Moves when the summary DB, any open session's conversation DB, or open locks change; equal otherwise."""
     db = Path(db_path)
-    return (_file_stamp(db), _file_stamp(db.with_name(db.name + "-wal")), tuple(sorted(live_lock_ids(presence_dir))))
+    conv_dir = _conversations_dir(db, conversations_dir)
+    locked = tuple(sorted(live_lock_ids(presence_dir)))
+    conv_stamps = tuple(
+        (cid, _file_stamp(conv_dir / f"{cid}.db"), _file_stamp(conv_dir / f"{cid}.db-wal"))
+        for cid in locked
+    )
+    return (_file_stamp(db), _file_stamp(db.with_name(db.name + "-wal")), locked, conv_stamps)
 
 
 class AgyProvider:
@@ -483,10 +579,16 @@ class AgyProvider:
     reports_status_since = True  # status_since is the conversation's last-modified time, see live_states
     db_path = DB_PATH
     presence_dir = PRESENCE_DIR
+    conversations_dir: Path | None = None
     proc_root = Path("/proc")
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
-        return load_conversations(db_path=self.db_path, limit=limit, presence_dir=self.presence_dir)
+        return load_conversations(
+            db_path=self.db_path,
+            limit=limit,
+            presence_dir=self.presence_dir,
+            conversations_dir=self.conversations_dir,
+        )
 
     def running_ids(self) -> set[str]:
         return {conv.conversation_id for conv in self.list_conversations() if conv.is_running}
@@ -504,12 +606,14 @@ class AgyProvider:
                 states[conv_id] = LiveSession(RUN_BUSY, status_since=since, pid=pids.get(conv_id))
             elif conv_id in locked:
                 states[conv_id] = LiveSession(RUN_IDLE, status_since=since, pid=pids.get(conv_id))
+        conv_dir = _conversations_dir(self.db_path, self.conversations_dir)
         for conv_id in locked.difference(states):  # an open session older than the listed conversations
-            states[conv_id] = LiveSession(RUN_IDLE, pid=pids.get(conv_id))
+            run_state = RUN_BUSY if has_active_step(conv_id, conv_dir) else RUN_IDLE
+            states[conv_id] = LiveSession(run_state, pid=pids.get(conv_id))
         return states
 
     def live_stamp(self) -> object | None:
-        return live_stamp(self.db_path, self.presence_dir)
+        return live_stamp(self.db_path, self.presence_dir, self.conversations_dir)
 
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
         return load_transcript(conv_id, stats_only=stats_only)
