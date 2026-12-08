@@ -84,6 +84,7 @@ class ViewState:
     workspaces: list[str] = field(default_factory=lambda: [ALL_WORKSPACES])
     workspace_index: int = 0
     selected: int = 0
+    current_id: str | None = None  # conversation open in the centre pane, highlighted apart from the focus
     list_offset: int = 0
     list_follow: bool = True  # False after a wheel scroll: the list view moves on its own while the focus stays put
     transcript_scroll: int = 0
@@ -707,7 +708,8 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
             rows.append(_line([(f"  in {target}", DIM)], base))
             continue
         dot, dot_codes = _marker(item)
-        rows.append(_line([(f"{dot} ", dot_codes), (item.title, "")], base))
+        title_codes = _join_codes(BOLD, accent) if item.conversation_id == state.current_id else ""
+        rows.append(_line([(f"{dot} ", dot_codes), (item.title, title_codes)], base))
         age = relative_time(item.last_modified_time, now)
         rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
     return header + rows

@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import ui as ui_mod  # noqa: E402
 from cli_agent_desk.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
 from cli_agent_desk.app import App, reload_state, tokenize_keys  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
@@ -482,6 +483,16 @@ class FocusFollowTests(AppHarness):
         self.addCleanup(tmp.cleanup)
         self.app.state_path = Path(tmp.name) / "active.json"
         return self.app.state_path
+
+    def test_the_sidebar_highlights_the_centre_conversation_apart_from_the_focus(self) -> None:
+        write_active_state(ActiveState(conversation_id="c"), self.use_sidebar())
+        self.keys("j")  # focus "a" while "c" is open in the centre
+        self.app._sync()
+        self.assertEqual((self.focused_id(), self.app.state.current_id), ("a", "c"))
+        rows = ui_mod._left_panel(self.app.state, 40, 20, self.app.state.now)
+        accent = self.app.state.labels.accent_sgr
+        marked = [segs[1][0] for segs, _ in rows if len(segs) > 1 and segs[1][1] == f"1;{accent}"]
+        self.assertEqual(marked, [selected.title for selected in self.listing if selected.conversation_id == "c"])
 
     def test_focus_on_the_current_conversation_follows_it_up_the_list(self) -> None:
         self.press("j", "j", "j", "\r")  # open "c", the third row, which makes it the current conversation

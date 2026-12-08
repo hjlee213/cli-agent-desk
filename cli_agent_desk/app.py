@@ -436,6 +436,7 @@ class App:
             self._check_pane_drag()
         clamp_selection(state)
         if self.mode == "left":
+            state.current_id = self._current_id()
             state.transcript = None  # the sidebar lists conversations and never shows a transcript
         elif self.mode == "right":
             item = state.pinned
