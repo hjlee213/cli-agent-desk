@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -149,6 +150,16 @@ class TerminalRcTests(unittest.TestCase):
             self.assertEqual(gh.read_terminalrc_font(rc), "D2Coding 13")
             rc.write_text("[Configuration]\nFontName=   \n", encoding="utf-8")
             self.assertIsNone(gh.read_terminalrc_font(rc))
+
+
+class ChildEnvTests(unittest.TestCase):
+    def test_sets_xterm_term_even_when_parent_has_dumb_term(self) -> None:
+        with mock.patch.dict(os.environ, {"TERM": "dumb", "TMUX": "/tmp/tmux-1,2,3"}, clear=True):
+            env = dict(item.split("=", 1) for item in gh._child_env("#ffffff"))
+        self.assertEqual(env["TERM"], "xterm-256color")
+        self.assertEqual(env["COLORTERM"], "truecolor")
+        self.assertEqual(env["COLORFGBG"], "0;15")
+        self.assertNotIn("TMUX", env)
 
 
 class VteSpawnSmokeTests(unittest.TestCase):

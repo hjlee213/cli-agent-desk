@@ -339,6 +339,8 @@ def _child_env(bg: str, provider: Provider | None = None) -> list[str]:
     env = dict(os.environ)
     env.pop("TMUX", None)
     env.pop((get_provider() if provider is None else provider).tmux.in_tmux_env, None)
+    env["TERM"] = "xterm-256color"
+    env.setdefault("COLORTERM", "truecolor")
     if Path("/data/data/com.termux").exists():
         env.setdefault("TERMUX_VERSION", "1")
     if bg.lower() in ("#fff", "#ffffff", "white"):
