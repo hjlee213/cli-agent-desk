@@ -2,7 +2,7 @@
 
 # cli-agent-desk
 
-에이전트 CLI를 위한 의존성 없는 Python 3 3단 패널 TUI 데스크입니다. 왼쪽에는 대화 목록, 가운데에는 실행 중인 에이전트 세션, 오른쪽에는 컨텍스트 모니터가 있습니다. 일반 터미널과 SSH는 물론 태블릿/데스크톱, X11 / Wayland를 쓰는 Termux에서도 동작합니다.
+Python 3 표준 라이브러리만으로 동작하는 에이전트 CLI용 3단 패널 TUI 데스크입니다(별도 `pip` 패키지 없음, 3단 라이브 워크스페이스에는 `tmux` 필요). 왼쪽에는 대화 목록, 가운데에는 실행 중인 에이전트 세션, 오른쪽에는 컨텍스트 모니터가 있습니다. 일반 터미널과 SSH는 물론 태블릿/데스크톱, X11 / Wayland를 쓰는 Termux에서도 동작합니다.
 
 프로바이더는 두 가지가 기본으로 들어 있으며, 각각 다음 명령으로 실행합니다.
 
@@ -86,9 +86,9 @@
 
 ## 요구 사항
 
-- **Python** 3.10 이상, 표준 라이브러리만 사용합니다(3.14에서 테스트).
+- **Python** 3.10 이상, 표준 라이브러리만 사용합니다(3.14에서 테스트, `pip` 패키지 불필요).
+- **`tmux`** (**3단 라이브 워크스페이스에 필수**, 3.8에서 테스트). `sudo apt install tmux`(Debian/Ubuntu), `brew install tmux`(macOS), `pkg install tmux`(Termux) 등으로 먼저 설치하세요. `tmux`가 없으면 안내 문구와 함께 `--standalone` 대화 기록 미리보기 모드로 폴백됩니다. tmux 3.2 이전에는 `copy-command`가 없어 tmux가 자체 클립보드 처리를 유지합니다.
 - `PATH`에 **`claude`** 및/또는 **`agy`**.
-- **`tmux`**(선택, 3.8에서 테스트). 없으면 `desk-claude`는 단독 모드로 실행됩니다. tmux 3.2 이전에는 `copy-command`가 없어 tmux가 자체 클립보드 처리를 유지합니다.
 - **`--gtk` 전용**: Gtk 3.0, Gdk 3.0, Vte 2.91을 갖춘 PyGObject, 그리고 X11 또는 Wayland 디스플레이.
 - **선택**: 클립보드용 `xclip` / `xsel` / `wl-copy` / `pbcopy` / `termux-clipboard-set`, `o` 키용 `$DISPLAY`가 설정된 `xfce4-terminal`.
 
@@ -135,7 +135,7 @@ Icon=desk-claude
 같은 코드로 **Google Antigravity CLI(`agy`)** 도 구동합니다. `bin/desk-agy`는 agy용 래퍼(`--provider agy`, 기본값)입니다.
 
 - **별도 워크스페이스**: `desk-agy`는 자체 tmux 소켓 `cli-agent-desk-agy`, 세션 `agy-desk`, 캐시/설정 디렉터리를 쓰므로 `desk-claude`와 함께 실행할 수 있습니다. `desk-agy --kill`은 agy 워크스페이스만 중지합니다.
-- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `desk-claude`와 마찬가지로 읽기만 합니다.
+- **읽는 데이터**: `~/.gemini/antigravity-cli` 아래 agy 자체 파일(대화 요약과 `brain/`), 그리고 사용량 파일 `~/.cache/ai-usage/agy.json`(이 파일을 쓰는 훅은 [사용량 한도](#사용량-한도) 참고). `desk-claude`와 마찬가지로 읽기만 합니다. Antigravity GUI 앱과 `agy` CLI는 대화 저장소를 공유하지 않으므로 `desk-agy`에는 `agy` CLI에서 진행한 대화만 표시됩니다(반면 `desk-claude`는 `~/.claude/projects/`를 공유하는 CLI와 GUI/IDE 대화가 함께 표시됩니다).
 - **실행 상태**: `agy`는 응답 대기(`WAITING`) 상태를 별도로 디스크에 기록하지 않고, 사용자 응답이나 승인을 기다리는 동안에도 `RUNNING`(또는 활성 스텝) 상태로 남깁니다. 그래서 `desk-agy`에서는 금색 `◆` 대신 **작업 중(초록 `●`)** 으로 분류되며, 덕분에 대기 중인 세션도 유휴 정리(자동 회수) 대상에서 제외됩니다. 결과적으로 `desk-agy`는 작업 중/응답 대기(초록 `●`), 열려 있는 유휴(회색 `●`), 닫힘(흐린 `○`) 3가지를 표시합니다.
 - **프롬프트 상자는 하단 고정**: 가운데 패널은 `agy`를 직접 실행하며 별도 작성창이 없습니다. 기본적으로 `agy`는 인라인으로 그려지므로 패널을 스크롤하면 프롬프트도 함께 밀려납니다. `agy`에서 `/config`를 열어 **Rendering Mode**를 `full screen (altscreen)`으로 설정하세요. 프롬프트 바가 고정되고 휠이 대화를 스크롤하며, Claude Code와 같아집니다.
 - **플래그, 키, 경로**: [사용법과 CLI 플래그](#사용법과-cli-플래그), [조작](#조작), [상태 및 설정 경로](#상태-및-설정-경로)의 내용이 모두 적용됩니다. `desk-claude`는 `desk-agy`로, `claude`는 `agy`로 바꿔 읽으세요. `--gtk`의 기본 창 제목, WM class, 아이콘 이름은 `Antigravity Desk`, `desk-agy`, `desk-agy`입니다.
@@ -192,7 +192,7 @@ tmux 가운데 패널의 복사 모드에서는 `Enter` 또는 `y`로 복사하�
 에이전트의 파일은 읽기만 합니다. `cli-agent-desk`는 자체 캐시와 설정 파일에만 씁니다. 네트워크 호출을 하지 않고 자격 증명도 읽지 않습니다.
 
 - **루트**: `$CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`.
-- **대화**: `projects/<dir>/<uuid>.jsonl`, 최상위만 읽습니다(서브에이전트 로그는 무시). 실제 사용자 프롬프트가 없는 세션은 숨깁니다. 제목은 사용자 지정 제목, AI 제목, 첫 프롬프트(120자) 순서입니다. 워크스페이스는 가장 자주 나온 `cwd`입니다. 스텝은 서로 다른 어시스턴트 메시지 ID의 수입니다.
+- **대화**: `projects/<dir>/<uuid>.jsonl`, 최상위만 읽습니다(서브에이전트 로그는 무시). `~/.claude/projects/`를 공유하는 Claude Code CLI와 GUI/IDE 세션 대화가 모두 목록에 나타납니다. 실제 사용자 프롬프트가 없는 세션은 숨깁니다. 제목은 사용자 지정 제목, AI 제목, 첫 프롬프트(120자) 순서입니다. 워크스페이스는 가장 자주 나온 `cwd`입니다. 스텝은 서로 다른 어시스턴트 메시지 ID의 수입니다.
 - **실행 중**: 프로세스가 살아 있고 `status`가 `busy`인 `sessions/<pid>.json` 마커.
 - **컨텍스트**: `usage`가 있는 마지막 어시스턴트 메시지(`<synthetic>` 모델은 무시). 사용 토큰 = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`. 윈도우 크기는 `cache/model-catalog/*.json`에서 정확히 일치하는 모델 ID의 `runtime.max_input_tokens`입니다. 알 수 없는 모델은 **1,000,000**을 쓰고 "est."로 표시합니다.
 - **속도**: 모니터는 세션 로그의 마지막 256 KB를 읽습니다(그 구간에 usage 줄이 없으면 파일 전체). 목록은 mtime과 크기를 기준으로 파일별로 캐시됩니다. 형식이 잘못된 로그 줄은 건너뜁니다.

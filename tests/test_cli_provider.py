@@ -161,6 +161,37 @@ class TmuxSocketTests(unittest.TestCase):
             cli.main(["--kill", "--tmux-socket", "my-sock"])
         self.assertEqual(kill_fn.call_args[0][0].socket, "my-sock")
 
+    def test_missing_tmux_warns_and_sets_standalone_notice(self) -> None:
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLI_AGENT_DESK_CLAUDE_IN_TMUX": ""}), \
+                mock.patch.object(cli, "tmux_available", return_value=False), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(cli, "_migrate_state"), \
+                mock.patch.object(cli, "App") as app, \
+                mock.patch.object(cli, "_run", return_value=0), \
+                redirect_stderr(err):
+            self.assertEqual(cli.main(["--provider", "claude"]), 0)
+        self.assertIn("tmux is not installed", err.getvalue())
+        self.assertIn("install tmux", app.call_args.kwargs.get("initial_notice", ""))
+
+    def test_explicit_standalone_does_not_warn_about_tmux(self) -> None:
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLI_AGENT_DESK_CLAUDE_IN_TMUX": ""}), \
+                mock.patch.object(cli, "tmux_available", return_value=False), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(cli, "_migrate_state"), \
+                mock.patch.object(cli, "App") as app, \
+                mock.patch.object(cli, "_run", return_value=0), \
+                redirect_stderr(err):
+            self.assertEqual(cli.main(["--standalone", "--provider", "claude"]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("initial_notice", app.call_args.kwargs)
+
+    def test_app_initial_notice_stays_visible_across_sync(self) -> None:
+        app = app_mod.App(fd=0, initial_notice="tmux not found")
+        app._sync()
+        self.assertEqual(app.state.message, "tmux not found")
+
 
 class ProviderPassThroughTests(unittest.TestCase):
     def test_a_selected_provider_reaches_the_app_bridge_and_default_paths(self) -> None:

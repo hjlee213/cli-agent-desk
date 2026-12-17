@@ -271,6 +271,7 @@ class App:
         reclaim: bool = False,
         idle_ttl: float = IDLE_TTL_MINUTES,
         idle_cap: int = IDLE_CAP,
+        initial_notice: str = "",
     ) -> None:
         if mode not in ("standalone", "left", "right"):
             raise ValueError(f"unknown mode: {mode}")
@@ -309,7 +310,9 @@ class App:
         self._last_frame: str | None = None  # last frame written, so an unchanged frame is not redrawn
         self._last_refresh = 0.0
         self._live_stamp: object | None = None  # run-marker stamp last acted on, see _poll_live
-        self._notice_until = 0.0
+        self._notice_until = float("inf") if initial_notice else 0.0
+        if initial_notice:
+            self.state.message = initial_notice
         self._last_click: tuple[float, int] | None = None
         self._active = ActiveState()
         self._state_mtime: int | None = None

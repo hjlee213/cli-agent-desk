@@ -2,7 +2,7 @@
 
 # cli-agent-desk
 
-A zero-dependency Python 3 three-pane TUI desk for agent CLIs: conversations on the left, a live agent session in the centre, and a context monitor on the right. Works in terminals, over SSH, and on tablets/desktops (including Termux with X11 / Wayland).
+A Python 3 three-pane TUI desk for agent CLIs (Python standard library only, no `pip` packages; requires `tmux` for the live 3-pane workspace): conversations on the left, a live agent session in the centre, and a context monitor on the right. Works in terminals, over SSH, and on tablets/desktops (including Termux with X11 / Wayland).
 
 Two providers ship with it, each run by its own command:
 
@@ -86,9 +86,9 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 
 ## Requirements
 
-- **Python** 3.10 or later, standard library only (tested on 3.14).
+- **Python** 3.10 or later, standard library only (tested on 3.14; no `pip` packages needed).
+- **`tmux`** (**required for the live 3-pane workspace**; tested with 3.8). Install via `sudo apt install tmux` (Debian/Ubuntu), `brew install tmux` (macOS), or `pkg install tmux` (Termux). Without `tmux`, `desk-claude` / `desk-agy` falls back to `--standalone` transcript-preview mode with a notice. Before tmux 3.2 there is no `copy-command`, so tmux keeps its own clipboard handling.
 - **`claude`** and/or **`agy`** in `PATH`.
-- **`tmux`** (optional; tested with 3.8). Without it, `desk-claude` runs standalone. Before tmux 3.2 there is no `copy-command`, so tmux keeps its own clipboard handling.
 - **`--gtk` only**: PyGObject with Gtk 3.0, Gdk 3.0 and Vte 2.91, and an X11 or Wayland display.
 - **Optional**: `xclip` / `xsel` / `wl-copy` / `pbcopy` / `termux-clipboard-set` for the clipboard; `xfce4-terminal` with `$DISPLAY` for `o`.
 
@@ -135,7 +135,7 @@ Icon=desk-claude
 The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (`--provider agy`, the default).
 
 - **Separate workspace**: `desk-agy` uses its own tmux socket `cli-agent-desk-agy`, session `agy-desk`, cache and config directories, so it runs alongside `desk-claude`. `desk-agy --kill` stops only the agy workspace.
-- **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota)). Like `desk-claude`, it only reads them.
+- **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota)). Like `desk-claude`, it only reads them. Because Antigravity's GUI app and `agy` CLI do not share this conversation store, `desk-agy` lists `agy` CLI conversations only (whereas `desk-claude` shows both CLI and GUI/IDE sessions stored under `~/.claude/projects/`).
 - **Run states**: `agy` does not write a separate `WAITING` state to disk—while waiting for user input or approval, its conversation status stays `RUNNING` (or keeps an active step). `desk-agy` therefore classifies it as working (green `●`) rather than idle, so waiting sessions are not reclaimed by idle cleanup; the amber `◆` marker is Claude-only, and `desk-agy` distinguishes working (green `●`), open idle (gray `●`), and closed (dim `○`).
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
 - **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `desk-agy` for `desk-claude` and `agy` for `claude`. For `--gtk`, the default window title, WM class and icon name are `Antigravity Desk`, `desk-agy` and `desk-agy`.
@@ -192,7 +192,7 @@ Workspace menu (`w`): `↑`/`↓` move, `Enter` applies. Automatically discovere
 Agent files are only read. `cli-agent-desk` writes only its own cache and config files. It makes no network calls and does not read credentials.
 
 - **Root**: `$CLAUDE_CONFIG_DIR`, or `~/.claude`.
-- **Conversations**: `projects/<dir>/<uuid>.jsonl`, top level only (subagent logs are ignored). A session with no real user prompt is hidden. Title: custom title, then AI title, then the first prompt (120 characters). Workspace: the most frequent `cwd`. Steps: distinct assistant message IDs.
+- **Conversations**: `projects/<dir>/<uuid>.jsonl`, top level only (subagent logs are ignored). Sessions from both Claude Code CLI and Claude GUI/IDE Code sessions that write to `~/.claude/projects/` appear here. A session with no real user prompt is hidden. Title: custom title, then AI title, then the first prompt (120 characters). Workspace: the most frequent `cwd`. Steps: distinct assistant message IDs.
 - **Running**: a `sessions/<pid>.json` marker whose process is alive and whose `status` is `busy`.
 - **Context**: the last assistant message with `usage` (the `<synthetic>` model is ignored). Used tokens = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`. Window = `runtime.max_input_tokens` for the exact model ID in `cache/model-catalog/*.json`; unknown models use **1,000,000** and show "est.".
 - **Speed**: the monitor reads the last 256 KB of a session log (the whole file if that tail has no usage line). The list is cached per file by mtime and size. Malformed log lines are skipped.

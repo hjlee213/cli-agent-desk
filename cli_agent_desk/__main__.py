@@ -307,11 +307,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     in_workspace = bool(os.environ.get(provider.tmux.in_tmux_env))
-    if not args.standalone and not in_workspace and tmux_available() and _stdin_is_tty():
-        if launch_tmux_workspace(args):
-            return 0
+    notice = ""
+    if not args.standalone and not in_workspace and _stdin_is_tty():
+        if tmux_available():
+            if launch_tmux_workspace(args):
+                return 0
+            notice = "tmux workspace unavailable — standalone preview (check tmux for live 3-pane)"
+        else:
+            print(
+                f"{provider.bin_name}: tmux is not installed; starting standalone preview "
+                f"(install tmux for the 3-pane workspace)",
+                file=sys.stderr,
+            )
+            notice = "tmux not found — standalone preview (install tmux for live 3-pane workspace)"
     return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
-                    provider=provider))
+                    provider=provider, **({"initial_notice": notice} if notice else {})))
 
 
 def _stdin_is_tty() -> bool:
