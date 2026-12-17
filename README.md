@@ -77,8 +77,8 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 | Dim `○` | Closed | Past conversation; opens with `--resume` |
 
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
-- **Collapse, zen and widths**: `F2` / `F3` hide the left / right pane, `F4` hides both (hidden tmux panes keep running). `[` / `]` resize, `=` resets (tmux defaults 26% / 48% / 26%). Widths are saved atomically to `layout.json`.
-- **Workspaces**: add a folder by typed path (`Tab` completes), forget added folders, hide any workspace. Saved atomically to `workspaces.json`, shared by all panes.
+- **Collapse, zen and widths**: `F2` / `F3` hide the left / right pane, `F4` hides both (hidden tmux panes keep running). Resize with `[` / `]` or by dragging the tmux pane border, and reset with `=` (tmux defaults 26% / 48% / 26%). Widths are saved atomically to `layout.json`.
+- **Workspaces**: workspaces found from conversations or `~/Project` appear automatically without a marker; folders you add manually (`a`, with `Tab` path completion) are marked with `*`. Added folders can be forgotten (`d` / `x`) and any workspace can be hidden (`h`). Saved atomically to `workspaces.json`, shared by all panes.
 - **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll (over the list it moves the view only; the focus stays where it is). In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
 - **`--gtk` touch host**: a `Vte.Terminal` window with inertial vertical scrolling, horizontal drag for pane borders and tap-to-click; mouse drag-to-select still works.
 - **CJK alignment and terminal themes**: box widths use `unicodedata.east_asian_width`, and chrome colours use standard 16-colour SGR codes plus fixed 256-colour accents rather than hardcoded black or white.
@@ -185,7 +185,7 @@ desk-claude --version
 
 In the tmux centre pane, copy mode uses `Enter` or `y` to copy and exit, `Esc` to exit, and `Ctrl+C` to copy a selection or exit. Outside copy mode, the wheel goes to Claude when Claude has mouse reporting or its alternate screen on (tmux's default `WheelUpPane` binding); otherwise it enters copy mode.
 
-Workspace menu (`w`): `↑`/`↓` move, `Enter` applies. `a` adds a folder (type a path, `Tab` completes, `Enter` saves and selects it; `n` then starts a session there). `d` / `x` forgets an added folder; if conversations or `~/Project` still provide it, press `h` to hide it. `h` hides the highlighted workspace (`ALL` cannot be hidden). `H` shows hidden ones: `Enter` or `h` unhides, `d` removes an added one. `Esc` goes back; `Esc` or `w` closes the menu.
+Workspace menu (`w`): `↑`/`↓` move, `Enter` applies. Automatically discovered workspaces have no marker, while manually added folders are marked with `*`. `a` adds a folder (type a path, `Tab` completes, `Enter` saves and selects it; `n` then starts a session there). `d` / `x` forgets an added folder; if conversations or `~/Project` still provide it, press `h` to hide it. `h` hides the highlighted workspace (`ALL` cannot be hidden). `H` shows hidden ones: `Enter` or `h` unhides, `d` removes an added one. `Esc` goes back; `Esc` or `w` closes the menu.
 
 ## How it reads data
 
