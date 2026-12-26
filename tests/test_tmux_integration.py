@@ -284,21 +284,25 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
     def test_scrollbars_and_touch_scroll_toggle_preserve_pane_widths(self) -> None:
         panes = self.start_with("conv-a")
         self.assertEqual(self.column_widths(), [31, 56, 31])
-        self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars"), "auto-hide")
         self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars-position"), "right")
-        self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars-timeout"), tl.SCROLLBAR_TIMEOUT_MS)
-        self.assertEqual(
-            self.tmux.run("show-options", "-p", "-t", panes.center, "-v", "pane-scrollbars-style"),
-            tl.CENTER_SCROLLBAR_STYLE,
-        )
+        # Auto-hide, its timeout and the theme colours in the slider style arrived in tmux 3.8.
+        has_38 = "pane-scrollbars-timeout" in self.tmux.run("show-options", "-g")
+        if has_38:
+            self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars"), "auto-hide")
+            self.assertEqual(self.tmux.run("show-options", "-g", "-v", "pane-scrollbars-timeout"), tl.SCROLLBAR_TIMEOUT_MS)
+            self.assertEqual(
+                self.tmux.run("show-options", "-p", "-t", panes.center, "-v", "pane-scrollbars-style"),
+                tl.CENTER_SCROLLBAR_STYLE,
+            )
 
         self.switch("conv-b")
         centre_b = self.centre_pane_id()
         self.assertEqual(self.column_widths(), [31, 56, 31])
-        self.assertEqual(
-            self.tmux.run("show-options", "-p", "-t", centre_b, "-v", "pane-scrollbars-style"),
-            tl.CENTER_SCROLLBAR_STYLE,
-        )
+        if has_38:
+            self.assertEqual(
+                self.tmux.run("show-options", "-p", "-t", centre_b, "-v", "pane-scrollbars-style"),
+                tl.CENTER_SCROLLBAR_STYLE,
+            )
         self.assertEqual(self.tmux.run("show-options", "-t", tl.SESSION_NAME, "-v", "@agy_touch_scroll"), "0")
 
         root_keys = self.tmux.run("list-keys", "-T", "root")

@@ -79,7 +79,7 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
 - **Collapse, zen and widths**: `F2` / `F3` hide the left / right pane, `F4` hides both (hidden tmux panes keep running). Resize with `[` / `]` or by dragging the tmux pane border, and reset with `=` (tmux defaults 26% / 48% / 26%). Widths are saved atomically to `layout.json`.
 - **Workspaces**: workspaces found from conversations or `~/Project` appear automatically without a marker; folders you add manually (`a`, with `Tab` path completion) are marked with `*`. Added folders can be forgotten (`d` / `x`) and any workspace can be hidden (`h`). Saved atomically to `workspaces.json`, shared by all panes.
-- **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll (over the list it moves the view only; the focus stays where it is). In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; the auto-hide scrollbar needs tmux 3.6+.
+- **Mouse and selection**: `m` toggles SGR mouse reporting. Click to focus or select, double-click to switch, click `[▼]` for the workspace menu, wheel to scroll (over the list it moves the view only; the focus stays where it is). In tmux, a drag copies the selection on release (`xclip`, `xsel`, `wl-copy`, `pbcopy` or `termux-clipboard-set`, whichever exists). `F6` / `Alt+3` toggles one-finger drag between Select and Scroll; pane scrollbars need tmux 3.6+, and auto-hiding them needs 3.8+.
 - **`--gtk` touch host**: a `Vte.Terminal` window with inertial vertical scrolling, horizontal drag for pane borders and tap-to-click; mouse drag-to-select still works.
 - **CJK alignment and terminal themes**: box widths use `unicodedata.east_asian_width`, and chrome colours use standard 16-colour SGR codes plus fixed 256-colour accents rather than hardcoded black or white.
 - **Per-provider look**: each provider has its own accent colour (Claude orange, Antigravity blue), and the Right pane also shows a small block mascot in the bottom-right corner when there is room. It was added simply because telling `desk-claude` and `desk-agy` apart by accent colour alone was easy to mix up.
@@ -267,7 +267,7 @@ Agent-specific code lives in `cli_agent_desk/providers/`: `base.py` (the `Provid
 python3 -m unittest discover -s tests -q
 ```
 
-Last run: 765 tests, all passing (Python 3.14, tmux 3.8). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
+Last run: 776 tests, all passing (Python 3.14, tmux 3.6a). The tmux integration tests use throwaway sockets with `TMUX_TMPDIR` in a temporary directory.
 
 ## Limitations
 

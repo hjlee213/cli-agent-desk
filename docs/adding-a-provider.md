@@ -156,11 +156,11 @@ Defined in `base.py`. `provider`, `quota_title`, `run_status` and `cache_read` a
 
 Claude sets these in `__init__` and agy as class attributes; either works.
 
-A new provider needs no `LEGACY_NAMES` entry. `migrate.py` maps only the pre-rename `desk-claude` and `desk-agy` directories, and returns nothing for any other name. `tests/test_migrate.py` asserts that table exactly, so leave it unchanged.
+A new provider needs no `LEGACY_NAMES` entry. `migrate.py` maps only the pre-rename `claude-tui` and `agy-tui` directories, and returns nothing for any other name. `tests/test_migrate.py` asserts that table exactly, so leave it unchanged.
 
 ## Quota
 
-`quota_path` is `<cache>/ai-usage/codex.json`, for example `~/.cache/ai-usage/codex.json`. The `ai-usage` folder is shared with the separate ai-usage tool. cli-agent-desk only reads the file. Until it exists, the Right pane shows `not set up (see README)` (`app.py`, `quota_hint`).
+`quota_path` is `<cache>/ai-usage/codex.json`, for example `~/.cache/ai-usage/codex.json`. All providers keep their quota file in the `ai-usage` folder. cli-agent-desk only reads the file. Until it exists, the Right pane shows `not set up (see README)` (`app.py`, `quota_hint`).
 
 The CLI's `statusLine` hook writes the file. `bin/statusline-usage <name>` is that hook for both shipped CLIs: the CLI pipes a JSON payload to it on each status refresh. In `cli_agent_desk/statusline.py`:
 
@@ -203,7 +203,7 @@ _FACTORIES: dict[str, Callable[[], Provider]] = {
 raise SystemExit(main(["--provider", "codex", *sys.argv[1:]]))
 ```
 
-Make it executable with `chmod +x bin/desk-codex`. Its first line is the Termux interpreter, as in the other shims. The README explains the change for other systems.
+Make it executable with `chmod +x bin/desk-codex`. Its first line is `#!/usr/bin/env python3`, as in the other shims. The README explains what to do on Termux without `termux-exec`.
 
 Panes re-run `bin/<bin_name>` (`tmux_launcher.self_command`). Without the shim they fall back to `bin/desk-agy`, with `--provider codex` still appended. The workspace then works, but its panes launch through agy's wrapper.
 
