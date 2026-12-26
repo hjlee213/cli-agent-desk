@@ -21,6 +21,16 @@ Two providers ship with it, each run by its own command:
   <sub><code>desk-claude</code> — three-pane workspace for Claude Code (GitHub shows the light or dark screenshot to match your theme)</sub>
 </p>
 
+## Quick start
+
+```bash
+git clone https://github.com/hjlee213/cli-agent-desk.git
+cd cli-agent-desk
+./bin/desk-claude   # or ./bin/desk-agy
+```
+
+Needs Python 3.10+, `tmux` and `claude` or `agy` in `PATH`. For commands on your `PATH`, or Termux without `termux-exec`, see [Installation](#installation).
+
 ## Screenshots & Demo
 
 Click `[▼]` or press `w` to filter by workspace, collapse either side pane with `[«]` / `[»]` (`F2` / `F3`), or collapse both (`F4`). Hidden panes keep running.

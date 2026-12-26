@@ -21,6 +21,16 @@ Python 3 표준 라이브러리만으로 동작하는 에이전트 CLI용 3단 �
   <sub><code>desk-claude</code> — Claude Code용 3단 워크스페이스 (GitHub 테마에 맞춰 라이트/다크 스크린샷이 표시됩니다)</sub>
 </p>
 
+## 빠른 시작
+
+```bash
+git clone https://github.com/hjlee213/cli-agent-desk.git
+cd cli-agent-desk
+./bin/desk-claude   # 또는 ./bin/desk-agy
+```
+
+Python 3.10 이상, `tmux`, 그리고 `PATH`에 있는 `claude` 또는 `agy`가 필요합니다. 명령어를 `PATH`에 등록하거나 `termux-exec` 없는 Termux에서 쓰려면 [설치](#설치)를 보세요.
+
 ## 스크린샷 & 데모
 
 `[▼]`를 클릭하거나 `w`를 눌러 워크스페이스를 고르고, `[«]` / `[»]`(`F2` / `F3`)로 좌우 패널을 접거나 `F4`로 둘 다 숨길 수 있습니다. 숨긴 패널도 백그라운드에서 계속 실행됩니다.
