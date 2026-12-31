@@ -1,11 +1,10 @@
 # 계획: `desk-cli` (프로바이더 통합 데스크)
 
 상태 (2026-12-31): 1~4단계와 8.1, 8.5, 8.6을 마치고 0.2.0으로 main에 합쳤다. 세 데스크에 모두 적용했다.
-5 내용 검색은 `feat/desk-cli`에 구현했다 (main에 합치기 전). 6 모델 선택기는 보류했다 (7절). 남은 단계: 8 본문 여백, 9 F1 도움말, 10 폴더 탐색 → 코드 검수(8.7) → 7 README와 gif.
+5 내용 검색은 구현해 main에 합쳤다. 6 모델 선택기는 보류했다 (7절). 남은 단계: 8 본문 여백, 9 F1 도움말, 10 폴더 탐색 → 코드 검수(8.7) → 7 README와 gif.
 
 이어서 작업할 때:
-- `~/.local/bin/desk-cli`는 `~/.local/share/desk-cli-stable`의 복사본을 실행한다. 검증한 뒤
-  `bin`, `cli_agent_desk`를 그곳에 다시 복사하고 `desk-cli --restart`로 적용한다.
+- `~/.local/bin/desk-cli`는 main 폴더(`~/Project/claude-tui`)를 실행한다. main에 합친 뒤 `desk-cli --restart`로 적용한다.
 - 테스트: `python3 -m unittest discover -s tests -q` (`TMUX`를 비우고 임시 `TMUX_TMPDIR` 사용).
 
 ## 1. 목표와 범위
@@ -368,6 +367,8 @@ F2/F3/F4를 누를 때 상태 줄의 복원 버튼이 나타났다 사라지는 
 확인할 것: 예상되는 버그, 비효율적인 구현, 안 쓰는 코드, 작동 방식의 개선 여지.
 
 ## 8.8 정리거리
+
+진행 (2026-12-31): 런처는 main으로 바꿨다. `desk-cli-stable`과 백업 삭제는 옛 pane이 모두 끝난 뒤에 한다.
 
 - **안정 복사본 정리:** `~/.local/bin/desk-cli`가 다른 두 데스크처럼 main 폴더
   (`~/Project/claude-tui/bin/desk-cli`)를 실행하게 바꾼다. 그 뒤 `~/.local/share/desk-cli-stable`과
