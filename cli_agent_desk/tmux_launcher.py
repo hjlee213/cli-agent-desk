@@ -744,6 +744,14 @@ def _configure_copy_mode(tmux: Tmux) -> None:
         f'"if-shell -F -t = \'#{{==:#{{{touch}}},1}}\' \'copy-mode -S\' \'copy-mode -M\'"',
     )
 
+    # tmux 3.8 creates a floating pane on Ctrl+drag, which is easy to hit by accident on touch screens.
+    for key in ("C-MouseDrag1Pane", "C-MouseDrag1Empty"):
+        try:
+            tmux.run("unbind-key", "-n", key)
+        except TmuxError as exc:
+            if "key" not in str(exc).lower():
+                raise
+
     for event, selector in (("DoubleClick1Pane", "select-word"), ("TripleClick1Pane", "select-line")):
         tmux.run(
             "bind-key", "-T", "root", event,

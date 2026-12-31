@@ -334,6 +334,8 @@ class CreateWorkspaceTests(unittest.TestCase):
         self.assertTrue(any(c[:4] == ["bind-key", "-T", "root", "MouseDrag1Pane"]
                             and "@agy_touch_scroll" in " ".join(c)
                             and "copy-mode -S -e" not in " ".join(c) for c in commands))
+        for key in ("C-MouseDrag1Pane", "C-MouseDrag1Empty"):
+            self.assertIn(["unbind-key", "-n", key], commands)
         for key in tl.TOUCH_SCROLL_KEYS:
             self.assertTrue(any(c[:3] == ["bind-key", "-n", key]
                                 and "@agy_touch_scroll" in " ".join(c) for c in commands))
