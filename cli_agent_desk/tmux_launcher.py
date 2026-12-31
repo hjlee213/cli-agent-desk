@@ -660,6 +660,14 @@ def detect_clipboard_command(
     """Return a system-clipboard sink command for tmux ``copy-command``, or None."""
     env = os.environ if env is None else env
     if env.get("DISPLAY"):
+        if which("xclip") and which("termux-clipboard-set"):
+            # On Termux, DISPLAY often outlives the X server (or never had one), so fall back
+            # at copy time. The temp file lets both sinks read the same selection.
+            return (
+                'f=$(mktemp) && cat >"$f" && '
+                '{ xclip -in -selection clipboard <"$f" >/dev/null 2>&1 || termux-clipboard-set <"$f"; }; '
+                'rm -f "$f"'
+            )
         if which("xclip"):
             # Close stdout/stderr so xclip's forked selection-owner process never hangs tmux.
             return "xclip -in -selection clipboard >/dev/null 2>&1"

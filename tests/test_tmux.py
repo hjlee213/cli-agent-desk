@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import io
 import os
 import shlex
@@ -371,7 +372,7 @@ class ClipboardDetectionTests(unittest.TestCase):
     def test_xclip_preferred_on_x11_with_stdio_redirect(self) -> None:
         cmd = tl.detect_clipboard_command(
             env={"DISPLAY": ":0"},
-            which=self._which("xclip", "xsel", "termux-clipboard-set"),
+            which=self._which("xclip", "xsel"),
         )
         self.assertEqual(cmd, "xclip -in -selection clipboard >/dev/null 2>&1")
 
@@ -390,6 +391,18 @@ class ClipboardDetectionTests(unittest.TestCase):
     def test_termux_clipboard_fallback_skips_xclip_without_display(self) -> None:
         cmd = tl.detect_clipboard_command(env={}, which=self._which("xclip", "termux-clipboard-set"))
         self.assertEqual(cmd, "termux-clipboard-set")
+
+    def test_termux_with_display_falls_back_when_xclip_fails(self):
+        cmd = tl.detect_clipboard_command(env={"DISPLAY": ":0"}, which=self._which("xclip", "termux-clipboard-set"))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            for name, body in (("xclip", "exit 1"), ("termux-clipboard-set", f"cat >'{out}'")):
+                stub = Path(tmp) / name
+                stub.write_text(f"#!{shutil.which('sh')}\n{body}\n")
+                stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}")
+            subprocess.run(["sh", "-c", cmd], input="a\nb\n", text=True, env=env, check=True)
+            self.assertEqual(out.read_text(), "a\nb\n")
 
     def test_returns_none_when_no_tool_available(self) -> None:
         self.assertIsNone(tl.detect_clipboard_command(env={"DISPLAY": ":0"}, which=self._which()))
