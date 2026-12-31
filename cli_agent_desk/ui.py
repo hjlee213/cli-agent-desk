@@ -28,6 +28,7 @@ from .data import (
     filter_conversations,
     workspace_label,
 )
+from .desk import LAYOUT_BOTTOM, LAYOUT_COLUMNS
 from .providers.agy import AGY_LABELS
 from .providers.base import UiLabels
 
@@ -79,6 +80,10 @@ VIEWER_HINT_ROWS = 4  # the viewer shows its key hint under the Resume bar only 
 VIEWER_EMPTY = "No conversation selected. Pick one on the left, or press n for a new one."
 MARKER_COLS = 2  # the list marker and the space after it, at the start of a conversation's title line (the pin hit zone)
 BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
+BOTTOM_WIDE_COLS = 100  # the bottom pane shows token counts from this many columns; narrower, it leaves them out
+BOTTOM_ONE_ROW_COLS = 160  # from this many columns the conversation and every quota fit one row
+BOTTOM_PILL = "[▼]"  # collapses the bottom pane (F3): the context column's pill points right, this one points down
+BOTTOM_CTX_CELLS = 5  # cells of the context bar in the bottom pane
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -136,6 +141,7 @@ class ViewState:
     pinning: bool = False  # desk-cli only: a conversation can be pinned (its marker, or P)
     viewer: bool = False  # desk-cli: a click on a conversation shows it, a double click resumes it
     pinned_keys: frozenset[tuple[str, str]] = frozenset()  # (provider, conversation id) pairs pinned in the shared pins file
+    layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM: the right pane is a full-width strip under the others (see _bottom_rows)
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -499,7 +505,8 @@ def compute_geometry(state: ViewState, cols: int, rows: int, pane: str | None = 
     rows = max(1, int(rows))
     if pane is not None:
         mode = f"pane-{pane}"
-        footer = _footer_rows(state, cols, mode)
+        # The bottom strip has no room for key hints, so all of its rows are content.
+        footer = [] if pane == "right" and state.layout == LAYOUT_BOTTOM else _footer_rows(state, cols, mode)
         footer = footer[max(0, len(footer) - rows):]
         body_h = rows - len(footer)
         panel = {"left": "list", "right": "right"}.get(pane, "center")
@@ -979,11 +986,21 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime, view
     return (header + shown + tail)[:height]
 
 
+def _usage_color(pct: float) -> str:
+    """Colour of a context percentage: it turns yellow at 60 and red at 85."""
+    return GREEN if pct < 60 else YELLOW if pct < 85 else RED
+
+
+def _quota_color(pct: float) -> str:
+    """Colour of a remaining quota percentage: it turns yellow below 50 and red below 20."""
+    return GREEN if pct >= 50 else YELLOW if pct >= 20 else RED
+
+
 def _usage_rows(stats: ContextStats, width: int) -> list[Row]:
     pct = stats.usage_pct
     bar_w = max(4, min(24, width - 9))
     filled = round(bar_w * pct / 100)
-    color = GREEN if pct < 60 else YELLOW if pct < 85 else RED
+    color = _usage_color(pct)
     return [
         _text("Context usage", BOLD),
         _line(
@@ -1005,8 +1022,7 @@ def _quota_rows(quota: QuotaInfo | None, now: datetime, labels: UiLabels = LABEL
     def remaining(label: str, pct: float | None) -> Row | None:
         if pct is None:
             return None
-        color = GREEN if pct >= 50 else YELLOW if pct >= 20 else RED
-        return _line([(f"{label} ", ""), (f"{pct:.1f}%", color)])
+        return _line([(f"{label} ", ""), (f"{pct:.1f}%", _quota_color(pct))])
 
     rows = [_text(labels.quota_title, BOLD)]
     for row in (
@@ -1123,6 +1139,107 @@ def _build_panel(name: str, state: ViewState, width: int, height: int, now: date
 
 
 # --------------------------------------------------------------------------
+# Bottom strip (desk-cli): the current conversation over every provider's quota
+# --------------------------------------------------------------------------
+
+def _join_fit(parts: list[list[Seg]], width: int, sep: str = " · ") -> list[Seg]:
+    """The leading ``parts`` that fit in ``width`` columns, joined by ``sep``. The first part is always kept (``fit_line`` cuts it
+    if it is too wide); after it, the first part that does not fit ends the row."""
+    segs: list[Seg] = []
+    used = 0
+    for index, part in enumerate(parts):
+        lead: list[Seg] = [(sep, DIM)] if index else []
+        size = sum(display_width(text) for text, _codes in lead + part)
+        if index and used + size > width:
+            break
+        segs += lead + part
+        used += size
+    return segs
+
+
+def _bottom_conversation(state: ViewState, now: datetime) -> tuple[list[list[Seg]], list[list[Seg]]]:
+    """Parts of the conversation, most important first, as ``(core, detail)``: model, run state, context and age, then the token counts."""
+    item = state.pinned
+    if item is None:
+        return [[("No conversation", DIM)]], []
+    stats = state.transcript[1] if state.transcript else None
+    run_text, run_codes = _run_state(item)
+    core: list[list[Seg]] = [
+        [(stats.model if stats and stats.model else "unknown", BOLD)],
+        [(run_text, run_codes)],
+    ]
+    has_data = stats is not None and stats.has_data
+    if has_data:
+        pct = stats.usage_pct
+        filled = round(BOTTOM_CTX_CELLS * pct / 100)
+        color = _usage_color(pct)
+        core.append([("ctx ", ""), ("█" * filled + "░" * (BOTTOM_CTX_CELLS - filled), color), (f" {pct:.0f}%", color)])
+    last = stats.last_turn_at if stats is not None and stats.last_turn_at is not None else item.last_modified_time
+    core.append([(relative_time(last, now), GRAY)])
+    detail: list[list[Seg]] = []
+    if has_data:
+        detail.append([(f"{format_tokens(stats.context_tokens)}/{format_tokens(stats.estimated_window)}", "")])
+        detail.append([(f"in {format_tokens(stats.input_tokens)} out {format_tokens(stats.output_tokens)}", DIM)])
+    return core, detail
+
+
+def _bottom_quota(state: ViewState, name: str, now: datetime, label: bool = True, age: bool = True) -> list[Seg]:
+    """One provider's quota in the bottom strip: its mark and name, the 5-hour and weekly remaining, and the age of the reading."""
+    glyph, glyph_codes = _glyph(state, name)
+    quota, hint = state.quota_for(name)
+    head: list[Seg] = [(glyph, glyph_codes)] + ([(f" {name}", BOLD)] if label else [])
+    if quota is None:
+        return head + [(" not set up" if hint else " no data", DIM)]
+    figures: list[list[Seg]] = [
+        [(f"{label} ", ""), (f"{pct:.0f}%", _quota_color(pct))]
+        for label, pct in (("5h", quota.five_hour_remaining_pct), ("wk", quota.weekly_remaining_pct))
+        if pct is not None
+    ]
+    if age and quota.updated_at is not None:
+        figures.append([(relative_time(quota.updated_at, now), DIM)])
+    segs = head + [(" ", "")]
+    for index, figure in enumerate(figures):
+        if index:
+            segs.append((" · ", DIM))
+        segs += figure
+    return segs
+
+
+def _quota_parts(state: ViewState, names: tuple[str, ...], now: datetime, room: int, sep: str) -> list[list[Seg]]:
+    """Every provider's quota in the longest form that fits ``room``: in full, without names (the mark stays), then without ages."""
+    for label, age in ((True, True), (False, True), (False, False)):
+        parts = [_bottom_quota(state, name, now, label, age) for name in names]
+        if sum(display_width(text) for part in parts for text, _codes in part) + len(sep) * (len(parts) - 1) <= room:
+            break
+    return parts
+
+
+def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> list[Row]:
+    """Rows of the bottom strip. Two rows: the conversation, then every provider's quota. One row (a short window) holds both.
+
+    Parts that do not fit are dropped from the end, so a narrow strip keeps the first ones. The collapse pill sits at
+    the right end of the first row.
+    """
+    budget = width - PILL_WIDTH if _pill_fits(width) else width
+    names = state.desk_providers or ((state.new_provider,) if state.new_provider else ())
+    core, detail = _bottom_conversation(state, now)
+    detail = detail if width >= BOTTOM_WIDE_COLS else []
+    sep = f"  {VLINE}  "
+    if height <= 1 and width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota
+        talk = _join_fit(core + detail, budget)
+        room = budget - sum(display_width(text) for text, _codes in talk) - len(sep)
+        rows = [_join_fit([talk] + _quota_parts(state, names, now, room, sep), budget, sep=sep)]
+    elif height <= 1:  # one short row: the quota comes before the token counts, which are the first thing to go
+        used = sum(display_width(text) for part in core for text, _codes in part) + 3 * len(core)
+        quota = _quota_parts(state, names, now, budget - used, " · ")
+        rows = [_join_fit(core + quota + detail, budget)]
+    else:
+        rows = [_join_fit(core + detail, budget), _join_fit(_quota_parts(state, names, now, width, sep), width, sep=sep)]
+    first = _header_with_pill(rows[0], width, BOTTOM_PILL, _join_codes(BOLD, state.labels.accent_sgr))
+    return [first] + [(segs, "") for segs in rows[1:]]
+
+
+# --------------------------------------------------------------------------
 # Screen assembly
 # --------------------------------------------------------------------------
 
@@ -1193,6 +1310,8 @@ def render_pane(pane: str, state: ViewState, cols: int, rows: int) -> str:
     cols = max(1, int(cols))
     rows = max(1, int(rows))
     now = state.now or datetime.now(timezone.utc)
+    if pane == "right" and state.layout == LAYOUT_BOTTOM:
+        return "\n".join(emit(fit_line(segs, cols, base)) for segs, base in _bottom_rows(state, now, cols, rows))
     geometry = compute_geometry(state, cols, rows, pane=pane)
     lines = _render_panels(state, geometry, now, pane=pane)
     lines += [emit(fit_line(segs, cols, base)) for segs, base in geometry.footer]

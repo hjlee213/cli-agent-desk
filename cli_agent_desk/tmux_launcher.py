@@ -19,13 +19,13 @@ from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
-from .desk import DeskProfile, desk_labels
+from .desk import LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
 from .providers.base import RUN_IDLE, LiveSession, TmuxNames, new_session_id
-from .ui import RESIZE_STEP
+from .ui import BOTTOM_ONE_ROW_COLS, RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
 TMUX_SOCKET = AGY_TMUX.socket
@@ -36,6 +36,10 @@ RIGHT_PCT = 26
 SIDE_MIN = 24
 CENTER_MIN = 20
 MIN_COLUMNS = 2 * SIDE_MIN + CENTER_MIN + 2  # two separator columns
+BOTTOM_LEFT_PCT = 30  # bottom layout: the sidebar's default share of the top row, which no longer has a context column
+BOTTOM_MIN_COLUMNS = SIDE_MIN + CENTER_MIN + 1  # sidebar, one separator, centre
+BOTTOM_ROWS = 2  # rows of the bottom pane (conversation, quota) when the window is tall enough and too narrow for one
+BOTTOM_ROWS_FROM = 16  # window rows from which the bottom pane has BOTTOM_ROWS; a shorter window (touch keyboard up) gets one
 NEW_TITLE = AGY_TMUX.new_title
 IDLE_TTL_MINUTES = 5.0  # a parked conversation idle this long is reclaimed; 0 turns the age rule off
 IDLE_CAP = 4  # parked idle conversations kept beyond the centre; the longest idle go first
@@ -246,6 +250,22 @@ def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int
     return left, center, right
 
 
+def bottom_layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int]:
+    """Sidebar and centre widths of the bottom layout, one separator column apart. A saved sidebar width replaces the default."""
+    if cols < BOTTOM_MIN_COLUMNS:
+        raise ValueError(f"terminal too narrow for two panes: {cols} columns (need {BOTTOM_MIN_COLUMNS})")
+    left = max(SIDE_MIN, cols * BOTTOM_LEFT_PCT // 100)
+    if saved is not None and saved.left_width is not None:
+        left = max(SIDE_MIN, saved.left_width)
+    left = min(left, cols - 1 - CENTER_MIN)  # the centre keeps its minimum
+    return left, cols - left - 1
+
+
+def bottom_height(window_rows: int, window_cols: int) -> int:
+    """Rows of the bottom pane: one when the window is wide enough to hold everything in a row, or too short for two."""
+    return BOTTOM_ROWS if window_rows >= BOTTOM_ROWS_FROM and window_cols < BOTTOM_ONE_ROW_COLS else 1
+
+
 def _default_runner(argv: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(argv, capture_output=True, text=True, check=False)
 
@@ -318,6 +338,8 @@ def reset_pane_widths(
     ``layout_path`` is cleared too, so the defaults stick on the next launch.
     """
     session = tmux.names.session if session is None else session
+    if _session_option(tmux, tmux.names.opt("layout")) == LAYOUT_BOTTOM:
+        return _reset_bottom_widths(tmux, total_cols, layout_path)
     panes = []
     for line in tmux.run("list-panes", "-t", session, "-F", "#{pane_id} #{pane_left}").splitlines():
         pane_id, left = line.split()
@@ -335,6 +357,19 @@ def reset_pane_widths(
     if layout_path is not None:
         clear_layout(layout_path)
     return left_w, centre_w, right_w
+
+
+def _reset_bottom_widths(tmux: Tmux, total_cols: int | None, layout_path: Path | None) -> tuple[int, int, int]:
+    """Bottom layout of ``reset_pane_widths``: default sidebar width and bottom height. Returns (sidebar, centre, window width)."""
+    meta = read_workspace_meta(tmux)
+    window_w = _window_width(tmux, meta.window) if total_cols is None else total_cols
+    left_w, centre_w = bottom_layout_widths(window_w)
+    tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
+    tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
+    tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
+    if layout_path is not None:
+        clear_layout(layout_path)
+    return left_w, centre_w, window_w
 
 
 def save_current_tmux_widths(
@@ -356,6 +391,8 @@ def save_current_tmux_widths(
     if not {meta.left, meta.center, meta.right} <= panes.keys():
         return False
     window_w = _window_width(tmux, meta.window) if window_w is None else window_w
+    if meta.layout == LAYOUT_BOTTOM:
+        return _save_bottom_width(panes[meta.left].width, layout_path, window_w)
     if window_w < MIN_COLUMNS:
         return False
     left_w = panes[meta.left].width
@@ -382,6 +419,8 @@ def apply_saved_tmux_widths(
     if not {meta.left, meta.center, meta.right} <= panes.keys():
         return None
     window_w = _window_width(tmux, meta.window) if window_w is None else window_w
+    if meta.layout == LAYOUT_BOTTOM:
+        return _apply_bottom_widths(tmux, layout_path, meta, window_w)
     if window_w < MIN_COLUMNS:
         return None
     saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
@@ -402,6 +441,45 @@ def apply_saved_tmux_widths(
     return left_w, centre_w, right_w
 
 
+def _save_bottom_width(left_w: int, layout_path: Path | None, window_w: int) -> bool:
+    """Bottom layout of ``save_current_tmux_widths``: keep the sidebar width. The bottom height follows the window and is not kept."""
+    if layout_path is None or window_w < BOTTOM_MIN_COLUMNS:
+        return False
+    if not layout_path.exists() and bottom_layout_widths(window_w)[0] == left_w:
+        return False  # the default is already in force and nothing is saved: keep it that way
+    existing = read_layout(layout_path)
+    if layout_path.exists() and existing.left_width == left_w:
+        return False
+    write_layout(with_widths(existing, left_w, existing.right_width), layout_path)
+    return True
+
+
+def _apply_bottom_widths(
+    tmux: Tmux,
+    layout_path: Path | None,
+    meta: WorkspaceMeta,
+    window_w: int,
+) -> tuple[int, int, int] | None:
+    """Bottom layout of ``apply_saved_tmux_widths``: sidebar at its saved width, bottom pane at this window's height.
+
+    Runs on every size change, not only on an outer resize, because a drag of the top/bottom border is put back too.
+    Returns (sidebar, centre, window width), the width of the bottom pane being the window's.
+    """
+    if window_w < BOTTOM_MIN_COLUMNS:
+        return None
+    saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
+    left_w, centre_w = bottom_layout_widths(window_w, saved)
+    bottom_h = bottom_height(_window_height(tmux, meta.window), window_w)
+    if meta.win_w != window_w:
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
+    tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
+    tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_h))
+    tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("left_w"), str(left_w))
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("right_w"), str(bottom_h))
+    return left_w, centre_w, window_w
+
+
 def current_window_width(tmux: Tmux, meta: WorkspaceMeta | None = None) -> int:
     """Columns in the workspace's main window, which follows the outer terminal size."""
     meta = meta or read_workspace_meta(tmux)
@@ -415,8 +493,9 @@ class WorkspaceMeta:
     center: str
     right: str
     left_w: int
-    right_w: int
+    right_w: int  # the context pane's last size: columns, or rows in the bottom layout
     win_w: int | None = None
+    layout: str = LAYOUT_COLUMNS  # sessions made before the option existed are columns
 
     def pane(self, side: str) -> str:
         return self.left if side == "left" else self.right
@@ -435,7 +514,7 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
     """All workspace options in one tmux call; an unset option is a clear error naming the first one missing."""
     opt = tmux.names.opt
     required = (opt("win"), opt("left"), opt("center"), opt("right"), opt("left_w"), opt("right_w"))
-    optional = (opt("win_w"),)
+    optional = (opt("win_w"), opt("layout"))
     options = (*required, *optional)
     fmt = "\t".join("#{" + name + "}" for name in options)
     # raw keeps empty edge fields, which run() would otherwise strip and shift the rest.
@@ -453,6 +532,7 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
         left_w=int(values[opt("left_w")]),
         right_w=int(values[opt("right_w")]),
         win_w=int(raw_win_w) if raw_win_w.isdigit() else None,
+        layout=values[opt("layout")] or LAYOUT_COLUMNS,
     )
 
 
@@ -467,6 +547,10 @@ def _window_panes(tmux: Tmux, window: str) -> dict[str, PaneInfo]:
 
 def _window_width(tmux: Tmux, window: str) -> int:
     return int(tmux.run("display-message", "-p", "-t", window, "#{window_width}"))
+
+
+def _window_height(tmux: Tmux, window: str) -> int:
+    return int(tmux.run("display-message", "-p", "-t", window, "#{window_height}"))
 
 
 def _fit_widths(window_w: int, wanted: dict[str, int], fixed: Sequence[str] = ()) -> dict[str, int]:
@@ -489,7 +573,18 @@ def _fit_widths(window_w: int, wanted: dict[str, int], fixed: Sequence[str] = ()
 
 
 def _settle(tmux: Tmux, meta: WorkspaceMeta, widths: dict[str, int], window_w: int) -> None:
-    """Give each visible side pane its width and the centre whatever remains."""
+    """Give each visible side pane its width and the centre whatever remains.
+
+    In the bottom layout the bottom pane's entry only says it is visible: its height comes from the window.
+    """
+    if meta.layout == LAYOUT_BOTTOM:
+        if "left" in widths:
+            tmux.run("resize-pane", "-t", meta.left, "-x", str(widths["left"]))
+        if "right" in widths:
+            tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
+        centre = window_w - (widths["left"] + 1 if "left" in widths else 0)
+        tmux.run("resize-pane", "-t", meta.center, "-x", str(max(1, centre)))
+        return
     for side in SIDE_PANES:
         if side in widths:
             tmux.run("resize-pane", "-t", meta.pane(side), "-x", str(widths[side]))
@@ -500,7 +595,8 @@ def _settle(tmux: Tmux, meta: WorkspaceMeta, widths: dict[str, int], window_w: i
 def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneInfo], window_w: int) -> None:
     pane = meta.pane(side)
     width = panes[pane].width
-    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt(f"{side}_w"), str(width))
+    if not (meta.layout == LAYOUT_BOTTOM and side == "right"):  # the bottom height is not kept: it follows the window
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt(f"{side}_w"), str(width))
     if panes[pane].active:
         tmux.run("select-pane", "-t", meta.center)
     kept = {other: panes[meta.pane(other)].width for other in SIDE_PANES
@@ -510,7 +606,25 @@ def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneI
     _settle(tmux, meta, kept, window_w)
 
 
+def _expand_bottom(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, PaneInfo], window_w: int) -> None:
+    """Bottom layout of ``_expand``: the sidebar rejoins beside the centre, the bottom pane rejoins as a full-width strip."""
+    widths = {side: panes[meta.pane(side)].width for side in SIDE_PANES if meta.pane(side) in panes}
+    if "left" in sides:
+        left_w = _fit_widths(window_w, {"left": meta.saved_width("left")})["left"]
+        tmux.run("join-pane", "-d", "-h", "-b", "-t", meta.center, "-s", meta.left, "-l", str(left_w))
+        widths["left"] = left_w
+    if "right" in sides:
+        # -f spans the whole window width, so the strip runs under the sidebar too; without it the sidebar would be cut short.
+        tmux.run("join-pane", "-d", "-f", "-v", "-t", meta.center, "-s", meta.right,
+                 "-l", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
+        widths["right"] = 0  # presence only: _settle sets the height
+    _settle(tmux, meta, widths, window_w)
+    tmux.run("select-pane", "-t", meta.center)
+
+
 def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, PaneInfo], window_w: int) -> None:
+    if meta.layout == LAYOUT_BOTTOM:
+        return _expand_bottom(tmux, meta, sides, panes, window_w)
     visible = [side for side in SIDE_PANES if meta.pane(side) in panes and side not in sides]
     wanted = {side: meta.saved_width(side) for side in SIDE_PANES if side in sides}
     wanted.update({side: panes[meta.pane(side)].width for side in visible})  # on-screen panes keep their width
@@ -569,7 +683,10 @@ def sync_collapsed_status(tmux: Tmux, meta: WorkspaceMeta | None = None) -> None
         return
     tmux.run("set-option", "-t", tmux.names.session, "status", "on")
     left_text = "#[reverse] ◀ Sidebar #[noreverse] " if left_hidden else " [« Left] "
-    right_text = "#[reverse] Context ▶ #[noreverse]" if right_hidden else " [Right »] "
+    if meta.layout == LAYOUT_BOTTOM:  # the context strip is underneath, so its buttons point down
+        right_text = "#[reverse] Context ▲ #[noreverse]" if right_hidden else " [Context ▼] "
+    else:
+        right_text = "#[reverse] Context ▶ #[noreverse]" if right_hidden else " [Right »] "
     tmux.run("set-option", "-t", tmux.names.session, "status-left", left_text)
     tmux.run("set-option", "-t", tmux.names.session, "status-right", right_text)
 
@@ -618,8 +735,13 @@ def create_workspace(
     provider = get_provider() if provider is None else provider
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
     multi = profile is not None and profile.multi
+    layout = profile.layout if profile is not None else LAYOUT_COLUMNS
     saved = read_layout(layout_path) if layout_path is not None else None
-    left_w, _center_w, right_w = layout_widths(cols, saved)
+    if layout == LAYOUT_BOTTOM:
+        left_w, _center_w = bottom_layout_widths(cols, saved)
+        right_w = bottom_height(rows, cols)  # rows, not columns: the context strip is under the sidebar and centre
+    else:
+        left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
     left = tmux.run("new-session", "-d", "-s", tmux.names.session, "-x", str(cols), "-y", str(rows),
                     "-c", home, "-P", "-F", "#{pane_id}")
@@ -647,11 +769,13 @@ def create_workspace(
             tmux.run("set-option", "-p", "-t", center, tmux.names.opt("provider"), provider.name)
             tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
         _configure_center_pane(tmux, center)
-        right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
+        # The bottom layout's context pane is a full-width strip (-f), and its -l is a height.
+        right_split = ["split-window", "-v", "-f"] if layout == LAYOUT_BOTTOM else ["split-window", "-h"]
+        right = tmux.run(*right_split, "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
                          pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
                                             provider=provider, socket=tmux.socket, profile=profile))
-        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols)
+        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols, layout=layout)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
                                     provider=primary, socket=tmux.socket, profile=profile, explicit_provider=multi))
@@ -708,6 +832,7 @@ def _record_workspace(
     left_w: int,
     right_w: int,
     win_w: int | None = None,
+    layout: str = LAYOUT_COLUMNS,
 ) -> None:
     """Session user options that let later invocations find the panes and their last widths."""
     window = tmux.run("display-message", "-p", "-t", left, "#{window_id}")
@@ -721,6 +846,8 @@ def _record_workspace(
     ]
     if win_w is not None:
         options.append((tmux.names.opt("win_w"), str(win_w)))
+    if layout != LAYOUT_COLUMNS:  # columns is the default, so the options of the existing desks stay as they were
+        options.append((tmux.names.opt("layout"), layout))
     for name, value in options:
         tmux.run("set-option", "-t", tmux.names.session, name, value)
 
@@ -1241,17 +1368,30 @@ def restore_centre(tmux: Tmux, command: str, layout_path: Path | None = None) ->
     if not sides:
         return False
     window_w = _window_width(tmux, meta.window)
-    if window_w < MIN_COLUMNS:
+    bottom = meta.layout == LAYOUT_BOTTOM
+    if window_w < (BOTTOM_MIN_COLUMNS if bottom else MIN_COLUMNS):
         return False
     saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
-    left_w, _centre_w, right_w = layout_widths(window_w, saved)
-    widths = _fit_widths(window_w, {side: (left_w if side == "left" else right_w) for side in sides})
-    # The viewer is split off the wider visible side, which has the columns for it; _settle then sizes all three panes.
-    anchor = max(sides, key=lambda side: panes[meta.pane(side)].width)
-    argv = ["split-window", "-d", "-h"]
-    if anchor == "right":  # the viewer goes to the left of the right pane
-        argv.append("-b")
-    argv += ["-t", meta.pane(anchor), "-c", str(Path.home()), "-P", "-F", "#{pane_id}", command]
+    if bottom:
+        left_w, _centre_w = bottom_layout_widths(window_w, saved)
+        widths = {"left": left_w} if "left" in sides else {}
+        if "right" in sides:
+            widths["right"] = 0  # presence only: _settle sets the height
+        # The viewer takes the top row beside the sidebar, or sits above the strip when the sidebar is hidden.
+        if "left" in sides:
+            argv = ["split-window", "-d", "-h", "-t", meta.left]
+        else:
+            argv = ["split-window", "-d", "-v", "-b", "-t", meta.right]
+    else:
+        left_w, _centre_w, right_w = layout_widths(window_w, saved)
+        widths = _fit_widths(window_w, {side: (left_w if side == "left" else right_w) for side in sides})
+        # The viewer is split off the wider visible side, which has the columns for it; _settle then sizes all three panes.
+        anchor = max(sides, key=lambda side: panes[meta.pane(side)].width)
+        argv = ["split-window", "-d", "-h"]
+        if anchor == "right":  # the viewer goes to the left of the right pane
+            argv.append("-b")
+        argv += ["-t", meta.pane(anchor)]
+    argv += ["-c", str(Path.home()), "-P", "-F", "#{pane_id}", command]
     centre = tmux.run(*argv)
     for stale in _session_panes(tmux):  # a parked viewer is stateless: the new one replaces every other
         if stale.viewer and stale.pane_id != centre:

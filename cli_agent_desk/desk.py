@@ -18,6 +18,8 @@ from .providers import Provider, get_provider, provider_names
 from .providers.base import TmuxNames, UiLabels
 
 DESK_CLI_NAME = "desk-cli"
+LAYOUT_COLUMNS = "columns"  # sidebar | centre | context, side by side
+LAYOUT_BOTTOM = "bottom"  # sidebar | centre on top, the context pane a full-width strip underneath
 CONFIG_FILE = "config.json"  # in desk-cli's config directory; ``default_provider`` is the provider new sessions start with
 DESK_CLI_TMUX = TmuxNames(
     socket="cli-agent-desk-cli",  # private tmux server, separate from every single-provider desk
@@ -53,6 +55,7 @@ class DeskProfile:
     wm_class: str
     icon_name: str
     viewer: bool = False  # the centre pane shows a transcript viewer until a CLI is resumed (desk-cli only)
+    layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM puts the context pane under the sidebar and centre (desk-cli only)
 
     @property
     def multi(self) -> bool:
@@ -147,4 +150,5 @@ def desk_cli_profile(default: str | None = None, which: Callable[[str], str | No
         wm_class=DESK_CLI_NAME,
         icon_name=DESK_CLI_NAME,
         viewer=True,
+        layout=LAYOUT_BOTTOM,
     )

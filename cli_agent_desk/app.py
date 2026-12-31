@@ -50,7 +50,7 @@ from .data import (
     merge_conversations,
     workspace_label,
 )
-from .desk import DESK_CLI_NAME, DeskProfile, desk_labels, write_default_provider
+from .desk import DESK_CLI_NAME, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels, write_default_provider
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, VIEW_DELAY_SECONDS, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .pins import flip_pin, load_pins, pins_path
@@ -168,11 +168,17 @@ def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple
     return primary, {primary.name: primary}, primary.bin_name
 
 
-def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str) -> ViewState:
+def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str,
+              layout: str = LAYOUT_COLUMNS) -> ViewState:
     """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider."""
     return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, bin_name), bin_name=bin_name,
                      new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
-                     pinning=bin_name == DESK_CLI_NAME)
+                     pinning=bin_name == DESK_CLI_NAME, layout=layout)
+
+
+def _layout_of(profile: DeskProfile | None) -> str:
+    """Where the desk puts its context pane; a single-provider desk (no profile) always has the columns."""
+    return LAYOUT_COLUMNS if profile is None else profile.layout
 
 
 def _owner_of(providers: Mapping[str, Provider], primary: Provider, name: str | None) -> Provider:
@@ -255,7 +261,7 @@ def build_snapshot(
 ) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
     primary, providers, bin_name = _desk_parts(provider, profile)
-    state = _new_view(interval, primary, providers, bin_name)
+    state = _new_view(interval, primary, providers, bin_name, _layout_of(profile))
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, primary, providers=providers)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
@@ -280,7 +286,7 @@ def build_pane_snapshot(
     monitor shows only token stats, so it skips building the messages.
     """
     primary, providers, bin_name = _desk_parts(provider, profile)
-    state = _new_view(interval, primary, providers, bin_name)
+    state = _new_view(interval, primary, providers, bin_name, _layout_of(profile))
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, primary, providers=providers)
     state.now = datetime.now(timezone.utc)
@@ -349,7 +355,7 @@ class App:
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
-        self.state = _new_view(interval, self.provider, self.providers, bin_name)
+        self.state = _new_view(interval, self.provider, self.providers, bin_name, _layout_of(profile))
         self.state.viewer = self._viewer_desk()  # the sidebar's keys and footer differ in a viewer desk
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
@@ -1195,6 +1201,8 @@ class App:
         elif self.mode == "center":
             if key == "=":  # the viewer has no border of its own to move: only the reset applies
                 self._resize_tmux_pane(key)
+        elif self.mode == "right" and self.state.layout == LAYOUT_BOTTOM and key != "=":
+            self._notify("the bottom pane spans the window: press [ ] in the sidebar to change its width")
         else:
             self._resize_tmux_pane(key)
 
@@ -1414,7 +1422,10 @@ class App:
             if key == "=":
                 left, centre, right = reset_pane_widths(self._tmux_client(), layout_path=self.layout_path)
                 self._pane_width = left if self.mode == "left" else right
-                self._notify(f"pane widths reset to {left}/{centre}/{right} columns")
+                if self.state.layout == LAYOUT_BOTTOM:  # the strip's width is the window's, so it is not a column count
+                    self._notify(f"pane widths reset to {left}/{centre} columns")
+                else:
+                    self._notify(f"pane widths reset to {left}/{centre}/{right} columns")
                 return
             pane = os.environ.get("TMUX_PANE")
             if not pane:
@@ -1452,6 +1463,20 @@ class App:
         previous, known = self._pane_width, self._window_width
         self._pane_width = width
         self._window_width = window_w
+        if meta.layout == LAYOUT_BOTTOM:
+            # Only the sidebar's border moves sideways, so a drag of it is kept; then the sidebar and the strip's height are re-fixed.
+            if previous is not None and known == window_w and previous != width:
+                try:
+                    save_current_tmux_widths(self._tmux_client(), self.layout_path, meta=meta, window_w=window_w)
+                except (TmuxError, ValueError, OSError):
+                    pass
+            try:
+                applied = apply_saved_tmux_widths(self._tmux_client(), self.layout_path, meta=meta, window_w=window_w)
+            except (TmuxError, ValueError, OSError):
+                return
+            if applied is not None:
+                self._pane_width = applied[0] if self.mode == "left" else applied[2]
+            return
         if (meta.win_w is not None and window_w != meta.win_w) or (known is not None and window_w != known):
             try:
                 applied = apply_saved_tmux_widths(
