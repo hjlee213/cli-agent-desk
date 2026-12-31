@@ -1053,7 +1053,7 @@ class PinAppTests(unittest.TestCase):
         app = self.app()
         y = self.title_y(app, "Claude talk")
         app._handle_mouse(MouseEvent(0, 3, y + 1, True))
-        self.assertEqual(self.bridge.calls, [("c1", None)])  # shown at once, not resumed
+        self.assertEqual(self.bridge.calls, [])  # a quick second click resumes without showing first
         self.assertEqual(app.state.selected, ui_mod.visible_items(app.state).index(app.state.conversations[0]))
         app._handle_mouse(MouseEvent(0, 3, y + 1, True))
         self.assertEqual(self.bridge.calls[-1], ("c1", "resume"))

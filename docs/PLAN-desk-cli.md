@@ -1,6 +1,12 @@
 # 계획: `desk-cli` (프로바이더 통합 데스크)
 
-상태: 계획만 작성. 코드와 브랜치는 아직 만들지 않음.
+상태 (2026-12-31): `feat/desk-cli`에서 1, 2, 2.5, 4단계를 마쳤다.
+남은 단계: 3 하단 패널, 3.5 설정 화면, 5 내용 검색, 6 모델 선택기, 7 README와 스크린샷.
+
+이어서 작업할 때:
+- `~/.local/bin/desk-cli`는 `~/.local/share/desk-cli-stable`의 복사본을 실행한다. 검증한 뒤
+  `bin`, `cli_agent_desk`를 그곳에 다시 복사하고 `desk-cli --restart`로 적용한다.
+- 테스트: `python3 -m unittest discover -s tests -q` (`TMUX`를 비우고 임시 `TMUX_TMPDIR` 사용).
 
 ## 1. 목표와 범위
 
@@ -133,7 +139,7 @@ git worktree add ../claude-tui-desk-cli -b feat/desk-cli
 
 | 상황 | 동작 |
 |---|---|
-| 목록에서 대화 1회 클릭 | 기록만 표시. CLI 프로세스는 띄우지 않음 |
+| 목록에서 대화 1회 클릭 | 0.2초 뒤 기록만 표시 (`VIEW_DELAY_SECONDS`). CLI 프로세스는 띄우지 않음 |
 | 이미 CLI가 살아 있는 대화 선택 | 열람을 거치지 않고 그 pane을 바로 표시 |
 | 목록 더블클릭, Enter, 열람 화면 하단의 `[ Resume ]` 막대 | CLI를 resume하고 본문에 표시 |
 | 새 대화 | 바로 CLI 실행 |

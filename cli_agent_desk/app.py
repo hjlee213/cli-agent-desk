@@ -51,7 +51,7 @@ from .data import (
     workspace_label,
 )
 from .desk import DESK_CLI_NAME, DeskProfile, desk_labels, write_default_provider
-from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
+from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, VIEW_DELAY_SECONDS, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .pins import flip_pin, load_pins, pins_path
 from .providers import Provider, get_provider
@@ -373,6 +373,7 @@ class App:
         if initial_notice:
             self.state.message = initial_notice
         self._last_click: tuple[float, int] | None = None
+        self._pending_view: tuple[float, ConversationSummary] | None = None  # viewer desks: (due time, item) to show
         self._active = ActiveState()
         self._state_mtime: int | None = None
         self._last_pending_load = float("-inf")  # last time a pending Right pane read the conversation list
@@ -452,12 +453,15 @@ class App:
             self._sync()
             self._draw()
             wait = self._last_refresh + self.interval - time.monotonic()
+            if self._pending_view is not None:  # a single click not shown yet
+                wait = min(wait, self._pending_view[0] - time.monotonic())
             watched = [self.fd] if self._wake_r is None else [self.fd, self._wake_r]
             ready, _, _ = select.select(watched, [], [], min(1.0, max(0.05, wait)))
             if self.fd in ready:
                 self._read_input()
             if self._wake_r is not None and self._wake_r in ready:
                 os.read(self._wake_r, 64)  # a signal woke us; the next pass handles its effect
+            self._fire_due_view()
 
     def _live_stamp_all(self) -> object | None:
         """Run-marker stamp of every provider together, so one provider reporting None does not hide another's change."""
@@ -1241,6 +1245,7 @@ class App:
 
         A conversation running outside this desk gets one warning; the next press (or double click) resumes it.
         """
+        self._pending_view = None
         if item is None:
             self._notify("nothing to resume: pick a conversation on the left")
             return
@@ -1264,17 +1269,29 @@ class App:
         self._notify(f"resumed: {item.title}")
 
     def _click_viewed_item(self, index: int) -> None:
-        """Viewer desks: one click shows the conversation at once (its live pane swaps in, and no CLI starts). A second
-        click on the same row within the double-click window resumes it."""
+        """Viewer desks: one click shows the conversation after VIEW_DELAY_SECONDS (its live pane swaps in, and no CLI
+        starts). A second click on the same row within the double-click window resumes it; one that comes inside the
+        delay does so without showing the transcript first."""
+        now = time.monotonic()
         previous = self._last_click
         item = visible_items(self.state)[index]
-        if previous is not None and previous[1] == index and time.monotonic() - previous[0] <= DOUBLE_CLICK_SECONDS:
+        if previous is not None and previous[1] == index and now - previous[0] <= DOUBLE_CLICK_SECONDS:
             self._last_click = None
             self._resume_item(item)
             return
-        self._view_item(item)
-        # Stamped after showing: the second click is read only once the switch is done, so its time must not count.
-        self._last_click = (time.monotonic(), index)
+        self._last_click = (now, index)
+        self._pending_view = (now + VIEW_DELAY_SECONDS, item)
+
+    def _fire_due_view(self, now: float | None = None) -> None:
+        """Show the pending single click once its delay has passed."""
+        pending = self._pending_view
+        if pending is None or (time.monotonic() if now is None else now) < pending[0]:
+            return
+        self._pending_view = None
+        self._view_item(pending[1])
+        if self._last_click is not None:
+            # Stamped again after showing: a second click is read only once the switch is done, so its time must not count.
+            self._last_click = (time.monotonic(), self._last_click[1])
 
     def _view_item(self, item: ConversationSummary) -> None:
         """Show ``item`` in the viewer; no CLI starts. The sidebar keeps the keyboard focus."""
@@ -1514,6 +1531,7 @@ class App:
         elif hit.kind == "item_marker":
             state.focus = "list"
             self._last_click = None  # a marker click is not the first half of a double click on the title
+            self._pending_view = None  # and it neither shows nor resumes anything
             self._toggle_pin(visible_items(state)[hit.index])
         elif hit.kind == "item":
             self._click_item(hit.index)
@@ -1570,6 +1588,7 @@ class App:
         """Resume ``item`` with its own provider, or start a new session of ``provider`` (the desk's default when None)."""
         if item is None and provider is None and self.state.desk_providers:
             provider = self.state.new_provider or None  # the New row starts with the default as it is now, not at startup
+        self._pending_view = None  # a view not shown yet must not replace what starts now
         if self.mode == "left" and self.bridge is not None:
             if item is not None and self._viewer_desk():
                 self._resume_item(item)  # viewer desks: Enter resumes, as a double click does

@@ -11,6 +11,7 @@ MOUSE_OFF = "\x1b[?1006l\x1b[?1000l"
 WHEEL_UP = 64
 WHEEL_DOWN = 65
 DOUBLE_CLICK_SECONDS = 0.45
+VIEW_DELAY_SECONDS = 0.2  # a viewer desk waits this long for a second click before showing a transcript
 
 ESC_SEQUENCES = {
     "\x1b[A": "up",

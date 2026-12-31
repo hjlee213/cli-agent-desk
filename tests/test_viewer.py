@@ -553,19 +553,23 @@ class SidebarClickTests(unittest.TestCase):
         item = next(each for each in app.state.conversations if each.title == title)
         return ui_mod.visible_items(app.state).index(item)
 
-    def test_a_single_click_shows_at_once_and_keeps_the_focus_here(self) -> None:
+    def test_a_single_click_shows_after_a_short_delay_and_keeps_the_focus_here(self) -> None:
         app = self.app()
         with mock.patch.dict(os.environ, {"TMUX_PANE": "%0"}):
             app._click_item(self.index_of(app, "Agy talk"))
+            app._fire_due_view(now=time.monotonic())
+            self.assertEqual(self.bridge.calls, [])  # still inside the delay
+            app._fire_due_view(now=time.monotonic() + 1.0)
         self.assertEqual(self.bridge.calls, [("g1", "switch")])  # shown, no CLI started
         self.assertIn(["select-pane", "-t", "%0"], self.tmux_fake.calls)  # the sidebar keeps the keyboard
 
-    def test_a_double_click_shows_on_the_first_click_and_resumes_on_the_second(self) -> None:
+    def test_a_quick_double_click_resumes_without_showing_the_transcript(self) -> None:
         app = self.app()
         index = self.index_of(app, "Agy talk")
         app._click_item(index)
         app._click_item(index)
-        self.assertEqual(self.bridge.calls, [("g1", "switch"), ("g1", "resume")])
+        app._fire_due_view(now=time.monotonic() + 1.0)
+        self.assertEqual(self.bridge.calls, [("g1", "resume")])
 
     def test_a_slow_switch_does_not_break_the_double_click(self) -> None:
         app = self.app()
@@ -580,14 +584,17 @@ class SidebarClickTests(unittest.TestCase):
         self.bridge.switch = slow_switch
         with mock.patch.object(app_mod.time, "monotonic", side_effect=lambda: clock[0]):
             app._click_item(index)
+            clock[0] += 0.3
+            app._fire_due_view()
             app._click_item(index)
-        self.assertEqual(self.bridge.calls[-1], ("g1", "resume"))
+        self.assertEqual(self.bridge.calls, [("g1", "switch"), ("g1", "resume")])
 
-    def test_clicks_across_rows_show_each_one_and_start_nothing(self) -> None:
+    def test_rapid_clicks_across_rows_show_only_the_last_one(self) -> None:
         app = self.app()
         for title in ("Claude talk", "Agy talk", "Claude talk"):
             app._click_item(self.index_of(app, title))
-        self.assertEqual(self.bridge.calls, [("c1", "switch"), ("g1", "switch"), ("c1", "switch")])
+        app._fire_due_view(now=time.monotonic() + 1.0)
+        self.assertEqual(self.bridge.calls, [("c1", "switch")])
 
     def test_enter_on_the_selected_row_resumes_it(self) -> None:
         app = self.app()
