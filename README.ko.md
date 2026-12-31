@@ -73,7 +73,7 @@ Python 3.10 이상, `tmux`, 그리고 `PATH`에 있는 `claude` 또는 `agy`가 
 
 ## 기능
 
-- **3분할 `tmux` 워크스페이스(기본)**: 전용 서버(`tmux -L cli-agent-desk-claude`, 세션 `claude-desk`)에서 실행됩니다. `~/.tmux.conf`는 수정하지 않습니다.
+- **3분할 `tmux` 워크스페이스(기본: 하단 상태 띠, `--layout columns`로 오른쪽 배치)**: 전용 서버(`tmux -L cli-agent-desk-claude`, 세션 `claude-desk`)에서 실행됩니다. `~/.tmux.conf`는 수정하지 않습니다.
   - **왼쪽**: 대화 목록, 워크스페이스 필터(`w`), 검색(`/`), `+ New Conversation`. 각 대화에는 상태 표시, 제목, 그리고 회색으로 마지막 수정 시각과 워크스페이스 이름이 나옵니다. 가운데에 열려 있는 대화의 제목은 포커스 위치와 상관없이 강조색 굵은 글씨로 표시됩니다. 목록 순서가 바뀌어도 포커스는 해당 대화를 따라가며, `+ New Conversation`에 있던 포커스는 새 세션이 목록에 나타나면 그쪽으로 옮겨 갑니다.
   - **가운데**: 실행 중인 세션. 새 대화는 `claude --session-id <uuid>`, 기존 대화는 `claude --resume <id>`로 실행됩니다. Claude 자체 입력창을 쓰므로 별도의 프롬프트 패널은 없습니다.
   - **오른쪽**: 컨텍스트 모니터(모델, 실행 상태, 컨텍스트 막대, 토큰, 스텝, 마지막 턴, 사용량 한도). `--interval`초마다(기본 60초), 그리고 활성 대화가 바뀔 때 갱신됩니다. 살아 있는 세션의 실행 상태 표식이 바뀌면(작업 중, 응답 대기, 유휴, 세션 열림·닫힘) 대화 목록도 곧바로 갱신합니다(최대 1초에 한 번). 그래서 `--interval`은 보조 주기입니다.
@@ -86,7 +86,7 @@ Python 3.10 이상, `tmux`, 그리고 `PATH`에 있는 `claude` 또는 `agy`가 
 | 회색 `●` | 유휴 | 프로세스는 숨겨진 tmux 창에 열려 있음 |
 | 흐린 `○` | 닫힘 | 종료된 대화; `--resume`으로 다시 열림 |
 | 초록 `◐` | 백그라운드 | 유휴지만 백그라운드 셸이 아직 실행 중 (Claude 전용) |
-| 빨강 `◉` / `◆` / `◐` / `●` | 고정 | desk-cli 전용: 고정됨. 모양은 실행, 입력 대기, 백그라운드, 유휴 |
+| 빨강 `◉` / `◆` / `◐` / `●` | 고정 | 모든 데스크에서 고정됨. 모양은 실행, 입력 대기, 백그라운드, 유휴 |
 
 - **단독 모드(`--standalone`)**: 대화 기록 미리보기가 있는 단일 프로세스입니다. `Enter`는 `claude`를 같은 터미널에서 실행하고, `o`는 분리된 `xfce4-terminal`에서 엽니다. tmux가 없거나, 터미널 폭이 70열 미만이거나, stdin이 터미널이 아닐 때 사용됩니다.
 - **접기, 젠 모드, 폭 조절**: `F2` / `F3`은 왼쪽 / 오른쪽 패널을, `F4`는 둘 다 숨깁니다(숨긴 tmux 패널은 계속 실행됩니다). `[` / `]` 키나 tmux 패널 경계 드래그로 크기를 조절하고 `=`로 초기화합니다(tmux 기본값 26% / 48% / 26%). 폭은 `layout.json`에 원자적으로 저장됩니다.
@@ -180,6 +180,8 @@ desk-claude --once                   한 프레임을 표준 출력으로 내보
 desk-claude --interval 60            자동 갱신 간격(초), 최소 1 (기본 60)
 desk-claude --idle-ttl 5             숨겨진 유휴 세션을 열어 두는 시간(분), 0 = 시간으로는 닫지 않음 (기본 5)
 desk-claude --idle-cap 4             숨겨진 유휴 세션을 열어 두는 최대 개수 (기본 4)
+desk-claude --layout bottom          하단 상태 띠 배치(기본) 또는 columns(오른쪽 배치)
+desk-claude --settings               설정 화면 (작업 공간의 `,` 키와 Set 버튼도 같음)
 desk-claude --provider claude        에이전트 CLI (bin/desk-claude는 claude로 지정, agy도 허용)
 desk-claude --tmux-socket NAME       사용할 tmux 소켓 (기본: cli-agent-desk-claude)
 desk-claude --state-file PATH        활성 대화 JSON (기본: ~/.cache/cli-agent-desk/claude/active.json)
@@ -202,6 +204,7 @@ desk-claude --version
 | 검색 | `/` (`Enter`로 유지, `Esc`로 해제) | — |
 | 포커스 순환 / 패널 클릭 | `Tab` | 패널 클릭 |
 | 새로고침 | `r` | `[r]` 클릭 |
+| 설정 | `,` | `[Set]` 클릭 |
 | 폭 조절 / 초기화 | `[` `]` / `=` | tmux 패널 경계 드래그 |
 | 왼쪽 / 오른쪽 접기 / 젠 | `F2` `Alt+1` / `F3` `Alt+2` / `F4` `Alt+0` | `[«]` `[»]`, 또는 tmux 상태 표시줄 |
 | 터치 선택 / 스크롤 전환 (tmux) | `F6` / `Alt+3` | — |
@@ -282,6 +285,7 @@ desk-agy --install-statusline        # ~/.gemini/antigravity-cli/settings.json�
 | 패널 폭 | `~/.cache/cli-agent-desk/claude/layout.json` | `--layout-file` |
 | 추가 / 숨긴 워크스페이스 | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
 | desk-cli 기본 프로바이더 | `~/.config/cli-agent-desk/desk-cli/config.json` (`default_provider`) | `desk-cli --set-default`, 새 대화 행의 선택기, `XDG_CONFIG_HOME` |
+| 데스크 설정(배치, 새로고침, 강조색, 유휴) | `~/.config/cli-agent-desk/claude/config.json` (`desk-agy`는 `agy/`) | `--settings`, `XDG_CONFIG_HOME` |
 | tmux 소켓 / 세션 | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (소켓만) |
 
 `desk-agy`와 `desk-claude`는 함께 실행할 수 있습니다. 소켓, 세션(`agy-desk`), 환경 변수 표식(`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`), 디렉터리가 서로 분리되어 있습니다. `desk-claude --kill`은 claude 워크스페이스만 중지합니다.

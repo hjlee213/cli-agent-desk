@@ -1125,13 +1125,17 @@ class PinAppTests(unittest.TestCase):
         restarted._reload_pins()
         self.assertEqual(restarted.state.pinned_keys, frozenset({("claude", "c1")}))
 
-    def test_a_single_provider_desk_has_no_pin_and_its_marker_is_a_plain_click(self) -> None:
+    def test_a_single_provider_desk_pins_from_its_marker_and_from_p_like_desk_cli(self) -> None:
+        self.fake.panes = [("%11", "@5", "0", "c1", "100", "claude")]
         app = self.app(profile=desk_mod.single_desk(get_provider("claude")))
-        self.assertFalse(app.state.pinning)
-        app._handle_key("P")
+        self.assertTrue(app.state.pinning)
         app._handle_mouse(MouseEvent(0, 1, self.title_y(app, "Claude talk") + 1, True))
+        self.assertEqual(self.pinned(), frozenset({("claude", "c1")}))
+        self.assertEqual(self.bridge.calls, [])
+        self.select(app, "Claude talk")
+        app._handle_key("P")
+        self.assertEqual(app.state.message, "unpinned: Claude talk")
         self.assertEqual(self.pinned(), frozenset())
-        self.assertEqual(app.state.selected, ui_mod.visible_items(app.state).index(app.state.conversations[0]))
 
 
 if __name__ == "__main__":

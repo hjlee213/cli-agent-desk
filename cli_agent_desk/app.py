@@ -7,7 +7,7 @@ One loop serves three modes:
   which rewrites the shared state file and respawns the centre pane.
 * ``right`` - the tmux context monitor, pinned to the conversation in the shared
   state file and locking onto a brand-new conversation when one appears.
-* ``center`` - the desk-cli transcript viewer in the centre slot while no CLI runs: it shows the conversation
+* ``center`` - the transcript viewer in the centre slot while no CLI runs: it shows the conversation
   the state file names, and Enter (or ``[Resume]``) swaps its CLI in through ``bridge``.
 """
 
@@ -51,9 +51,9 @@ from .data import (
     workspace_label,
 )
 from .desk import (
+    BRAND_ACCENT,
     CONFIG_FILE,
     DEFAULT_ACCENT,
-    DESK_CLI_NAME,
     LAYOUT_BOTTOM,
     LAYOUT_COLUMNS,
     DeskProfile,
@@ -115,7 +115,7 @@ __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "toke
 ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 REFRESH_SECONDS = 60.0
-SETTINGS_POPUP_SIZE = (40, 12)  # columns and rows of the settings popup (desk-cli, see _open_settings)
+SETTINGS_POPUP_SIZE = (40, 12)  # columns and rows of the settings popup (see _open_settings)
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
@@ -182,21 +182,25 @@ def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple
 
 
 def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str,
-              layout: str = LAYOUT_COLUMNS, accent: str = DEFAULT_ACCENT) -> ViewState:
-    """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider."""
-    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, bin_name, accent),
+              profile: DeskProfile | None) -> ViewState:
+    """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider.
+
+    Pinning and the viewer's controls belong to a desk with a profile; a desk without one (tests, the loaders) has neither.
+    """
+    layout, accent = _layout_of(profile), _accent_of(profile)
+    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, accent),
                      bin_name=bin_name, new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
-                     pinning=bin_name == DESK_CLI_NAME, layout=layout, accent=accent)
+                     pinning=profile is not None, layout=layout, accent=accent)
 
 
 def _layout_of(profile: DeskProfile | None) -> str:
-    """Where the desk puts its context pane; a single-provider desk (no profile) always has the columns."""
+    """Where the desk puts its context pane; a desk without a profile always has the columns."""
     return LAYOUT_COLUMNS if profile is None else profile.layout
 
 
 def _accent_of(profile: DeskProfile | None) -> str:
-    """The chrome accent the desk starts with; only desk-cli has one of its own."""
-    return DEFAULT_ACCENT if profile is None else profile.accent
+    """The chrome accent the desk starts with: the provider's own colour for a desk without a profile or a single-provider one."""
+    return BRAND_ACCENT if profile is None else profile.accent
 
 
 def _owner_of(providers: Mapping[str, Provider], primary: Provider, name: str | None) -> Provider:
@@ -236,7 +240,7 @@ def reload_state(state: ViewState, provider: Provider | None = None,
     quotas = {name: load_quota(provider=each) for name, each in desk.items()}
     hints = {name: "" if quotas[name] is not None else quota_hint(provider=each) for name, each in desk.items()}
     state.quotas, state.quota_hints = quotas, hints
-    state.provider_labels = {name: desk_labels(each.labels, state.bin_name, state.accent) for name, each in desk.items()}
+    state.provider_labels = {name: desk_labels(each.labels, state.accent) for name, each in desk.items()}
     state.quota = quotas.get(primary.name)
     state.quota_hint = hints.get(primary.name, "")
 
@@ -279,7 +283,7 @@ def build_snapshot(
 ) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
     primary, providers, bin_name = _desk_parts(provider, profile)
-    state = _new_view(interval, primary, providers, bin_name, _layout_of(profile), _accent_of(profile))
+    state = _new_view(interval, primary, providers, bin_name, profile)
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, primary, providers=providers)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
@@ -304,7 +308,7 @@ def build_pane_snapshot(
     monitor shows only token stats, so it skips building the messages.
     """
     primary, providers, bin_name = _desk_parts(provider, profile)
-    state = _new_view(interval, primary, providers, bin_name, _layout_of(profile), _accent_of(profile))
+    state = _new_view(interval, primary, providers, bin_name, profile)
     _load_workspace_prefs(state, workspaces_path)
     reload_state(state, primary, providers=providers)
     state.now = datetime.now(timezone.utc)
@@ -352,7 +356,7 @@ class App:
         idle_cap: int = IDLE_CAP,
         initial_notice: str = "",
         pins_file: Path | None = None,  # None: the shared pins file under the user config dir
-        explicit: frozenset[str] = frozenset(),  # desk-cli: settings named on the command line, which config.json does not change
+        explicit: frozenset[str] = frozenset(),  # settings named on the command line, which config.json does not change
     ) -> None:
         if mode not in ("standalone", "left", "right", "center"):
             raise ValueError(f"unknown mode: {mode}")
@@ -375,9 +379,9 @@ class App:
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
-        self.state = _new_view(interval, self.provider, self.providers, bin_name, _layout_of(profile), _accent_of(profile))
+        self.state = _new_view(interval, self.provider, self.providers, bin_name, profile)
         self.state.viewer = self._viewer_desk()  # the sidebar's keys and footer differ in a viewer desk
-        self.state.settings_button = profile is not None  # desk-cli: the settings screen is offered
+        self.state.settings_button = profile is not None  # the settings screen is offered
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -630,7 +634,7 @@ class App:
             pass  # no workspace on this server: the next check tries again
 
     def _sync_settings(self) -> None:
-        """desk-cli: re-read config.json when its mtime changes, so the running desk follows the settings screen.
+        """Re-read config.json when its mtime changes, so the running desk follows the settings screen.
 
         Values named on the command line (``self.explicit``) keep the value they started with. The layout is not
         read here: it applies at the next start.
@@ -652,24 +656,24 @@ class App:
             if self.bridge is not None:
                 self.bridge.idle_cap = self.idle_cap  # type: ignore[union-attr]
         state.mascot = saved.mascot is not False
-        accent = saved.accent or DEFAULT_ACCENT
+        accent = saved.accent or (BRAND_ACCENT if self.profile.single else DEFAULT_ACCENT)
         if accent != state.accent:
             self._apply_accent(accent)
-        if "provider" not in self.explicit:
+        if "provider" not in self.explicit and len(self.providers) > 1:  # only desk-cli chooses a provider for new sessions
             name = resolve_default_provider(None, list(self.providers), self.profile.config_dir)
             if name != self.provider.name:
                 self.provider = self.providers[name]
                 if self.bridge is not None:
                     self.bridge.provider = self.provider  # type: ignore[union-attr]
-                state.labels = desk_labels(self.provider.labels, state.bin_name, state.accent)
+                state.labels = desk_labels(self.provider.labels, state.accent)
             state.new_provider = name
 
     def _apply_accent(self, accent: str) -> None:
         """Repaint the desk in ``accent``: this pane's labels and, when the pane can reach tmux, the active border."""
         state = self.state
         state.accent = accent
-        state.labels = desk_labels(self.provider.labels, state.bin_name, accent)
-        state.provider_labels = {name: desk_labels(each.labels, state.bin_name, accent) for name, each in self.providers.items()}
+        state.labels = desk_labels(self.provider.labels, accent)
+        state.provider_labels = {name: desk_labels(each.labels, accent) for name, each in self.providers.items()}
         if self._tmux is not None:
             try:
                 self._tmux.run("set-option", "-w", "-t", self._names.session, "pane-active-border-style",
@@ -678,7 +682,7 @@ class App:
                 pass  # no workspace on this server: the border keeps its colour until the next start
 
     def _open_settings(self) -> None:
-        """Open the settings screen in a tmux popup over the desk (desk-cli). Standalone, it only says so."""
+        """Open the settings screen in a tmux popup over the desk. Standalone, it only says so."""
         if self.profile is None:
             return
         if self._tmux is None:
@@ -775,7 +779,7 @@ class App:
         elif here:
             self._notify(f"pinned: {item.title}")
         else:
-            self._notify("pinned: running outside desk-cli")
+            self._notify(f"pinned: running outside {self.state.bin_name}")
 
     def _pane_in_desk(self, item: ConversationSummary, provider: str) -> bool:
         """True when a live pane of this desk runs ``item``. The centre pane is stamped first when it shows ``item``
@@ -1293,7 +1297,7 @@ class App:
         else:
             self._resize_tmux_pane(key)
 
-    # ----- viewer (desk-cli centre pane while no CLI runs) -----------------
+    # ----- viewer (the centre pane while no CLI runs) -----------------
 
     def _handle_viewer_key(self, key: str) -> None:
         if key in ("\r", "\n"):

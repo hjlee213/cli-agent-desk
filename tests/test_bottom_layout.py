@@ -55,10 +55,11 @@ def _strip_state(*, pinned: bool = True, layout: str = LAYOUT_BOTTOM) -> ViewSta
 
 
 class BottomSizingTests(unittest.TestCase):
-    def test_desk_cli_is_bottom_and_the_other_desks_are_columns(self) -> None:
+    def test_every_desk_is_bottom_by_default_and_columns_stay_a_choice(self) -> None:
         self.assertEqual(desk_cli_profile(which=lambda name: "/bin/x").layout, LAYOUT_BOTTOM)
-        self.assertEqual(single_desk(get_provider("claude")).layout, LAYOUT_COLUMNS)
-        self.assertEqual(single_desk(get_provider("agy")).layout, LAYOUT_COLUMNS)
+        self.assertEqual(single_desk(get_provider("claude")).layout, LAYOUT_BOTTOM)
+        self.assertEqual(single_desk(get_provider("agy")).layout, LAYOUT_BOTTOM)
+        self.assertEqual(single_desk(get_provider("agy"), layout=LAYOUT_COLUMNS).layout, LAYOUT_COLUMNS)
 
     def test_sidebar_default_is_wider_than_in_the_columns_layout(self) -> None:
         self.assertEqual(tl.bottom_layout_widths(120), (36, 83))

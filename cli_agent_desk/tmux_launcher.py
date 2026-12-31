@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
-from .desk import DEFAULT_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
+from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
@@ -48,7 +48,7 @@ PROC_ROOT = Path("/proc")
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 RESIZE_DIRECTIONS = ("L", "R", "U", "D")
 SIDE_PANES = ("left", "right")
-VIEWER_ROLE = "viewer"  # role option of the transcript viewer pane (desk-cli): it runs no conversation, so it is never reclaimed
+VIEWER_ROLE = "viewer"  # role option of the transcript viewer pane: it runs no conversation, so it is never reclaimed
 VIEWER_WINDOW = "viewer"  # name of the hidden window the viewer sits in while a CLI holds the centre
 COPY_MODE_TABLES = ("copy-mode", "copy-mode-vi")
 WHEEL_SCROLL_LINES = 3
@@ -737,7 +737,7 @@ def create_workspace(
     ``layout_path`` (when given) replace the default proportions. ``workspaces_path``
     is handed to the sidebar so its workspace list matches the saved preferences.
     ``idle_ttl`` (minutes) and ``idle_cap`` reach the right and left panes, which reclaim parked conversations.
-    ``interval``, ``idle_ttl`` and ``idle_cap`` are named in the pane commands only when not None, so a desk-cli
+    ``interval``, ``idle_ttl`` and ``idle_cap`` are named in the pane commands only when not None, so a desk
     pane re-reads them from config.json; ``provider_given`` says whether ``provider`` was named on the command line.
     Every pane command names ``provider`` (the default provider when None) and the socket.
     ``viewer`` starts the centre as the transcript viewer instead of a CLI; no CLI runs until one is resumed.
@@ -746,7 +746,7 @@ def create_workspace(
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
     multi = profile is not None and profile.multi
     layout = profile.layout if profile is not None else LAYOUT_COLUMNS
-    accent = profile.accent if profile is not None else DEFAULT_ACCENT
+    accent = profile.accent if profile is not None else BRAND_ACCENT
     saved = read_layout(layout_path) if layout_path is not None else None
     if layout == LAYOUT_BOTTOM:
         left_w, _center_w = bottom_layout_widths(cols, saved)
@@ -762,7 +762,7 @@ def create_workspace(
         tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
         tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, tmux.names.bin_name, accent).accent_tmux}")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, accent).accent_tmux}")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
@@ -1272,8 +1272,8 @@ def reclaim_hidden(
 ) -> list[str]:
     """Kill the parked conversation panes that ``reclaim`` picks, and return their pane ids.
 
-    ``idle_ttl`` is in minutes. Each pane's own provider decides whether the age rule applies: agy has no status
-    times, so its parked panes are only held to ``idle_cap``. ``providers`` maps names to the providers of a
+    ``idle_ttl`` is in minutes. Each pane's own provider decides whether the age rule applies: a provider whose
+    ``reports_status_since`` is False is only held to ``idle_cap`` (claude and agy both report it). ``providers`` maps names to the providers of a
     multi-provider desk; a pane names its provider in its option, and only a multi-provider desk skips panes
     without one. The centre and side panes are never candidates. A pane whose (provider, conversation) is pinned in
     the pins file (``pins_file``, default: the shared one) is never killed; the file is read again before each kill.

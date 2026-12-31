@@ -23,15 +23,16 @@ from .providers.base import TmuxNames, UiLabels
 DESK_CLI_NAME = "desk-cli"
 LAYOUT_COLUMNS = "columns"  # sidebar | centre | context, side by side
 LAYOUT_BOTTOM = "bottom"  # sidebar | centre on top, the context pane a full-width strip underneath
-CONFIG_FILE = "config.json"  # in desk-cli's config directory; the keys are read by ``read_settings``
-ACCENTS: dict[str, tuple[str, str]] = {  # desk-cli's chrome accent: name -> (SGR parameters, tmux colour)
+CONFIG_FILE = "config.json"  # in each desk's config directory; the keys are read by ``read_settings``
+ACCENTS: dict[str, tuple[str, str]] = {  # the chrome accent colours: name -> (SGR parameters, tmux colour)
     "green": ("38;5;35", "colour35"),
     "red": ("38;5;160", "colour160"),
     "gray": ("38;5;245", "colour245"),
     "blue": ("38;5;39", "colour39"),
     "magenta": ("38;5;169", "colour169"),
 }
-DEFAULT_ACCENT = "green"
+DEFAULT_ACCENT = "green"  # desk-cli's chrome accent
+BRAND_ACCENT = "brand"  # a single-provider desk's own accent: the provider's colour (its UiLabels accent)
 DESK_CLI_TMUX = TmuxNames(
     socket="cli-agent-desk-cli",  # private tmux server, separate from every single-provider desk
     session="desk-cli",
@@ -42,14 +43,16 @@ DESK_CLI_TMUX = TmuxNames(
 )
 
 
-def desk_labels(labels: UiLabels, bin_name: str, accent: str = DEFAULT_ACCENT) -> UiLabels:
-    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is the one ``accent`` names.
+def accent_colours(name: str, labels: UiLabels) -> tuple[str, str]:
+    """(SGR parameters, tmux colour) of the chrome accent ``name``. BRAND_ACCENT is the provider's own colour; an unknown name means the default."""
+    if name == BRAND_ACCENT:
+        return labels.accent_sgr, labels.accent_tmux
+    return ACCENTS.get(name, ACCENTS[DEFAULT_ACCENT])
 
-    Glyph and mascot colours stay the provider's own.
-    """
-    if bin_name != DESK_CLI_NAME:
-        return labels
-    sgr, tmux = ACCENTS.get(accent, ACCENTS[DEFAULT_ACCENT])
+
+def desk_labels(labels: UiLabels, accent: str = BRAND_ACCENT) -> UiLabels:
+    """``labels`` as the desk shows them, with the chrome accent ``accent`` names. Glyph and mascot colours stay the provider's own."""
+    sgr, tmux = accent_colours(accent, labels)
     return replace(labels, accent_sgr=sgr, accent_tmux=tmux)
 
 
@@ -66,9 +69,10 @@ class DeskProfile:
     window_title: str
     wm_class: str
     icon_name: str
-    viewer: bool = False  # the centre pane shows a transcript viewer until a CLI is resumed (desk-cli only)
-    layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM puts the context pane under the sidebar and centre (desk-cli only)
-    accent: str = DEFAULT_ACCENT  # name in ``ACCENTS`` for desk-cli's chrome (desk-cli only)
+    viewer: bool = False  # the centre pane shows a transcript viewer until a CLI is resumed (every desk built by this module)
+    layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM puts the context pane under the sidebar and centre
+    accent: str = DEFAULT_ACCENT  # BRAND_ACCENT or a name in ``ACCENTS``: the chrome accent the desk starts with
+    single: bool = False  # one provider only (desk-claude, desk-agy): its own colour, and no provider controls or New provider setting
 
     @property
     def multi(self) -> bool:
@@ -84,8 +88,11 @@ class DeskProfile:
         return self.providers.get(name or "", self.primary)
 
 
-def single_desk(provider: Provider) -> DeskProfile:
-    """Profile of a desk that runs one provider, with exactly that provider's names and directories."""
+def single_desk(provider: Provider, layout: str = LAYOUT_BOTTOM, accent: str = BRAND_ACCENT) -> DeskProfile:
+    """Profile of a desk that runs one provider: its names, directories and config.json, shown like desk-cli.
+
+    ``layout`` and ``accent`` are the settings this run starts with (the defaults when config.json has none).
+    """
     return DeskProfile(
         bin_name=provider.bin_name,
         tmux=provider.tmux,
@@ -96,6 +103,10 @@ def single_desk(provider: Provider) -> DeskProfile:
         window_title=provider.window_title,
         wm_class=provider.wm_class,
         icon_name=provider.icon_name,
+        viewer=True,
+        layout=layout,
+        accent=accent,
+        single=True,
     )
 
 
@@ -116,7 +127,7 @@ class DeskSettings:
     layout: str | None = None  # LAYOUT_COLUMNS or LAYOUT_BOTTOM
     interval: float | None = None  # auto-refresh seconds, at least 1
     mascot: bool | None = None  # the Right pane's provider mascot
-    accent: str | None = None  # a name in ``ACCENTS``
+    accent: str | None = None  # a name in ``ACCENTS``, or BRAND_ACCENT (single-provider desks)
     idle_ttl: float | None = None  # minutes a parked conversation may sit idle, 0 or more (0: no age rule)
     idle_cap: int | None = None  # parked idle conversations kept, 0 or more
     default_provider: str | None = None  # provider for new sessions; ``read_default_provider`` checks it is installed
@@ -148,7 +159,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
         interval=_number(data, "interval", 1),
         mascot=mascot if isinstance(mascot, bool) else None,
-        accent=accent if isinstance(accent, str) and accent in ACCENTS else None,
+        accent=accent if isinstance(accent, str) and (accent in ACCENTS or accent == BRAND_ACCENT) else None,
         idle_ttl=_number(data, "idle_ttl", 0),
         idle_cap=_number(data, "idle_cap", 0, integer=True),
         default_provider=provider if isinstance(provider, str) else None,

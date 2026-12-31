@@ -738,7 +738,7 @@ class CliRoutingTests(unittest.TestCase):
     def test_pane_once_renders_without_a_terminal(self) -> None:
         out = io.StringIO()
         with redirect_stdout(out), tempfile.TemporaryDirectory() as tmp:
-            code = cli.main(["--pane", "right", "--once", "--cols", "28", "--rows", "24",
+            code = cli.main(["--pane", "right", "--once", "--cols", "28", "--rows", "24", "--layout", "columns",
                              "--state-file", str(Path(tmp) / "none.json")])
         self.assertEqual(code, 0)
         self.assertIn("Waiting for a new", out.getvalue())
@@ -782,7 +782,7 @@ class CliRoutingTests(unittest.TestCase):
             order.append(f"kill:{tmux.socket}")
             return True
 
-        def fake_launch(args):
+        def fake_launch(args, profile=None):
             order.append(f"launch:{args.tmux_socket}")
             return True
 
@@ -905,7 +905,7 @@ class GtkHostCliTests(unittest.TestCase):
             wm_class=None,
             provider=mock.ANY,
         )
-        self.assertEqual(launch.call_args.kwargs["provider"].name, "agy")
+        self.assertEqual(launch.call_args.kwargs["provider"].primary.name, "agy")  # the host gets the desk's profile
 
     def test_gtk_flag_reports_runtime_error_cleanly(self) -> None:
         from cli_agent_desk import gtk_host as gh

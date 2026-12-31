@@ -324,9 +324,9 @@ class ReclaimHiddenTests(unittest.TestCase):
 
 
 class IdleOptionTests(unittest.TestCase):
-    def test_defaults_are_five_minutes_and_four_idle(self) -> None:
+    def test_defaults_are_unset_so_the_saved_setting_or_five_minutes_and_four_idle_applies(self) -> None:
         args = cli.build_parser().parse_args([])
-        self.assertEqual((args.idle_ttl, args.idle_cap), (5.0, 4))
+        self.assertEqual((args.idle_ttl, args.idle_cap), (None, None))
 
     def test_values_are_parsed(self) -> None:
         args = cli.build_parser().parse_args(["--idle-ttl", "1.5", "--idle-cap", "2"])

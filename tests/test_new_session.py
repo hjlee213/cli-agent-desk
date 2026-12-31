@@ -241,7 +241,7 @@ class CliWiringTests(unittest.TestCase):
             with mock.patch.object(gh, "launch_gtk_host", return_value=0) as launch:
                 cli.main(["--gtk", "--provider", "fake"])
         self.assertEqual(runner.call_args.kwargs["provider"].name, "fake")
-        self.assertEqual(launch.call_args.kwargs["provider"].name, "fake")
+        self.assertEqual(launch.call_args.kwargs["provider"].primary.name, "fake")  # the host gets the desk's profile
 
     def test_the_in_workspace_checks_use_the_provider_marker(self) -> None:
         from cli_agent_desk import gtk_host as gh

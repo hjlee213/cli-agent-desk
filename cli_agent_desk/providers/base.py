@@ -80,7 +80,7 @@ class Provider(Protocol):
     config_dir: Path
     quota_path: Path
     needs_discovery: bool  # agy True (its id appears after launch); claude False (--session-id)
-    reports_status_since: bool  # True when live_states gives status_since; False turns the idle TTL off (agy)
+    reports_status_since: bool  # True when live_states gives status_since; False turns the idle TTL off
     labels: UiLabels
     window_title: str  # GTK host window title
     wm_class: str  # GTK host WM_CLASS

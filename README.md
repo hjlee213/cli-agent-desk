@@ -73,7 +73,7 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 
 ## Features
 
-- **Three-pane `tmux` workspace (default)** on a private server (`tmux -L cli-agent-desk-claude`, session `claude-desk`). `~/.tmux.conf` is not modified.
+- **Three-pane `tmux` workspace (default: a bottom context strip; `--layout columns` puts it on the right)** on a private server (`tmux -L cli-agent-desk-claude`, session `claude-desk`). `~/.tmux.conf` is not modified.
   - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`. Each entry shows a status marker, its title, and its last-modified time and workspace name in gray. The title of the conversation open in the centre is bold in the accent colour, wherever the focus is. When the list reorders, the focus follows its conversation (and moves from `+ New Conversation` to the new session once it appears).
   - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
   - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 60) and when the active conversation changes. The conversation list also refreshes at once (at most once a second) when a live session's run marker changes (busy, waiting, idle, or a session opening or closing), so `--interval` is only a fallback.
@@ -85,7 +85,7 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 | Amber `◆` | Waiting | Waiting for user input or permission approval (Claude only; in `desk-agy` waiting shows as green `◉`) |
 | Gray `●` | Idle | Process is still open in a hidden tmux window |
 | Green `◐` | Background | Idle, but a background shell is still running (Claude only) |
-| Red `◉` / `◆` / `◐` / `●` | Pinned | desk-cli only: pinned; the shape shows running, waiting, background or idle |
+| Red `◉` / `◆` / `◐` / `●` | Pinned | Pinned, in any desk; the shape shows running, waiting, background or idle |
 | Dim `○` | Closed | Past conversation; opens with `--resume` |
 
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
@@ -180,6 +180,8 @@ desk-claude --once                   Print one frame to stdout and exit (size: -
 desk-claude --interval 60            Auto-refresh interval in seconds, minimum 1 (default 60)
 desk-claude --idle-ttl 5             Minutes a parked idle session stays open, 0 = never close by age (default 5)
 desk-claude --idle-cap 4             Parked idle sessions kept open at most (default 4)
+desk-claude --layout bottom          Context pane under the sidebar and centre (default), or columns
+desk-claude --settings               Settings screen (also the `,` key and the Set button in the workspace)
 desk-claude --provider claude        Agent CLI (bin/desk-claude sets claude; agy also accepted)
 desk-claude --tmux-socket NAME       tmux socket to use (default: cli-agent-desk-claude)
 desk-claude --state-file PATH        Active-conversation JSON (default: ~/.cache/cli-agent-desk/claude/active.json)
@@ -202,6 +204,7 @@ desk-claude --version
 | Search | `/` (`Enter` keeps, `Esc` clears) | — |
 | Cycle focus / click pane | `Tab` | Click pane |
 | Refresh | `r` | Click `[r]` |
+| Settings | `,` | Click `[Set]` |
 | Resize / reset widths | `[` `]` / `=` | Drag tmux pane border |
 | Collapse left / right / zen | `F2` `Alt+1` / `F3` `Alt+2` / `F4` `Alt+0` | `[«]` `[»]`, or tmux status bar |
 | Touch Select / Scroll (tmux) | `F6` / `Alt+3` | — |
@@ -282,6 +285,7 @@ Any tool that writes the same cache file in this shape works without any change 
 | Pane widths | `~/.cache/cli-agent-desk/claude/layout.json` | `--layout-file` |
 | Added / hidden workspaces | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
 | desk-cli default provider | `~/.config/cli-agent-desk/desk-cli/config.json` (`default_provider`) | `desk-cli --set-default`, the New row selector, `XDG_CONFIG_HOME` |
+| Desk settings (layout, refresh, accent, idle) | `~/.config/cli-agent-desk/claude/config.json` (`agy/` for `desk-agy`) | `--settings`, `XDG_CONFIG_HOME` |
 | tmux socket / session | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (socket only) |
 
 `desk-agy` and `desk-claude` can run together: they use separate sockets, sessions (`agy-desk`), env markers (`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`) and directories. `desk-claude --kill` stops only the claude workspace.

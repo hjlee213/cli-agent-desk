@@ -444,9 +444,10 @@ class ViewerKeysTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         profile = desk_mod.desk_cli_profile(default="claude", which=TWO_PROVIDERS)
+        # ``--provider claude`` was named, so the desk's new-session provider is claude whatever config.json says.
         self.app = App(interval=15.0, fd=os.open(os.devnull, os.O_RDWR), mode="center", bridge=self.bridge,
                        state_path=self.state_path, tmux=tmux, profile=profile,
-                       pins_file=Path(self._tmp.name) / "pins.json")
+                       pins_file=Path(self._tmp.name) / "pins.json", explicit=frozenset({"provider"}))
         self.addCleanup(os.close, self.app.fd)
         self.app._sync()
 

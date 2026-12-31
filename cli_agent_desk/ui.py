@@ -28,7 +28,7 @@ from .data import (
     filter_conversations,
     workspace_label,
 )
-from .desk import DEFAULT_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS
+from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS
 from .providers.agy import AGY_LABELS
 from .providers.base import UiLabels
 
@@ -51,7 +51,7 @@ HLINE = "─"
 VLINE = "│"
 PROVIDER_KEY = "f Provider"  # the provider filter key; shown in the footer only when the desk has several providers
 NEXT_PROVIDER_KEY = "N Next provider"  # rotates the New row's provider; shown next to PROVIDER_KEY in a multi-provider desk
-PIN_KEY = "P Pin"  # pins the selected conversation's pane; shown in the sidebar footer only when the desk can pin (desk-cli)
+PIN_KEY = "P Pin"  # pins the selected conversation's pane; shown in the sidebar footer only when the desk can pin
 NEW_PROVIDER_MARK = "▾"  # ends the New row's provider selector, which reads as a button
 FOOTER_KEYS = (
     "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
@@ -74,7 +74,7 @@ TWO_PANEL_COLS = 60
 RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
 MIN_PANE_WIDTH = 20
 PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
-RESUME_LABEL = "[ Resume ]"  # the viewer's bar: starts the CLI of the conversation it shows (desk-cli)
+RESUME_LABEL = "[ Resume ]"  # the viewer's bar: starts the CLI of the conversation it shows
 VIEWER_HINT = "n new · ↑/↓ J/K scroll"
 VIEWER_HINT_ROWS = 4  # the viewer shows its key hint under the Resume bar only from this many rows up
 VIEWER_EMPTY = "No conversation selected. Pick one on the left, or press n for a new one."
@@ -83,7 +83,7 @@ BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (termin
 BOTTOM_WIDE_COLS = 100  # the bottom pane shows token counts from this many columns; narrower, it leaves them out
 BOTTOM_ONE_ROW_COLS = 160  # from this many columns the conversation and every quota fit one row
 BOTTOM_PILL = "[▼]"  # collapses the bottom pane (F3): the context column's pill points right, this one points down
-SETTINGS_PILL = "[Set]"  # desk-cli: opens the settings screen (the , key); just left of the collapse pill
+SETTINGS_PILL = "[Set]"  # opens the settings screen (the , key); just left of the collapse pill
 SETTINGS_MIN_WIDTH = 14  # from this many columns a header row has room for the settings pill as well as its text
 BOTTOM_CTX_CELLS = 5  # cells of the context bar in the bottom pane
 
@@ -140,13 +140,13 @@ class ViewState:
     quotas: dict[str, QuotaInfo | None] = field(default_factory=dict)  # quota of every provider of the desk
     quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
     provider_labels: dict[str, UiLabels] = field(default_factory=dict)  # wording of every provider of the desk
-    pinning: bool = False  # desk-cli only: a conversation can be pinned (its marker, or P)
-    viewer: bool = False  # desk-cli: a click on a conversation shows it, a double click resumes it
+    pinning: bool = False  # a conversation can be pinned (its marker, or P); every desk with a profile
+    viewer: bool = False  # a click on a conversation shows it, a double click resumes it; every desk with a profile
     pinned_keys: frozenset[tuple[str, str]] = frozenset()  # (provider, conversation id) pairs pinned in the shared pins file
     layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM: the right pane is a full-width strip under the others (see _bottom_rows)
-    accent: str = DEFAULT_ACCENT  # desk-cli: name of the chrome accent (desk.ACCENTS); ``labels`` carries its colours
-    mascot: bool = True  # desk-cli: the Right pane draws the provider mascot (columns layout only)
-    settings_button: bool = False  # desk-cli: the left pane's first row and the bottom pane offer the settings screen
+    accent: str = BRAND_ACCENT  # name of the chrome accent (desk.ACCENTS, or the provider's own); ``labels`` carries its colours
+    mascot: bool = True  # the Right pane draws the provider mascot (columns layout only)
+    settings_button: bool = False  # the left pane's first row and the bottom pane offer the settings screen
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -950,7 +950,7 @@ def _rule_codes(state: ViewState, accent: str) -> str:
 def _center_panel(state: ViewState, width: int, height: int, now: datetime, viewer: bool = False) -> list[Row]:
     """The transcript of the selected conversation (standalone centre), or of the one the state file names (``viewer``).
 
-    The viewer is the desk-cli centre pane while no CLI runs: its header holds the title and the conversation's info,
+    The viewer is the centre pane while no CLI runs: its header holds the title and the conversation's info,
     and its ``RESUME_LABEL`` bar is the row above the key hint at the bottom (``viewer_bar_row``).
     """
     item = state.pinned if viewer else selected_item(state)
@@ -1149,7 +1149,7 @@ def _build_panel(name: str, state: ViewState, width: int, height: int, now: date
 
 
 # --------------------------------------------------------------------------
-# Bottom strip (desk-cli): the current conversation over every provider's quota
+# Bottom strip: the current conversation over every provider's quota
 # --------------------------------------------------------------------------
 
 def _join_fit(parts: list[list[Seg]], width: int, sep: str = " · ") -> list[Seg]:
@@ -1289,7 +1289,7 @@ def _on_settings(state: ViewState, width: int, x: int) -> bool:
 def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str, settings_codes: str | None = None) -> Row:
     """A pane header row: its text on the left and a clickable pill flush right.
 
-    ``settings_codes`` (desk-cli) adds the settings pill just left of ``pill`` when the width has room for it.
+    ``settings_codes`` adds the settings pill just left of ``pill`` when the width has room for it.
     """
     if not _pill_fits(width):
         return (fit_line(segs, width), "")

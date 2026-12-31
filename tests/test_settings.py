@@ -94,15 +94,17 @@ class ReadSettingsTests(ConfigTempMixin, unittest.TestCase):
 class AccentTests(unittest.TestCase):
     def test_desk_cli_takes_the_named_accent_on_every_label_set(self) -> None:
         labels = get_provider("claude").labels
-        red = desk_mod.desk_labels(labels, desk_mod.DESK_CLI_NAME, "red")
+        red = desk_mod.desk_labels(labels, "red")
         self.assertEqual((red.accent_sgr, red.accent_tmux), ("38;5;160", "colour160"))
-        self.assertEqual(desk_mod.desk_labels(labels, desk_mod.DESK_CLI_NAME).accent_tmux, "colour35")  # green by default
-        self.assertEqual(desk_mod.desk_labels(labels, desk_mod.DESK_CLI_NAME, "nope").accent_sgr, "38;5;35")
+        self.assertEqual(desk_mod.desk_labels(labels, desk_mod.DEFAULT_ACCENT).accent_tmux, "colour35")  # green by default
+        self.assertEqual(desk_mod.desk_labels(labels, "nope").accent_sgr, "38;5;35")
         self.assertEqual(red.glyph_sgr, labels.glyph_sgr)  # the provider's own colours stay
 
-    def test_single_provider_desks_keep_their_own_accent(self) -> None:
+    def test_brand_is_the_providers_own_accent_and_a_named_colour_replaces_it(self) -> None:
         labels = get_provider("claude").labels
-        self.assertIs(desk_mod.desk_labels(labels, "desk-claude", "red"), labels)
+        brand = desk_mod.desk_labels(labels, desk_mod.BRAND_ACCENT)
+        self.assertEqual((brand.accent_sgr, brand.accent_tmux), (labels.accent_sgr, labels.accent_tmux))
+        self.assertEqual(desk_mod.desk_labels(labels, "red").accent_sgr, "38;5;160")
 
     def test_every_accent_is_a_256_colour_pair(self) -> None:
         for name, (sgr, tmux) in desk_mod.ACCENTS.items():
@@ -248,7 +250,7 @@ class PrecedenceTests(ConfigTempMixin, unittest.TestCase):
         parser = cli.build_parser(desk_cli=True)
         args = parser.parse_args([])
         self.assertEqual((args.interval, args.idle_ttl, args.idle_cap, args.provider), (None, None, None, None))
-        self.assertEqual(cli.build_parser().parse_args([]).interval, 60.0)  # the other desks keep their defaults
+        self.assertEqual(cli.build_parser().parse_args([]).interval, None)  # every desk leaves them unset: config.json, else 60
 
     def test_the_layout_and_the_panes_argv_carry_the_workspace_settings(self) -> None:
         profile = desk_mod.desk_cli_profile(default="claude", which=which_all, layout="columns")
