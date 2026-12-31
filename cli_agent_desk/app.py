@@ -76,6 +76,7 @@ from .tmux_launcher import (
     pane_shell_command,
     conv_has_pane,
     current_window_width,
+    detach_pane_client,
     read_workspace_meta,
     reclaim_hidden,
     reset_pane_widths,
@@ -451,7 +452,8 @@ class App:
         previous = {sig: signal.getsignal(sig) for sig in (signal.SIGWINCH, signal.SIGTERM, signal.SIGINT)}
         signal.signal(signal.SIGWINCH, self._on_winch)
         signal.signal(signal.SIGTERM, self._on_terminate)
-        signal.signal(signal.SIGINT, self._on_terminate)
+        # In a tmux pane SIGINT detaches the client, as Ctrl+C does; standalone it quits.
+        signal.signal(signal.SIGINT, self._on_terminate if self.mode == "standalone" else self._on_interrupt)
         return previous
 
     def _on_winch(self, signum: int, frame: object) -> None:
@@ -459,6 +461,13 @@ class App:
 
     def _on_terminate(self, signum: int, frame: object) -> None:
         raise SystemExit(128 + signum)
+
+    def _on_interrupt(self, signum: int, frame: object) -> None:
+        self._detach_client()
+
+    def _detach_client(self) -> None:
+        """Ctrl+C in a desk pane: detach the tmux client showing this pane. The pane and its process keep running."""
+        detach_pane_client(self._tmux_client(), os.environ.get("TMUX_PANE", ""))
 
     def _enter_screen(self) -> None:
         tty.setraw(self.fd)
@@ -876,7 +885,10 @@ class App:
     def _handle_key(self, key: str) -> None:
         state = self.state
         if key == "\x03":
-            self._running = False
+            if self.mode == "standalone":
+                self._running = False
+            else:  # a desk pane never quits on Ctrl+C: its process keeps running and the client detaches
+                self._detach_client()
         elif state.dropdown_open:
             self._handle_dropdown_key(key)
         elif state.search_mode:

@@ -609,5 +609,42 @@ class LiveRefreshTests(AppHarness):
         self.app.refresh_data.assert_not_called()
 
 
+class PaneCtrlCTests(AppHarness):
+    """In a tmux pane Ctrl+C detaches the client and the pane keeps running; standalone it still quits."""
+
+    def test_ctrl_c_in_each_desk_pane_detaches_and_keeps_running(self) -> None:
+        for mode in ("left", "right", "center"):
+            with self.subTest(mode=mode), mock.patch.object(App, "_detach_client") as detach:
+                self.app.mode = mode
+                self.keys("\x03")
+                detach.assert_called_once_with()
+                self.assertTrue(self.app._running)
+
+    def test_detach_names_the_pane_the_app_runs_in(self) -> None:
+        self.app.mode = "left"
+        with mock.patch.dict(os.environ, {"TMUX_PANE": "%7"}), mock.patch.object(app_mod, "detach_pane_client") as detach:
+            self.app._detach_client()
+        self.assertEqual(detach.call_args.args[1], "%7")
+
+    def test_sigint_in_a_pane_detaches_and_the_standalone_one_quits(self) -> None:
+        self.app.mode = "left"
+        previous = self.app._install_signals()
+        try:
+            self.assertEqual(signal.getsignal(signal.SIGINT), self.app._on_interrupt)
+            with mock.patch.object(App, "_detach_client") as detach:
+                self.app._on_interrupt(signal.SIGINT, None)
+            detach.assert_called_once_with()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+        self.app.mode = "standalone"
+        previous = self.app._install_signals()
+        try:
+            self.assertEqual(signal.getsignal(signal.SIGINT), self.app._on_terminate)
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -175,7 +175,7 @@ desk-claude                          3분할 tmux 워크스페이스에 붙거�
 desk-claude --standalone             tmux 없이 단일 프로세스 TUI
 desk-claude --gtk                    터치용 GTK3+VTE 창에서 워크스페이스 실행
 desk-claude --kill                   워크스페이스 서버와 모든 패널 중지
-desk-claude --restart                실행 중인 워크스페이스를 중지하고 새로 시작
+desk-claude --restart                워크스페이스의 패널과 레이아웃을 다시 만듦, 실행 중인 CLI는 유지 (없으면 중지 후 새로 시작)
 desk-claude --once                   한 프레임을 표준 출력으로 내보내고 종료 (크기: --cols / --rows)
 desk-claude --interval 60            자동 갱신 간격(초), 최소 1 (기본 60)
 desk-claude --idle-ttl 5             숨겨진 유휴 세션을 열어 두는 시간(분), 0 = 시간으로는 닫지 않음 (기본 5)
@@ -210,9 +210,9 @@ desk-claude --version
 | 터치 선택 / 스크롤 전환 (tmux) | `F6` / `Alt+3` | — |
 | 기록 스크롤 (단독 모드) | `K` / `J` | 휠 |
 | 마우스 켜기 / 끄기 | `m` | — |
-| 종료 | `Ctrl+C` | — |
+| 종료 (독립 실행) / 분리 (tmux 패널) | `Ctrl+C` | — |
 
-`Ctrl+B` 다음 `d`를 누르면 세션을 실행 상태로 둔 채 셸로 분리됩니다. 모두 중지하려면 `desk-claude --kill`을 쓰세요.
+`Ctrl+B` 다음 `d`, 또는 사이드바나 열람 패널에서 `Ctrl+C`를 누르면 세션을 실행 상태로 둔 채 셸로 분리됩니다 (가운데 패널의 `Ctrl+C`는 여전히 에이전트 CLI로 갑니다). 모두 중지하려면 `desk-claude --kill`을 쓰세요.
 
 tmux 가운데 패널의 복사 모드에서는 `Enter` 또는 `y`로 복사하고 종료, `Esc`로 종료, `Ctrl+C`로 선택 영역을 복사하거나 종료합니다. 복사 모드 밖에서는 Claude가 마우스 보고나 대체 화면을 켜 둔 경우 휠이 Claude로 전달되고(tmux 기본 `WheelUpPane` 바인딩), 그렇지 않으면 복사 모드로 들어갑니다.
 

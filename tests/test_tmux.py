@@ -411,12 +411,12 @@ class ClipboardDetectionTests(unittest.TestCase):
 
 
 class EnsureWorkspaceTests(unittest.TestCase):
-    def test_existing_session_is_only_attached_to(self) -> None:
-        fake = FakeTmux(has_session=True)
+    def test_existing_session_without_readable_desk_options_is_left_alone(self) -> None:
+        fake = FakeTmux(has_session=True)  # display-message answers nothing: the desk options are unreadable
         with tempfile.TemporaryDirectory() as tmp:
             created = tl.ensure_workspace(tl.Tmux(runner=fake), 120, 35, 15, Path(tmp) / "a.json")
         self.assertFalse(created)
-        self.assertEqual(fake.subcommands(), ["has-session"])
+        self.assertEqual(fake.subcommands(), ["has-session", "display-message"])  # read, never changed
 
     def test_new_session_records_the_most_recent_conversation_first(self) -> None:
         fake = FakeTmux(has_session=False)
@@ -630,6 +630,29 @@ class CenterRunnerTests(unittest.TestCase):
         self.assertEqual(calls[0][2], "1")
         self.assertEqual(out.getvalue().count("[agy exited - select a conversation on the left or press Enter to restart]"), 2)
 
+    def test_ctrl_c_at_the_enter_prompt_detaches_and_keeps_waiting(self) -> None:
+        calls: list[str] = []
+        answers = iter([KeyboardInterrupt(), "\n", ""])  # Ctrl+C at the prompt, then Enter restarts, then EOF ends it
+
+        def read_line() -> str:
+            answer = next(answers)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        def runner(argv, cwd, env, check):
+            calls.append("run")
+
+        out = io.StringIO()
+        with redirect_stdout(out), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch("cli_agent_desk.data.is_termux", return_value=False):
+            code = tl.run_center_runner("abc", "/", runner=runner, read_line=read_line,
+                                        detach=lambda: calls.append("detach"))
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, ["run", "detach", "run"])
+        self.assertEqual(out.getvalue().count("press Enter"), 2)  # one prompt per CLI exit: Ctrl+C does not repeat it
+
     def test_center_runner_omits_termux_version_outside_termux(self) -> None:
         envs: list[dict[str, str]] = []
         with redirect_stdout(io.StringIO()), \
@@ -664,6 +687,33 @@ class CenterRunnerTests(unittest.TestCase):
         self.assertIn("[agy exited", out.getvalue())
 
 
+class DetachPaneClientTests(unittest.TestCase):
+    def test_only_the_client_showing_the_pane_is_detached(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(argv):
+            calls.append(argv[3:])  # argv is tmux -L <socket> <command ...>
+            if argv[3] == "list-clients":
+                return subprocess.CompletedProcess(argv, 0, stdout="/dev/pts/1 %1\n/dev/pts/2 %2\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        tl.detach_pane_client(tl.Tmux(runner=runner, socket="s"), "%2")
+        self.assertEqual(calls, [["list-clients", "-F", "#{client_name} #{pane_id}"],
+                                 ["detach-client", "-t", "/dev/pts/2"]])
+
+    def test_no_pane_id_or_no_client_detaches_nothing_and_a_tmux_error_is_ignored(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(argv):
+            calls.append(argv[3:])
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no clients")
+
+        tl.detach_pane_client(tl.Tmux(runner=runner, socket="s"), "")
+        self.assertEqual(calls, [])
+        tl.detach_pane_client(tl.Tmux(runner=runner, socket="s"), "%2")  # the listing fails: nothing raises
+        self.assertEqual(calls, [["list-clients", "-F", "#{client_name} #{pane_id}"]])
+
+
 class CliRoutingTests(unittest.TestCase):
     def test_pane_left_requires_a_centre_pane(self) -> None:
         with self.assertRaises(SystemExit) as ctx, redirect_stdout(io.StringIO()):
@@ -673,9 +723,42 @@ class CliRoutingTests(unittest.TestCase):
     def test_center_runner_arguments_reach_the_runner(self) -> None:
         with mock.patch.object(cli, "run_center_runner", return_value=0) as runner:
             code = cli.main(["--center-runner", "--conv", "abc", "--cwd", "/w/one"])
-        runner.assert_called_once_with("abc", "/w/one", provider=mock.ANY)
+        runner.assert_called_once_with("abc", "/w/one", provider=mock.ANY, detach=mock.ANY)
         self.assertEqual(runner.call_args.kwargs["provider"].name, "agy")
         self.assertEqual(code, 0)
+
+    def test_restart_keeps_the_agent_panes_and_stops_only_the_desk_panes(self) -> None:
+        order: list[str] = []
+        out = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(tl.Tmux, "has_session", return_value=True), \
+                mock.patch.object(cli, "running_agent_panes", return_value=[object(), object()]), \
+                mock.patch.object(cli, "stop_desk_panes", side_effect=lambda tmux: order.append("stop")), \
+                mock.patch.object(cli, "kill_workspace", side_effect=lambda tmux: order.append("kill")), \
+                mock.patch.object(cli, "launch_tmux_workspace", side_effect=lambda args, profile=None: order.append("launch") or True), \
+                mock.patch.dict(os.environ, {}, clear=False), redirect_stdout(out):
+            os.environ.pop(tl.PANE_ENV, None)
+            code = cli.main(["--restart", "--tmux-socket", "my-sock"])
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["stop", "launch"])  # the server is not killed while agents run
+        self.assertIn("kept 2 running agent pane(s)", out.getvalue())
+
+    def test_restart_stops_with_a_message_when_the_desk_cannot_be_read(self) -> None:
+        err = io.StringIO()
+        with mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(tl.Tmux, "has_session", return_value=True), \
+                mock.patch.object(cli, "running_agent_panes", return_value=[object()]), \
+                mock.patch.object(cli, "stop_desk_panes", side_effect=tl.TmuxError("workspace option @x_left is not set")), \
+                mock.patch.object(cli, "kill_workspace") as kill_fn, \
+                mock.patch.object(cli.sys, "stderr", err), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(tl.PANE_ENV, None)
+            code = cli.main(["--restart", "--tmux-socket", "my-sock"])
+        self.assertEqual(code, 1)
+        kill_fn.assert_not_called()
+        self.assertIn("not set", err.getvalue())
 
     def test_default_launch_goes_to_tmux_when_available(self) -> None:
         with mock.patch.object(cli, "tmux_available", return_value=True), \

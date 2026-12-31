@@ -175,7 +175,7 @@ desk-claude                          Attach to, or create, the 3-pane tmux works
 desk-claude --standalone             Single-process TUI without tmux
 desk-claude --gtk                    Run the workspace in a touch-native GTK3+VTE window
 desk-claude --kill                   Stop the workspace server and all its panes
-desk-claude --restart                Stop the running workspace, then start a fresh one
+desk-claude --restart                Rebuild the desk's own panes and layout; agent CLIs keep running (none running: stop, then start fresh)
 desk-claude --once                   Print one frame to stdout and exit (size: --cols / --rows)
 desk-claude --interval 60            Auto-refresh interval in seconds, minimum 1 (default 60)
 desk-claude --idle-ttl 5             Minutes a parked idle session stays open, 0 = never close by age (default 5)
@@ -210,9 +210,9 @@ desk-claude --version
 | Touch Select / Scroll (tmux) | `F6` / `Alt+3` | — |
 | Scroll transcript (standalone) | `K` / `J` | Wheel |
 | Mouse on / off | `m` | — |
-| Quit | `Ctrl+C` | — |
+| Quit (standalone) or detach (tmux pane) | `Ctrl+C` | — |
 
-`Ctrl+B` then `d` detaches back to the shell and leaves the sessions running; `desk-claude --kill` stops everything.
+`Ctrl+B` then `d`, or `Ctrl+C` in the sidebar, context pane or viewer, detaches back to the shell and leaves the sessions running (in the centre, `Ctrl+C` still goes to the agent CLI); `desk-claude --kill` stops everything.
 
 In the tmux centre pane, copy mode uses `Enter` or `y` to copy and exit, `Esc` to exit, and `Ctrl+C` to copy a selection or exit. Outside copy mode, the wheel goes to Claude when Claude has mouse reporting or its alternate screen on (tmux's default `WheelUpPane` binding); otherwise it enters copy mode.
 

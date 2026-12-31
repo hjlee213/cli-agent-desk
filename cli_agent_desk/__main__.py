@@ -7,7 +7,8 @@
 ``desk-agy --once [--pane ...]``   print one frame and exit (smoke testing)
 ``desk-agy --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
 ``desk-agy --kill``                shut down the running desk-agy tmux workspace
-``desk-agy --restart``             shut down any running desk-agy tmux workspace and start a fresh one
+``desk-agy --restart``             rebuild the running desk-agy workspace's own panes (sidebar, context, viewer),
+                                  bindings and layout; agent CLIs keep running (with none running: start fresh)
 ``desk-agy --install-statusline``  print the statusLine entry that feeds the quota block
 
 ``desk-cli`` is the multi-provider desk: the conversations of every installed agent CLI in one list.
@@ -61,10 +62,13 @@ from .tmux_launcher import (
     TmuxError,
     attach_argv,
     attach_env,
+    detach_pane_client,
     ensure_workspace,
     kill_workspace,
     return_to_viewer,
+    running_agent_panes,
     run_center_runner,
+    stop_desk_panes,
     tmux_available,
     toggle_pane,
 )
@@ -128,7 +132,8 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     mode.add_argument("--kill", action="store_true",
                       help=f"shut down the running {bin_name} tmux workspace and all its panes")
     mode.add_argument("--restart", action="store_true",
-                      help=f"shut down any running {bin_name} tmux workspace, then launch a fresh one")
+                      help=f"rebuild the running {bin_name} workspace's own panes and bindings; agent CLIs keep "
+                           f"running (with none running, shut it down and launch a fresh one)")
     mode.add_argument("--gtk", action="store_true",
                       help="launch inside the touch-native GTK3+VTE terminal window")
     mode.add_argument("--install-statusline", action="store_true",
@@ -329,8 +334,14 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
         if not _stdin_is_tty():
             print(f"{profile.bin_name}: --restart needs an interactive terminal", file=sys.stderr)
             return 1
+        tmux = Tmux(socket=args.tmux_socket, names=profile.tmux)
         try:
-            kill_workspace(Tmux(socket=args.tmux_socket, names=profile.tmux))
+            agents = running_agent_panes(tmux) if tmux.has_session() else []
+            if agents:  # the agent CLIs keep running; the launch below rebuilds only the desk's own panes
+                stop_desk_panes(tmux)
+                print(f"{profile.bin_name}: kept {len(agents)} running agent pane(s); rebuilding the desk panes")
+            else:
+                kill_workspace(tmux)
         except TmuxError as exc:
             print(f"{profile.bin_name}: {exc}", file=sys.stderr)
             return 1
@@ -342,8 +353,9 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
     if args.center_runner:
         if args.back_to_viewer:  # the runner hands the centre back to the viewer when the CLI exits
             return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider,
-                                     after_exit=_returning_to_viewer(args, profile))
-        return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider)
+                                     after_exit=_returning_to_viewer(args, profile), detach=_detaching(args, profile))
+        return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider,
+                                 detach=_detaching(args, profile))
 
     if args.gtk:
         if os.environ.get(profile.tmux.in_tmux_env):
@@ -446,6 +458,17 @@ def _returning_to_viewer(args: argparse.Namespace, profile: DeskProfile) -> Call
             pass  # the runner's pane closes as it returns; the sidebar restores the viewer if the centre is still empty
 
     return back
+
+
+def _detaching(args: argparse.Namespace, profile: DeskProfile) -> Callable[[], object]:
+    """Ctrl+C at the centre runner's Enter prompt: detach the client that sent it, the runner keeps waiting."""
+    tmux = Tmux(socket=args.tmux_socket, names=profile.tmux)
+    pane = os.environ.get("TMUX_PANE", "")
+
+    def detach() -> None:
+        detach_pane_client(tmux, pane)
+
+    return detach
 
 
 def _set_default(parser: argparse.ArgumentParser, name: str, installed: Sequence[str], config_dir: Path) -> int:

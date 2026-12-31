@@ -729,6 +729,7 @@ def create_workspace(
     profile: DeskProfile | None = None,
     viewer: bool = False,
     provider_given: bool = True,
+    window_only: bool = False,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -741,6 +742,7 @@ def create_workspace(
     pane re-reads them from config.json; ``provider_given`` says whether ``provider`` was named on the command line.
     Every pane command names ``provider`` (the default provider when None) and the socket.
     ``viewer`` starts the centre as the transcript viewer instead of a CLI; no CLI runs until one is resumed.
+    ``window_only`` builds the desk in a new window of the running session, which holds agents that must keep running.
     """
     provider = get_provider() if provider is None else provider
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
@@ -754,16 +756,13 @@ def create_workspace(
     else:
         left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
-    left = tmux.run("new-session", "-d", "-s", tmux.names.session, "-x", str(cols), "-y", str(rows),
-                    "-c", home, "-P", "-F", "#{pane_id}")
+    if window_only:  # the session holds agents: the desk gets a window of its own and the session is kept
+        left = tmux.run("new-window", "-d", "-t", tmux.names.session, "-c", home, "-P", "-F", "#{pane_id}")
+    else:
+        left = tmux.run("new-session", "-d", "-s", tmux.names.session, "-x", str(cols), "-y", str(rows),
+                        "-c", home, "-P", "-F", "#{pane_id}")
     try:
-        tmux.run("set-option", "-s", "escape-time", "10")
-        tmux.run("set-option", "-s", "focus-events", "on")
-        tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
-        tmux.run("set-option", "-t", tmux.names.session, "status", "off")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, accent).accent_tmux}")
-        _configure_status_bar(tmux)
+        _configure_session(tmux, primary, accent)
 
         start = existing_dir(cwd)
         if viewer:
@@ -797,15 +796,46 @@ def create_workspace(
         tmux.run("select-pane", "-t", center)
     except BaseException:
         # A half-built session would be attached to on the next launch, so remove it before failing.
-        _discard_session(tmux)
+        # Into an existing session only the new window goes: that session holds agents that must keep running.
+        if window_only:
+            _discard_window(tmux, left)
+        else:
+            _discard_session(tmux)
         raise
     return WorkspacePanes(left=left, center=center, right=right)
+
+
+def _configure_session(tmux: Tmux, primary: Provider, accent: str) -> None:
+    """Session and server options of the desk and its status bar. Applied at each build and again when a repair rebuilds."""
+    tmux.run("set-option", "-s", "escape-time", "10")
+    tmux.run("set-option", "-s", "focus-events", "on")
+    tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
+    tmux.run("set-option", "-t", tmux.names.session, "status", "off")
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, accent).accent_tmux}")
+    _configure_status_bar(tmux)
 
 
 def _discard_session(tmux: Tmux) -> None:
     """Best-effort removal of the workspace session after a failed build; the original error still propagates."""
     try:
         tmux.run("kill-session", "-t", tmux.names.session)
+    except TmuxError:
+        pass
+
+
+def _kill_pane(tmux: Tmux, pane_id: str) -> None:
+    """Best-effort kill of one pane: it may be gone already."""
+    try:
+        tmux.run("kill-pane", "-t", pane_id)
+    except TmuxError:
+        pass
+
+
+def _discard_window(tmux: Tmux, pane_id: str) -> None:
+    """Best-effort removal of the window holding ``pane_id``, after a failed build into an existing session."""
+    try:
+        tmux.run("kill-window", "-t", pane_id)
     except TmuxError:
         pass
 
@@ -845,9 +875,13 @@ def _record_workspace(
     right_w: int,
     win_w: int | None = None,
     layout: str = LAYOUT_COLUMNS,
+    window: str | None = None,
 ) -> None:
-    """Session user options that let later invocations find the panes and their last widths."""
-    window = tmux.run("display-message", "-p", "-t", left, "#{window_id}")
+    """Session user options that let later invocations find the panes and their last widths.
+
+    ``window`` names the main window when ``left`` is not in it (a side pane made for a repair waits in its own window).
+    """
+    window = tmux.run("display-message", "-p", "-t", left, "#{window_id}") if window is None else window
     options: list[tuple[str, str]] = [
         (tmux.names.opt("win"), window),
         (tmux.names.opt("left"), left),
@@ -1056,12 +1090,18 @@ def ensure_workspace(
 ) -> bool:
     """Create the session unless it already exists. Returns True when something was created.
 
-    A multi-provider ``profile`` opens on the newest conversation of any of its providers; otherwise on the
-    provider's newest. With no conversations, a fresh session of the default provider starts.
+    A session that already runs is repaired instead: only its missing or dead desk panes are made (see
+    ``restore_desk_panes``). A multi-provider ``profile`` opens on the newest conversation of any of its providers;
+    otherwise on the provider's newest. With no conversations, a fresh session of the default provider starts.
     """
-    if tmux.has_session():
-        return False
     provider = get_provider() if provider is None else provider
+    running = tmux.has_session()
+    if running:
+        restored = restore_desk_panes(tmux, state_path, interval, layout_path, workspaces_path, provider,
+                                      idle_ttl, idle_cap, profile, provider_given)
+        if restored is not None:
+            return restored
+        stop_desk_panes(tmux)  # no centre and no side on screen: the leftover desk panes make way for a new window
     multi = profile is not None and profile.multi
     if multi:
         conversations = merge_conversations(load_conversations(provider=each) for each in profile.providers.values())
@@ -1088,8 +1128,126 @@ def ensure_workspace(
     # to view, so a fresh session starts as before.
     viewer = profile is not None and profile.viewer and bool(conversations)
     create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, start,
-                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer, provider_given=provider_given)
+                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer, provider_given=provider_given,
+                     window_only=running)
     return True
+
+
+def restore_desk_panes(
+    tmux: Tmux,
+    state_path: Path,
+    interval: float | None,
+    layout_path: Path | None,
+    workspaces_path: Path | None,
+    provider: Provider,
+    idle_ttl: float | None,
+    idle_cap: int | None,
+    profile: DeskProfile | None,
+    provider_given: bool,
+) -> bool | None:
+    """Recreate the dead or missing desk panes of a running session beside its centre. Agent panes are not touched.
+
+    Returns True when a pane was made, False when nothing was missing or the session has no readable desk options (it is
+    left alone), and None when neither a centre nor a side pane is on screen: the caller then builds a new window.
+    The layout follows the settings only when both sides are missing (a restart); otherwise the surviving side keeps it.
+    """
+    try:
+        meta = read_workspace_meta(tmux)
+    except TmuxError:
+        return False
+    panes = _session_panes(tmux)
+    for pane in panes:
+        if pane.dead:
+            _kill_pane(tmux, pane.pane_id)
+    live = {pane.pane_id: pane for pane in panes if not pane.dead}
+    main = [pane_id for pane_id, pane in live.items() if pane.window_id == meta.window]
+    centres = [pane_id for pane_id in main if pane_id not in (meta.left, meta.right)]
+    if len(centres) > 1:
+        raise TmuxError("the main window holds more than one centre pane; stop the workspace with --kill")
+    if not centres and not any(meta.pane(side) in main for side in SIDE_PANES):
+        return None
+    primary = profile.primary if profile is not None else provider
+    accent = profile.accent if profile is not None else BRAND_ACCENT
+    missing = [side for side in SIDE_PANES if meta.pane(side) not in live]
+    made = False
+    if not centres:  # the viewer is gone but the sides stay: a new viewer goes between them, as the sidebar would put it
+        viewer = viewer_command(state_path, interval, layout_path, provider=primary, socket=tmux.socket, profile=profile,
+                                idle_cap=idle_cap, provider_given=provider_given)
+        if not restore_centre(tmux, viewer, layout_path):
+            return False
+        made = True
+        meta = read_workspace_meta(tmux)
+    centre = centres[0] if centres else meta.center
+    if not missing:
+        return made
+    window_w = _window_width(tmux, meta.window)
+    layout = profile.layout if profile is not None and len(missing) == len(SIDE_PANES) else meta.layout
+    saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
+    if layout == LAYOUT_BOTTOM:
+        left_w, _centre_w = bottom_layout_widths(window_w, saved)
+        right_w = bottom_height(_window_height(tmux, meta.window), window_w)
+    else:
+        left_w, _centre_w, right_w = layout_widths(window_w, saved)
+    home = str(Path.home())
+    multi = profile is not None and profile.multi
+    ids = {side: meta.pane(side) for side in SIDE_PANES}  # a side still alive keeps its pane
+    for side in missing:  # made in a window of their own, then joined beside the centre by _expand
+        if side == "left":
+            command = pane_shell_command(sidebar_args(state_path, centre, interval, layout_path, workspaces_path, idle_cap),
+                                         provider=primary, socket=tmux.socket, profile=profile,
+                                         explicit_provider=multi and provider_given)
+        else:
+            command = pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
+                                         provider=provider, socket=tmux.socket, profile=profile)
+        ids[side] = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", f"hidden-{side}", "-c", home,
+                             "-P", "-F", "#{pane_id}", command)
+    _record_workspace(tmux, ids["left"], centre, ids["right"], left_w, right_w, win_w=window_w, layout=layout,
+                      window=meta.window)
+    if layout == LAYOUT_COLUMNS:  # the option is left unset for columns, as a new session leaves it
+        tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("layout"))
+    _configure_session(tmux, primary, accent)
+    _bind_toggles(tmux, provider, profile)
+    _configure_copy_mode(tmux)
+    _configure_scrollbars(tmux)
+    fresh = read_workspace_meta(tmux)
+    _expand(tmux, fresh, missing, _window_panes(tmux, fresh.window), window_w)
+    sync_collapsed_status(tmux, fresh)
+    return True
+
+
+def running_agent_panes(tmux: Tmux) -> list[ConvPane]:
+    """Live panes that run an agent CLI: every pane of the session except the desk's sidebar, context pane and viewers."""
+    desk = {_session_option(tmux, tmux.names.opt(side)) for side in SIDE_PANES}
+    return [pane for pane in _session_panes(tmux) if not pane.dead and not pane.viewer and pane.pane_id not in desk]
+
+
+def stop_desk_panes(tmux: Tmux) -> None:
+    """Kill the desk's own panes (sidebar, context pane and every transcript viewer), wherever they are.
+
+    The agent panes are left running; ``ensure_workspace`` then rebuilds the desk's panes around them.
+    """
+    meta = read_workspace_meta(tmux)
+    panes = _session_panes(tmux)
+    others = [pane for pane in panes if pane.window_id == meta.window and not pane.dead
+              and pane.pane_id not in (meta.left, meta.right)]
+    if len(others) > 1:  # refused before anything is killed: the repair would not know which pane is the centre
+        raise TmuxError("the main window holds more than one centre pane; stop the workspace with --kill")
+    for pane in panes:
+        if pane.pane_id in (meta.left, meta.right) or pane.viewer:
+            _kill_pane(tmux, pane.pane_id)
+
+
+def detach_pane_client(tmux: Tmux, pane_id: str) -> None:
+    """Detach the tmux client showing ``pane_id``, which is what Ctrl+C in a desk pane does. The pane's process keeps running."""
+    if not pane_id:
+        return
+    try:
+        for line in tmux.run("list-clients", "-F", "#{client_name} #{pane_id}").splitlines():
+            name, _, active = line.partition(" ")
+            if active == pane_id:
+                tmux.run("detach-client", "-t", name)
+    except TmuxError:
+        pass
 
 
 def attach_argv(socket: str = TMUX_SOCKET, session: str = SESSION_NAME) -> list[str]:
@@ -1701,11 +1859,13 @@ def run_center_runner(
     read_line: Callable[[], str] | None = None,
     provider: Provider | None = None,
     after_exit: Callable[[], object] | None = None,
+    detach: Callable[[], object] | None = None,
 ) -> int:
     """Run the provider's CLI in the centre pane; when it exits, wait for Enter and start it again.
 
     With ``after_exit`` (a viewer desk) there is no restart: the function calls it once the CLI has exited and returns,
-    so the viewer can take the centre back and this pane closes.
+    so the viewer can take the centre back and this pane closes. Ctrl+C at the Enter prompt calls ``detach`` and the
+    prompt keeps waiting, so the pane and its runner survive it.
     """
     provider = get_provider() if provider is None else provider
     workdir = existing_dir(cwd)
@@ -1723,5 +1883,11 @@ def run_center_runner(
             after_exit()
             return 0
         print(f"\n[{provider.name} exited - select a conversation on the left or press Enter to restart]", flush=True)
-        if not read():
-            return 0
+        while True:
+            try:
+                if not read():
+                    return 0
+                break
+            except KeyboardInterrupt:  # Ctrl+C here is not an exit: detach the client that sent it and keep waiting
+                if detach is not None:
+                    detach()
