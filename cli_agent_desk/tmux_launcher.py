@@ -1272,6 +1272,7 @@ class ConvPane:
     last_used: int
     provider: str = ""  # provider name stamped on the pane; empty for panes made before the option existed
     role: str = ""  # VIEWER_ROLE for the transcript viewer; empty for every other pane
+    pid: int = 0  # the pane's process (the runner); 0 when tmux did not say
 
     @property
     def viewer(self) -> bool:
@@ -1282,13 +1283,16 @@ def _session_panes(tmux: Tmux) -> list[ConvPane]:
     conv, last_used, provider = tmux.names.opt("conv"), tmux.names.opt("last_used"), tmux.names.opt("provider")
     role = tmux.names.opt("role")
     out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
-                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{role}}}")
+                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{role}}}"
+                   "\t#{pane_pid}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
-        pane_id, window_id, dead, conv_id, last_used_text, provider_name, role_name = (line.split("\t") + [""] * 7)[:7]
+        fields = (line.split("\t") + [""] * 8)[:8]
+        pane_id, window_id, dead, conv_id, last_used_text, provider_name, role_name, pid_text = fields
         panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id,
-                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name, role_name))
+                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name, role_name,
+                              int(pid_text) if pid_text.isdigit() else 0))
     return panes
 
 
@@ -1457,16 +1461,18 @@ def reclaim_hidden(
             live[id(owner)] = owner.live_states()
     states = [live[id(owner)].get(pane.conv_id) if pane.conv_id else None for pane, owner in zip(hidden, owners)]
     table: ProcessTable | None = {}
-    if any(state is not None and state.pid is not None and state.status == RUN_IDLE for state in states):
+    if any(state is None and pane.pid for pane, state in zip(hidden, states)) or any(
+            state is not None and state.pid is not None and state.status == RUN_IDLE for state in states):
         table = (process_children if children is None else children)()
     pins_file = pins_path() if pins_file is None else pins_file
     pins = load_pins(pins_file)
     candidates = []
     for pane, owner, state in zip(hidden, owners, states):
         pinned = pane.conv_id != "" and (getattr(owner, "name", ""), pane.conv_id) in pins
-        if state is None:  # no live marker: only the hidden time is known
+        if state is None:  # no live marker: only the hidden time is known, so the pane's own process tree decides
+            working = pane.pid > 0 and (table is None or _agent_has_job(table, pane.pid))
             candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used), age_rule=owner.reports_status_since,
-                                         pinned=pinned))
+                                         has_children=working, pinned=pinned))
             continue
         guarded = state.pid is not None and (table is None or state.pid in table)
         candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded,
@@ -1484,6 +1490,27 @@ def reclaim_hidden(
             pass  # the pane vanished since it was listed
         reclaimed.append(pane_id)
     return reclaimed
+
+
+def _agent_has_job(table: ProcessTable, pane_pid: int) -> bool:
+    """True when an agent under the pane's runner has a child of its own (a background job, a tool's shell, a helper).
+
+    The runner's child is the agent CLI itself, so the agent alone does not count: an idle agent with no children
+    must stay reclaimable, or a permanent process would keep its pane forever.
+    """
+    return any(table.get(agent) for agent in table.get(pane_pid, ()))
+
+
+def _descendants(table: ProcessTable, pid: int) -> set[int]:
+    """Every process below ``pid`` in the table, at any depth."""
+    found: set[int] = set()
+    todo = [pid]
+    while todo:
+        for child in table.get(todo.pop(), ()):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return found
 
 
 def _still_parked(tmux: Tmux, pane_id: str, last_used: int, owner_name: str, pins_file: Path) -> bool:
@@ -1740,8 +1767,13 @@ class TmuxBridge:
         if conv_id is not None:
             match = next((pane for pane in panes if not pane.dead and self._holds(pane, conv_id, target)
                           and pane.pane_id not in (current_center, left, right)), None)
+            if match is None:
+                match = self._pending_pane(panes, (current_center, left, right), conv_id, target)
         if match is not None:
             new_center = match.pane_id
+            if not match.conv_id:  # a pane left before its id was known: it runs this conversation from now on
+                self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("conv"), conv_id)
+                self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("provider"), target.name)
             self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("last_used"), now_ts)
         else:
             new_center = self._start_background_pane(conv_id, cwd, now_ts, target)
@@ -1753,6 +1785,22 @@ class TmuxBridge:
             self.tmux.run("kill-pane", "-t", current_center)
         self.tmux.run("select-pane", "-t", new_center)
         reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap, providers=self.providers)
+
+    def _pending_pane(self, panes: list[ConvPane], skip: tuple[str, ...], conv_id: str, provider: Provider) -> ConvPane | None:
+        """The pane of ``provider`` left before its conversation id was known (``conv`` empty) whose process tree holds
+        ``conv_id``: the agent there holds the conversation's presence lock, which ``live_states`` reports with its pid.
+
+        Without this, opening the conversation would start a second agent for it. None when no such pane is found.
+        """
+        pending = [pane for pane in panes if not pane.dead and not pane.viewer and not pane.conv_id and pane.pid
+                   and pane.pane_id not in skip and (pane.provider == provider.name or (not pane.provider and not self.multi))]
+        live = provider.live_states().get(conv_id) if pending else None
+        if live is None or live.pid is None:
+            return None
+        table = process_children()
+        if table is None:
+            return None
+        return next((pane for pane in pending if live.pid in _descendants(table, pane.pid)), None)
 
     def _show(self, item: ConversationSummary, known_ids: list[str]) -> None:
         """Show ``item`` in the viewer: the viewer takes the centre slot and no CLI starts."""

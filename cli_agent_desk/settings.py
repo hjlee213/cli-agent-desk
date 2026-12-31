@@ -26,6 +26,8 @@ from .desk import (
     DESK_CLI_NAME,
     LAYOUT_BOTTOM,
     LAYOUT_COLUMNS,
+    PIN_LIFETIME_ALWAYS,
+    PIN_LIFETIME_RUNNING,
     accent_colours,
     read_settings,
     resolve_default_provider,
@@ -45,6 +47,7 @@ ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, s
     ("default_provider", "New provider"),
     ("idle_ttl", "Idle reclaim"),
     ("idle_cap", "Idle cap"),
+    ("pin_lifetime", "Pin lifetime"),
 )
 LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
@@ -69,6 +72,7 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
         "default_provider": resolve_default_provider(None, installed, config_dir),
         "idle_ttl": IDLE_TTL_MINUTES if saved.idle_ttl is None else saved.idle_ttl,
         "idle_cap": IDLE_CAP if saved.idle_cap is None else saved.idle_cap,
+        "pin_lifetime": saved.pin_lifetime or PIN_LIFETIME_ALWAYS,
     }
 
 
@@ -81,6 +85,7 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
         "default_provider": tuple(installed),
         "idle_ttl": IDLE_TTLS,
         "idle_cap": IDLE_CAPS,
+        "pin_lifetime": (PIN_LIFETIME_ALWAYS, PIN_LIFETIME_RUNNING),
     }[key]
 
 
@@ -95,6 +100,8 @@ def value_text(key: str, value: object) -> str:
         return f"■ {value}"
     if key == "idle_ttl":
         return "never by age" if value == 0 else f"{value:g} min"
+    if key == "pin_lifetime":
+        return "while running" if value == PIN_LIFETIME_RUNNING else "always"
     return str(value)
 
 
@@ -103,6 +110,8 @@ def _note(key: str, values: dict[str, object]) -> str:
         return "next start"
     if key == "mascot" and values["layout"] == LAYOUT_BOTTOM:
         return "columns only"  # the bottom strip has no mascot
+    if key == "pin_lifetime":
+        return "new pins only"  # a pin keeps the lifetime it was made with
     return ""
 
 

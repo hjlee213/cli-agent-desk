@@ -1167,16 +1167,18 @@ def _join_fit(parts: list[list[Seg]], width: int, sep: str = " · ") -> list[Seg
     return segs
 
 
-def _bottom_conversation(state: ViewState, now: datetime) -> tuple[list[list[Seg]], list[list[Seg]]]:
-    """Parts of the conversation, most important first, as ``(core, detail)``: model, run state, context and age, then the token counts."""
+def _bottom_conversation(state: ViewState, now: datetime, age: bool = True) -> tuple[list[list[Seg]], list[list[Seg]]]:
+    """Parts of the conversation, most important first, as ``(core, detail)``: model, run state with its age, context, then the token counts."""
     item = state.pinned
     if item is None:
         return [[("No conversation", DIM)]], []
     stats = state.transcript[1] if state.transcript else None
     run_text, run_codes = _run_state(item)
+    # The age sits beside the run state: how long it has been so. Without a state change time it is the last turn's.
+    last = item.status_since or (stats.last_turn_at if stats is not None else None) or item.last_modified_time
     core: list[list[Seg]] = [
         [(stats.model if stats and stats.model else "unknown", BOLD)],
-        [(run_text, run_codes)],
+        [(run_text, run_codes)] + ([(f" {relative_time(last, now)}", GRAY)] if age else []),
     ]
     has_data = stats is not None and stats.has_data
     if has_data:
@@ -1184,8 +1186,6 @@ def _bottom_conversation(state: ViewState, now: datetime) -> tuple[list[list[Seg
         filled = round(BOTTOM_CTX_CELLS * pct / 100)
         color = _usage_color(pct)
         core.append([("ctx ", ""), ("█" * filled + "░" * (BOTTOM_CTX_CELLS - filled), color), (f" {pct:.0f}%", color)])
-    last = stats.last_turn_at if stats is not None and stats.last_turn_at is not None else item.last_modified_time
-    core.append([(relative_time(last, now), GRAY)])
     detail: list[list[Seg]] = []
     if has_data:
         detail.append([(f"{format_tokens(stats.context_tokens)}/{format_tokens(stats.estimated_window)}", "")])
@@ -1234,6 +1234,8 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
     budget = width - _header_reserve(state, width)
     names = state.desk_providers or ((state.new_provider,) if state.new_provider else ())
     core, detail = _bottom_conversation(state, now)
+    if sum(display_width(text) for part in core for text, _codes in part) + 3 * (len(core) - 1) > budget:
+        core, detail = _bottom_conversation(state, now, age=False)  # the age goes before the context does
     detail = detail if width >= BOTTOM_WIDE_COLS else []
     sep = f"  {VLINE}  "
     if height <= 1 and width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota

@@ -23,6 +23,9 @@ from .providers.base import TmuxNames, UiLabels
 DESK_CLI_NAME = "desk-cli"
 LAYOUT_COLUMNS = "columns"  # sidebar | centre | context, side by side
 LAYOUT_BOTTOM = "bottom"  # sidebar | centre on top, the context pane a full-width strip underneath
+PIN_LIFETIME_ALWAYS = "always"  # a pin lasts until it is unpinned (the default)
+PIN_LIFETIME_RUNNING = "running"  # a pin lasts while the desk's tmux server runs (see ``pins.flip_pin``)
+PIN_LIFETIMES = (PIN_LIFETIME_ALWAYS, PIN_LIFETIME_RUNNING)
 CONFIG_FILE = "config.json"  # in each desk's config directory; the keys are read by ``read_settings``
 ACCENTS: dict[str, tuple[str, str]] = {  # the chrome accent colours: name -> (SGR parameters, tmux colour)
     "green": ("38;5;35", "colour35"),
@@ -131,6 +134,7 @@ class DeskSettings:
     idle_ttl: float | None = None  # minutes a parked conversation may sit idle, 0 or more (0: no age rule)
     idle_cap: int | None = None  # parked idle conversations kept, 0 or more
     default_provider: str | None = None  # provider for new sessions; ``read_default_provider`` checks it is installed
+    pin_lifetime: str | None = None  # PIN_LIFETIMES: how long a conversation pinned from now on stays pinned
 
 
 def read_config(config_dir: Path) -> dict[str, object]:
@@ -154,7 +158,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
     """The saved desk-cli settings. A wrong value reads as missing, so the caller falls back to its default."""
     data = read_config(config_dir)
     layout, accent, provider = data.get("layout"), data.get("accent"), data.get("default_provider")
-    mascot = data.get("mascot")
+    mascot, lifetime = data.get("mascot"), data.get("pin_lifetime")
     return DeskSettings(
         layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
         interval=_number(data, "interval", 1),
@@ -163,6 +167,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         idle_ttl=_number(data, "idle_ttl", 0),
         idle_cap=_number(data, "idle_cap", 0, integer=True),
         default_provider=provider if isinstance(provider, str) else None,
+        pin_lifetime=lifetime if isinstance(lifetime, str) and lifetime in PIN_LIFETIMES else None,
     )
 
 

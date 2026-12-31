@@ -462,6 +462,8 @@ def load_conversations(
                 parent_conversation_id="",
                 waiting_for=None if state is None else state.waiting_for,
                 is_alive=state is not None,
+                status_since=(None if state is None or state.status_since is None
+                              else datetime.fromtimestamp(state.status_since, tz=timezone.utc)),
                 provider="claude",
             )
         )

@@ -56,6 +56,7 @@ from .desk import (
     DEFAULT_ACCENT,
     LAYOUT_BOTTOM,
     LAYOUT_COLUMNS,
+    PIN_LIFETIME_RUNNING,
     DeskProfile,
     desk_labels,
     read_settings,
@@ -775,7 +776,7 @@ class App:
             self._notify("closed: open it to pin")  # a pinned conversation that has since closed can still be unpinned
             return
         try:
-            pinned, moved = flip_pin(path, provider, item.conversation_id)
+            pinned, moved = flip_pin(path, provider, item.conversation_id, server=self._pin_server())
         except OSError as exc:
             self._notify(f"pin failed: {exc}")
             return
@@ -789,6 +790,12 @@ class App:
             self._notify(f"pinned: {item.title}")
         else:
             self._notify(f"pinned: running outside {self.state.bin_name}")
+
+    def _pin_server(self) -> str | None:
+        """The tmux socket a pin made now is tied to when the setting is "while running"; None for a pin that lasts."""
+        if self.profile is None or read_settings(self.profile.config_dir).pin_lifetime != PIN_LIFETIME_RUNNING:
+            return None
+        return self._tmux_client().socket
 
     def _pane_in_desk(self, item: ConversationSummary, provider: str) -> bool:
         """True when a live pane of this desk runs ``item``. The centre pane is stamped first when it shows ``item``

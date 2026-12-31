@@ -1061,6 +1061,30 @@ class PinAppTests(unittest.TestCase):
         self.assertEqual(self.bridge.calls[-1], ("c1", "resume"))
         self.assertEqual(self.pinned(), frozenset())
 
+    def test_a_pin_made_while_the_setting_says_running_names_this_desks_server(self) -> None:
+        self.fake.panes = [("%11", "@5", "0", "c1", "100", "claude")]
+        profile = desk_cli_profile(default="claude")
+        desk_mod.write_config(profile.config_dir, {"pin_lifetime": "running"})
+        app = self.app(profile)
+        self.select(app, "Claude talk")
+        with mock.patch.object(pins_mod, "server_started", return_value=4321) as probe:  # the desk's server is up
+            app._handle_key("P")
+            probe.assert_called_with(self.tmux.socket)
+            record = json.loads(pins_mod.pins_path().read_text(encoding="utf-8"))["pins"][0]
+            self.assertEqual(record, {"provider": "claude", "conversation_id": "c1",
+                                      "tmux_socket": self.tmux.socket, "tmux_started": 4321})
+            self.assertEqual(self.pinned(), frozenset({("claude", "c1")}))
+
+    def test_a_pin_made_with_the_default_setting_lasts_and_names_no_server(self) -> None:
+        self.fake.panes = [("%11", "@5", "0", "c1", "100", "claude")]
+        app = self.app()
+        self.select(app, "Claude talk")
+        with mock.patch.object(pins_mod, "server_started") as probe:
+            app._handle_key("P")
+        probe.assert_not_called()
+        self.assertEqual(json.loads(pins_mod.pins_path().read_text(encoding="utf-8"))["pins"],
+                         [{"provider": "claude", "conversation_id": "c1"}])
+
     def test_a_pin_file_that_cannot_be_written_is_reported_not_raised(self) -> None:
         app = self.app()
         self.select(app, "Claude talk")

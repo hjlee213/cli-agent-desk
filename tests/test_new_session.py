@@ -28,9 +28,10 @@ from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.active_state import read_active_state  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
 from cli_agent_desk.providers.agy import AgyProvider  # noqa: E402
-from cli_agent_desk.providers.base import new_session_id  # noqa: E402
+from cli_agent_desk.providers.base import RUN_IDLE, LiveSession, new_session_id  # noqa: E402
 from test_provider_names import FAKE_TMUX, CONVS, FakeProvider, Recorder  # noqa: E402  (shared fakes)
-from helpers import skip_state_migration  # noqa: E402
+from test_tmux import FakeTmux  # noqa: E402
+from helpers import conv, skip_state_migration  # noqa: E402
 
 BIN = Path(__file__).resolve().parent.parent / "bin"
 FRESH_ID = "11111111-2222-4333-8444-555555555555"
@@ -194,6 +195,58 @@ class StandaloneNewSessionTests(unittest.TestCase):
         self.assertEqual(fresh[:2], ["fake-cli", "--session-id"])
         self.assertEqual(str(uuid.UUID(fresh[2])), fresh[2])
         self.assertEqual(resumed, ["fake-cli", "--resume", "abcdef12-0000"])
+
+
+class PendingAgyFake(DiscoveryFake):
+    """agy-like under the name ``agy``: its live states are given, so a test can name the process that holds a conversation."""
+
+    name = "agy"
+
+    def __init__(self, live: dict[str, LiveSession]) -> None:
+        self.live = live
+
+    def live_states(self) -> dict[str, LiveSession]:
+        return self.live
+
+
+class PendingAgyPaneTests(unittest.TestCase):
+    """8.1a: an agy conversation left before its id is known is taken back by its own process when it is opened later.
+
+    The parked pane has no conversation id (``conv`` is empty), so only its process tree can tell which conversation it runs.
+    The panes are a fake table; ``process_children`` is fed the process tree directly.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = Path(self._tmp.name) / "active.json"
+        patch = mock.patch.object(tl, "load_conversations", side_effect=lambda *a, **k: [])
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.options = {"@fake_center": "%9", "@fake_left": "%0", "@fake_right": "%2", "@fake_win": "@0"}
+        self.table = [
+            ("%9", "@0", "0", "Y", "100", "agy", "", ""),  # the centre runs Y
+            ("%0", "@0", "0", "", "", "", "", ""),
+            ("%2", "@0", "0", "", "", "", "", ""),
+            ("%1", "@5", "0", "", "50", "agy", "", "900"),  # left before its id was known: runner pid 900
+        ]
+
+    def open_x(self, process_table: dict[int, list[int]], live: dict[str, LiveSession]) -> FakeTmux:
+        fake = FakeTmux(options=dict(self.options), pane_tables=[self.table])
+        bridge = tl.TmuxBridge(tl.Tmux(runner=fake, names=FAKE_TMUX), self.state, "%9", provider=PendingAgyFake(live))
+        with mock.patch.object(tl, "process_children", return_value=process_table):
+            bridge.switch(conv("X", "/w/one"), "/w/one", [])
+        return fake
+
+    def test_opening_a_conversation_left_before_its_id_was_known_reuses_its_pane(self) -> None:
+        # the agy under the pending pane (pid 901) holds conversation X's lock
+        fake = self.open_x({900: [901]}, {"X": LiveSession(RUN_IDLE, pid=901)})
+        self.assertEqual(fake.find("new-window"), [], "a second agy would be started for X")
+        self.assertIn(["set-option", "-p", "-t", "%1", "@fake_conv", "X"], fake.commands())
+
+    def test_a_pending_pane_running_some_other_process_is_not_taken_for_x(self) -> None:
+        fake = self.open_x({900: [777]}, {"X": LiveSession(RUN_IDLE, pid=901)})
+        self.assertEqual(len(fake.find("new-window")), 1)
 
 
 class PaneArgvTests(unittest.TestCase):

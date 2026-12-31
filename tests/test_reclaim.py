@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from datetime import datetime, timezone
@@ -201,6 +203,11 @@ def parked(index: int, conv_id: str, last_used: int) -> tuple[str, ...]:
     return pane_row(f"%{10 + index}", "@5", conv_id=conv_id, last_used=str(last_used))
 
 
+def parked_with_pid(index: int, conv_id: str, last_used: int, pid: int) -> tuple[str, ...]:
+    """A parked pane row that also names its pane process (``#{pane_pid}``, the last column)."""
+    return (f"%{10 + index}", "@5", "0", conv_id, str(last_used), "", "", str(pid))
+
+
 def isolated_pins(testcase: unittest.TestCase) -> Path:
     """A pins file in a temporary directory, so no test reads or writes the user's real pins.json."""
     tmp = tempfile.TemporaryDirectory()
@@ -287,6 +294,22 @@ class ReclaimHiddenTests(unittest.TestCase):
         table = layout([parked(0, "gone", NOW_INT - 3600)])
         doomed, _ = self.run_sweep(table, StubProvider())
         self.assertEqual(doomed, ["%10"])
+
+    def test_a_parked_pane_without_live_state_is_kept_while_a_job_runs_under_its_agent(self) -> None:
+        # 8.1b: no live marker, so only the pane's own tree can say it is working: runner 500 -> agent 501 -> job 502
+        table = layout([parked_with_pid(0, "gone", NOW_INT - 3600, 500)])
+        doomed, _ = self.run_sweep(table, StubProvider(), idle_cap=0, children=lambda: {500: [501], 501: [502]})
+        self.assertEqual(doomed, [])
+
+    def test_a_parked_pane_whose_agent_has_no_children_is_reclaimed_so_the_agent_does_not_pin_it(self) -> None:
+        table = layout([parked_with_pid(0, "gone", NOW_INT - 3600, 500)])
+        doomed, _ = self.run_sweep(table, StubProvider(), idle_cap=0, children=lambda: {500: [501]})
+        self.assertEqual(doomed, ["%10"])
+
+    def test_an_unreadable_process_table_keeps_a_parked_pane_without_live_state(self) -> None:
+        table = layout([parked_with_pid(0, "gone", NOW_INT - 3600, 500)])
+        doomed, _ = self.run_sweep(table, StubProvider(), idle_cap=0, children=lambda: None)
+        self.assertEqual(doomed, [])
 
     def test_the_centre_and_side_panes_are_never_candidates(self) -> None:
         table = [pane_row("%0", "@5", last_used="1"), pane_row("%1", "@0", conv_id="cur", last_used="1"),
@@ -474,6 +497,58 @@ class PinAndBackgroundReclaimTests(unittest.TestCase):
         self.assertEqual(read.call_count, 2)
         self.assertEqual(doomed, [])
         self.assertEqual(kills, [])
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
+class ParkedProcessTreeRealTmuxTests(unittest.TestCase):
+    """8.1b on a real tmux server: two parked panes without live state. Each runs ``sh`` (the runner) and its child is the
+    stand-in agent. A has an agent without children; B's agent runs a job. Only A may be reclaimed, at cap zero."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": tmp.name, "XDG_CONFIG_HOME": tmp.name, "XDG_CACHE_HOME": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("TMUX", None)
+        self.tmux = tl.Tmux(socket=f"desk-reclaim-test-{os.getpid()}")
+        self.addCleanup(subprocess.run, ["tmux", "-L", self.tmux.socket, "kill-server"], capture_output=True, check=False)
+        self.pins_file = Path(tmp.name) / "pins.json"
+        self.tmux.run("new-session", "-d", "-s", tl.SESSION_NAME, "-n", "main", "sleep 900")
+        main = self.tmux.run("display-message", "-p", "-t", f"{tl.SESSION_NAME}:main", "#{pane_id}")
+        win = self.tmux.run("display-message", "-p", "-t", f"{tl.SESSION_NAME}:main", "#{window_id}")
+        for name in ("center", "left", "right"):
+            self.tmux.run("set-option", "-t", tl.SESSION_NAME, self.tmux.names.opt(name), main)
+        self.tmux.run("set-option", "-t", tl.SESSION_NAME, self.tmux.names.opt("win"), win)
+
+    def park(self, name: str, command: str, conv_id: str) -> str:
+        pane = self.tmux.run("new-window", "-d", "-t", tl.SESSION_NAME, "-n", name, "-P", "-F", "#{pane_id}", command)
+        self.tmux.run("set-option", "-p", "-t", pane, self.tmux.names.opt("conv"), conv_id)
+        self.tmux.run("set-option", "-p", "-t", pane, self.tmux.names.opt("last_used"), str(int(time.time()) - 3600))
+        return pane
+
+    def pane_pid(self, pane: str) -> int:
+        return int(self.tmux.run("display-message", "-p", "-t", pane, "#{pane_pid}"))
+
+    def wait_for_children(self, pid: int, timeout: float = 10.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline and not tl.read_proc_table().get(pid):
+            time.sleep(0.05)
+        self.assertTrue(tl.read_proc_table().get(pid), f"no child process under pane pid {pid}")
+
+    def test_only_the_parked_pane_whose_agent_has_no_job_is_reclaimed(self) -> None:
+        bare = self.park("bare", "sh -c 'sleep 900; :'", "gone1")  # runner sh -> agent (sleep) with no children
+        busy = self.park("busy", "sh -c 'sh -c \"sleep 900; :\"; :'", "gone2")  # runner -> agent sh -> job sleep
+        self.wait_for_children(self.pane_pid(bare))
+        self.wait_for_children(self.pane_pid(busy))
+        agent = tl.read_proc_table()[self.pane_pid(busy)][0]
+        self.wait_for_children(agent)
+        doomed = tl.reclaim_hidden(self.tmux, StubProvider(), idle_ttl=5.0, idle_cap=0, pins_file=self.pins_file)
+        self.assertEqual(doomed, [bare])
+        alive = self.tmux.run("list-panes", "-s", "-t", tl.SESSION_NAME, "-F", "#{pane_id}").split()
+        self.assertIn(busy, alive)
+        self.assertNotIn(bare, alive)
+
 
 if __name__ == "__main__":
     unittest.main()
