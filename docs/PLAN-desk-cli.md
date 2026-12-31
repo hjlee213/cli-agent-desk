@@ -255,8 +255,8 @@ Claude Code는 대기 중이지만 백그라운드 셸이 있으면 세션 상�
 
 ## 8.2 main에 합칠 때
 
-- 라이선스를 MIT에서 Apache 2.0으로 바꾼다: `LICENSE` 교체, `NOTICE` 추가(저작자 이름과
-  원 저장소 주소), 두 README의 라이선스 절 수정.
+- 라이선스는 이 브랜치의 첫 커밋에서 Apache 2.0으로 바꿨다 (`LICENSE`, `NOTICE`, 두 README). 합치면
+  main에도 적용된다.
 
 ## 8.3 본문 좌우 여백 (추후)
 
