@@ -159,8 +159,10 @@ Icon=desk-claude
 - **설치된 CLI만**: `PATH`에 명령이 없는 프로바이더는 목록에서 뺍니다. 하나도 없으면 오류로 끝납니다.
 - **프로바이더 표시**: 각 항목의 둘째 줄 앞에 프로바이더 표시가 붙습니다. claude는 주황색 `✻`, agy는 파란색 `⋂`입니다. 왼쪽 머리글의 `All / agy / claude` 칩을 누르거나 `f`를 누르면 프로바이더로 거를 수 있으며, 워크스페이스·검색 필터와 함께 적용됩니다.
 - **별도 워크스페이스**: 자체 tmux 소켓 `cli-agent-desk-cli`, 세션 `desk-cli`, 캐시/설정 디렉터리 `desk-cli`를 쓰므로 `desk-claude`, `desk-agy`와 함께 실행할 수 있습니다.
-- **새 대화**: `--provider NAME`은 이번 실행에서 새 대화를 시작할 프로바이더입니다(기본값: 설치된 첫 CLI). 목록에는 항상 모든 프로바이더가 보입니다.
-- **아직 없음**: 새 대화의 프로바이더 선택과 저장된 기본값, 하단 quota·컨텍스트 패널, 기록 열람, 내용 검색.
+- **새 대화**: `+ New Conversation` 행에 새 대화가 시작될 프로바이더가 `[✻ claude ▾]` 같은 선택기로 표시됩니다. 선택기를 한 번 클릭하거나 `N`을 누르면 설치된 다음 CLI로 바뀌고, 바뀔 때마다 기본값으로 저장됩니다. Enter 또는 행의 나머지를 클릭하면 표시된 프로바이더로 시작합니다.
+- **기본 프로바이더**: `~/.config/cli-agent-desk/desk-cli/config.json`의 `default_provider`에 저장됩니다. 저장된 값이 없거나 그 CLI가 설치되어 있지 않으면 설치된 첫 CLI를 씁니다. `desk-cli --set-default NAME`으로 셸에서 저장하고 끝낼 수 있습니다.
+- **`--provider NAME`**: 이번 실행에만 그 프로바이더를 보여주며 저장된 기본값은 바꾸지 않습니다. 목록에는 항상 모든 프로바이더가 보입니다. 기본값은 시작할 때 읽으므로, 이미 실행 중인 데스크는 다시 시작하기 전까지 기존 기본값을 씁니다.
+- **아직 없음**: 하단 quota·컨텍스트 패널, 기록 열람, 내용 검색.
 
 ## 사용법과 CLI 플래그
 
@@ -275,6 +277,7 @@ desk-agy --install-statusline        # ~/.gemini/antigravity-cli/settings.json�
 | 활성 대화 | `~/.cache/cli-agent-desk/claude/active.json` | `--state-file` |
 | 패널 폭 | `~/.cache/cli-agent-desk/claude/layout.json` | `--layout-file` |
 | 추가 / 숨긴 워크스페이스 | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
+| desk-cli 기본 프로바이더 | `~/.config/cli-agent-desk/desk-cli/config.json` (`default_provider`) | `desk-cli --set-default`, 새 대화 행의 선택기, `XDG_CONFIG_HOME` |
 | tmux 소켓 / 세션 | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (소켓만) |
 
 `desk-agy`와 `desk-claude`는 함께 실행할 수 있습니다. 소켓, 세션(`agy-desk`), 환경 변수 표식(`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`), 디렉터리가 서로 분리되어 있습니다. `desk-claude --kill`은 claude 워크스페이스만 중지합니다.

@@ -72,12 +72,13 @@ git worktree add ../claude-tui-desk-cli -b feat/desk-cli
 
 ## 4. 새 대화와 기본값
 
-- `n` 또는 New 행의 Enter: 기본 프로바이더로 시작.
-- New 행의 `▾` 클릭(또는 키 하나): 프로바이더를 골라 시작.
-- 설정: `~/.config/cli-agent-desk/desk-cli/config.json`의 `default_provider`.
-  메뉴의 "기본값으로 지정"과 `desk-cli --set-default claude`로 변경.
-- 우선순위: `--provider` 인자 > 설정 파일 > 설치된 첫 CLI.
-  `desk-cli`의 `--provider`는 "이번 실행의 새 대화 기본값"이며 목록은 계속 전체를 보여준다.
+- New 행에 프로바이더 선택기(글자 + 이름)를 둔다. 한 번 클릭할 때마다 다음 프로바이더로
+  바뀌고 세션은 시작하지 않는다. 키 하나로도 바꾼다.
+- New 행의 나머지를 클릭하거나 Enter, `n`: 표시된 프로바이더로 시작.
+- 바꾼 값은 바로 `~/.config/cli-agent-desk/desk-cli/config.json`의 `default_provider`에 저장한다.
+  `desk-cli --set-default claude`로도 바꾼다.
+- 시작 시 우선순위: `--provider` 인자 > 설정 파일 > 설치된 첫 CLI.
+  `--provider`는 이번 실행의 새 대화에만 적용되고, 목록은 계속 전체를 보여준다.
 
 ## 5. 하단 패널
 

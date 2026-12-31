@@ -11,9 +11,11 @@
 ``desk-agy --install-statusline``  print the statusLine entry that feeds the quota block
 
 ``desk-cli`` is the multi-provider desk: the conversations of every installed agent CLI in one list.
+``desk-cli --set-default NAME`` saves the provider new sessions start with (``config.json``), then exits.
 
 ``--provider NAME`` picks the agent CLI (default: the registry default, see ``cli_agent_desk.providers``).
 For ``desk-cli`` it picks the provider for new sessions in this run, and the list always shows every provider.
+Without it, desk-cli uses the saved default when that CLI is installed, else the first installed CLI.
 """
 
 from __future__ import annotations
@@ -28,7 +30,16 @@ from pathlib import Path
 
 from . import __version__
 from .active_state import DEFAULT_STATE_PATH, default_state_path
-from .desk import DESK_CLI_NAME, DeskProfile, desk_cli_profile, installed_provider_names
+from .desk import (
+    CONFIG_FILE,
+    DESK_CLI_NAME,
+    DeskProfile,
+    desk_cli_config_dir,
+    desk_cli_profile,
+    installed_provider_names,
+    resolve_default_provider,
+    write_default_provider,
+)
 from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import App, build_pane_snapshot, build_snapshot
@@ -104,6 +115,9 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                       help="launch inside the touch-native GTK3+VTE terminal window")
     mode.add_argument("--install-statusline", action="store_true",
                       help="print the statusLine entry that feeds the quota block (settings are never edited)")
+    if desk_cli:
+        mode.add_argument("--set-default", metavar="NAME", choices=provider_names(),
+                          help="save NAME as the provider new sessions start with, then exit")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     parser.add_argument("--interval", type=float, default=60.0, help="auto-refresh interval in seconds (default: 60)")
     parser.add_argument("--idle-ttl", type=float, default=IDLE_TTL_MINUTES,
@@ -113,7 +127,8 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
     provider_help = (
-        "provider for new sessions in this run (default: the first installed CLI); the list shows every provider"
+        "provider for new sessions in this run (default: the saved default, else the first installed CLI); "
+        "the list shows every provider"
         if desk_cli else f"agent CLI to run (default: {default_provider})"
     )
     parser.add_argument("--provider", choices=provider_names(), default=default_provider, help=provider_help)
@@ -208,8 +223,12 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             print(f"{DESK_CLI_NAME}: no agent CLI found on PATH (install claude or agy)", file=sys.stderr)
             return 1
         explicit = _explicit_provider(argv_list)
-        parser = build_parser(DESK_CLI_NAME, explicit if explicit in installed else installed[0], desk_cli=True)
+        config_dir = desk_cli_config_dir()
+        default = resolve_default_provider(explicit, installed, config_dir)  # --provider > saved default > first installed
+        parser = build_parser(DESK_CLI_NAME, default if default in installed else installed[0], desk_cli=True)
         args = parser.parse_args(argv_list)
+        if args.set_default is not None:
+            return _set_default(parser, args.set_default, installed, config_dir)
         if args.provider not in installed:
             parser.error(f"--provider {args.provider}: its CLI is not installed (installed: {', '.join(installed)})")
         profile = desk_cli_profile(default=args.provider)
@@ -361,6 +380,21 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             notice = "tmux not found — standalone preview (install tmux for live 3-pane workspace)"
     return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
                     provider=provider, profile=profile, **({"initial_notice": notice} if notice else {})))
+
+
+def _set_default(parser: argparse.ArgumentParser, name: str, installed: Sequence[str], config_dir: Path) -> int:
+    """``desk-cli --set-default NAME``: check NAME, save it to config.json, report it. Nothing else runs."""
+    if len(installed) < 2:
+        parser.error(f"--set-default: only {installed[0]} is installed, so desk-cli has no other provider to default to")
+    if name not in installed:
+        parser.error(f"--set-default {name}: its CLI is not installed (installed: {', '.join(installed)})")
+    try:
+        write_default_provider(config_dir, name)
+    except OSError as exc:
+        print(f"{DESK_CLI_NAME}: could not save the default ({exc.strerror or exc})", file=sys.stderr)
+        return 1
+    print(f"{DESK_CLI_NAME}: default provider set to {name} ({config_dir / CONFIG_FILE})")
+    return 0
 
 
 def _profile_kwargs(profile: DeskProfile | None) -> dict[str, DeskProfile]:

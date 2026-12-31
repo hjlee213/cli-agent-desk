@@ -7,7 +7,9 @@ providers are small stand-ins, so no test depends on the Claude or agy files on 
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import io
 import json
 import os
 import pty
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -31,6 +34,7 @@ from cli_agent_desk import ui as ui_mod  # noqa: E402
 from cli_agent_desk.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
 from cli_agent_desk.app import App, reload_state  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary, QuotaInfo, filter_conversations, merge_conversations  # noqa: E402
+from cli_agent_desk.keys import MouseEvent  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
 from cli_agent_desk.providers.base import RUN_IDLE, LiveSession  # noqa: E402
 from cli_agent_desk.ui import ViewState, render_pane, visible_items  # noqa: E402
@@ -381,7 +385,7 @@ class DeskCliRenderTests(unittest.TestCase):
         self.assertIn("✻", plain)
         self.assertIn("⋂", plain)
         self.assertIn("⋂ agy · in", plain)
-        self.assertIn("\x1b[38;5;39m⋂", text)  # agy's glyph is blue, Claude's is the orange accent
+        self.assertIn("\x1b[1;38;5;39m⋂", text)  # agy's glyph is blue, Claude's is the orange accent
         self.assertIn("38;5;173m✻", text)  # the selected row adds reverse video to the same colour
 
     def test_provider_chips_hit_test_to_the_filter(self) -> None:
@@ -572,6 +576,326 @@ class LaunchedResolveTests(unittest.TestCase):
         with mock.patch.object(app_mod, "resolve_new_conversation", side_effect=resolve):
             app._resolve_launched()
         self.assertEqual(seen, [["agy-new"]])
+
+
+def write_config(config_dir: Path, text: str) -> None:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / desk_mod.CONFIG_FILE).write_text(text, encoding="utf-8")
+
+
+def read_config(config_dir: Path) -> dict:
+    return json.loads((config_dir / desk_mod.CONFIG_FILE).read_text(encoding="utf-8"))
+
+
+class SavedDefaultTests(unittest.TestCase):
+    """config.json holds ``default_provider``; the priority is --provider, then the saved default, then the first installed CLI."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.config_dir = Path(tmp.name) / "desk-cli"
+
+    def test_a_saved_default_counts_only_while_its_cli_is_installed(self) -> None:
+        write_config(self.config_dir, json.dumps({"default_provider": "agy"}))
+        self.assertEqual(desk_mod.read_default_provider(self.config_dir, ["agy", "claude"]), "agy")
+        self.assertIsNone(desk_mod.read_default_provider(self.config_dir, ["claude"]))
+
+    def test_a_missing_or_odd_config_reads_as_no_saved_default(self) -> None:
+        self.assertIsNone(desk_mod.read_default_provider(self.config_dir, ["agy", "claude"]))
+        for text in ("{not json", "[]", json.dumps({"default_provider": 3}), json.dumps({"other": "agy"})):
+            write_config(self.config_dir, text)
+            self.assertIsNone(desk_mod.read_default_provider(self.config_dir, ["agy", "claude"]), text)
+
+    def test_writing_keeps_other_keys_and_replaces_a_corrupt_file(self) -> None:
+        write_config(self.config_dir, json.dumps({"other": 1, "default_provider": "agy"}))
+        desk_mod.write_default_provider(self.config_dir, "claude")
+        self.assertEqual(read_config(self.config_dir), {"other": 1, "default_provider": "claude"})
+        write_config(self.config_dir, "{broken")
+        desk_mod.write_default_provider(self.config_dir, "agy")
+        self.assertEqual(read_config(self.config_dir), {"default_provider": "agy"})
+        self.assertEqual(os.listdir(self.config_dir), [desk_mod.CONFIG_FILE])  # the temp file is gone
+
+    def test_priority_is_the_argument_then_the_saved_default_then_the_first_installed(self) -> None:
+        installed = ["agy", "claude"]
+        self.assertEqual(desk_mod.resolve_default_provider(None, installed, self.config_dir), "agy")
+        write_config(self.config_dir, json.dumps({"default_provider": "claude"}))
+        self.assertEqual(desk_mod.resolve_default_provider(None, installed, self.config_dir), "claude")
+        self.assertEqual(desk_mod.resolve_default_provider("agy", installed, self.config_dir), "agy")
+        self.assertEqual(desk_mod.resolve_default_provider(None, ["agy"], self.config_dir), "agy")  # saved, but not installed
+
+
+class DeskCliStartupDefaultTests(unittest.TestCase):
+    """What ``desk-cli`` starts with, as ``main`` resolves it; the tmux launch itself is replaced by a mock."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.config_dir = Path(self.root) / "cli-agent-desk" / "desk-cli"
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(desk_mod.DESK_CLI_TMUX.in_tmux_env, None)
+
+    def start(self, argv: list[str], which=which_all) -> tuple[str, desk_mod.DeskProfile]:
+        """Run ``desk-cli`` with ``argv``; return the provider of this run and the profile it built."""
+        launch = mock.Mock(return_value=True)
+        with mock.patch.object(cli, "installed_provider_names", functools.partial(desk_mod.installed_provider_names, which=which)), \
+                mock.patch.object(cli, "desk_cli_profile", functools.partial(desk_mod.desk_cli_profile, which=which)), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "launch_tmux_workspace", launch):
+            self.assertEqual(cli.main(argv, desk="desk-cli"), 0)
+        return launch.call_args.args[0].provider, launch.call_args.kwargs["profile"]
+
+    def test_without_a_saved_default_the_first_installed_cli_starts_new_sessions(self) -> None:
+        provider, profile = self.start([])
+        self.assertEqual((provider, profile.primary.name), ("agy", "agy"))
+
+    def test_a_saved_default_starts_new_sessions(self) -> None:
+        write_config(self.config_dir, json.dumps({"default_provider": "claude"}))
+        self.assertEqual(self.start([])[0], "claude")
+
+    def test_a_saved_default_that_is_not_installed_falls_back_silently(self) -> None:
+        write_config(self.config_dir, json.dumps({"default_provider": "claude"}))
+        self.assertEqual(self.start([], which=which_only_agy)[0], "agy")
+
+    def test_a_corrupt_config_falls_back_to_the_first_installed_cli(self) -> None:
+        write_config(self.config_dir, "{broken")
+        self.assertEqual(self.start([])[0], "agy")
+
+    def test_provider_wins_for_this_run_and_never_writes_the_config(self) -> None:
+        write_config(self.config_dir, json.dumps({"default_provider": "claude"}))
+        self.assertEqual(self.start(["--provider", "agy"])[0], "agy")
+        self.assertEqual(read_config(self.config_dir), {"default_provider": "claude"})
+        self.assertEqual(self.start(["--provider", "claude"])[0], "claude")
+        self.assertEqual(read_config(self.config_dir), {"default_provider": "claude"})
+
+
+class PaneRecorderTmux:
+    """Stands in for the tmux runner: ``has-session`` says no session exists yet, every other command succeeds."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        args = argv[3:]
+        self.calls.append(args)
+        return subprocess.CompletedProcess(argv, 1 if args[0] == "has-session" else 0, "", "")
+
+    def ran(self, command: str) -> list[list[str]]:
+        return [args for args in self.calls if args and args[0] == command]
+
+
+class SidebarProviderTests(unittest.TestCase):
+    """The panes are separate processes: the sidebar and the centre must name this run's provider in their own command."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(desk_mod.DESK_CLI_TMUX.in_tmux_env, None)
+
+    def pane_providers(self, argv: list[str]) -> tuple[str, str]:
+        """Provider named by the sidebar pane command and by the centre pane command of a fresh workspace started with ``argv``."""
+        fake = PaneRecorderTmux()
+        real_launch = cli.launch_tmux_workspace
+        paths = ["--state-file", str(Path(self.root) / "active.json"), "--layout-file", str(Path(self.root) / "layout.json"),
+                 "--workspaces-file", str(Path(self.root) / "workspaces.json")]
+
+        def launch(args, **kwargs):
+            return real_launch(args, tmux=tl.Tmux(runner=fake, names=desk_mod.DESK_CLI_TMUX), exec_fn=lambda *_: None, **kwargs)
+
+        with mock.patch.object(cli, "installed_provider_names", functools.partial(desk_mod.installed_provider_names, which=which_all)), \
+                mock.patch.object(cli, "desk_cli_profile", functools.partial(desk_mod.desk_cli_profile, which=which_all)), \
+                mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
+                mock.patch.object(cli, "tmux_available", return_value=True), \
+                mock.patch.object(cli, "launch_tmux_workspace", side_effect=launch), \
+                mock.patch.object(tl, "load_conversations", return_value=[]):
+            self.assertEqual(cli.main(argv + paths, desk="desk-cli"), 0)
+        sidebar = shlex.split(fake.ran("respawn-pane")[0][-1])
+        centre = shlex.split(next(args[-1] for args in fake.ran("split-window") if "--center-runner" in args[-1]))
+        return sidebar[sidebar.index("--provider") + 1], centre[centre.index("--provider") + 1]
+
+    def test_the_panes_name_the_provider_given_with_provider_not_the_saved_one(self) -> None:
+        write_config(Path(self.root) / "cli-agent-desk" / "desk-cli", json.dumps({"default_provider": "claude"}))
+        self.assertEqual(self.pane_providers(["--provider", "agy"]), ("agy", "agy"))
+
+    def test_without_the_flag_the_panes_name_the_saved_default(self) -> None:
+        write_config(Path(self.root) / "cli-agent-desk" / "desk-cli", json.dumps({"default_provider": "claude"}))
+        self.assertEqual(self.pane_providers([]), ("claude", "claude"))
+
+
+class NewRowSelectorRenderTests(unittest.TestCase):
+    """The New row's provider selector in the narrow left pane, and which part of the row it answers to."""
+
+    def state(self, default: str = "claude", providers: tuple[str, ...] = ("agy", "claude")) -> ViewState:
+        labels = get_provider("claude").labels
+        return ViewState(
+            conversations=[conv("c1", "claude", T0, title="Claude talk")],
+            desk_providers=providers, new_provider=default, labels=labels,
+            provider_labels={"claude": labels, "agy": get_provider("agy").labels}, bin_name="desk-cli",
+            now=T0 + timedelta(minutes=10), selected=0, workspaces=[ALL_WORKSPACES],
+        )
+
+    def test_the_new_row_shows_the_default_provider_as_a_selector(self) -> None:
+        self.assertIn("[✻ claude ▾]", ui_mod.strip_ansi(render_pane("left", self.state("claude"), 36, 12)))
+        self.assertIn("[⋂ agy ▾]", ui_mod.strip_ansi(render_pane("left", self.state("agy"), 36, 12)))
+
+    def test_the_selector_is_clickable_and_the_rest_of_the_row_is_the_item(self) -> None:
+        state = self.state()
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 3, pane="left").kind, "new_provider_cycle")
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 2, 3, pane="left"), ui_mod.Hit("item", 0))
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 4, pane="left"), ui_mod.Hit("item", 0))  # the meta line is not the selector
+
+    def test_a_single_provider_desk_has_no_selector(self) -> None:
+        state = self.state(providers=())
+        self.assertNotIn("▾", render_pane("left", state, 36, 12))
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 3, pane="left"), ui_mod.Hit("item", 0))
+
+    def test_the_footer_names_the_rotate_key_only_for_a_multi_provider_desk(self) -> None:
+        self.assertIn("N Next provider", render_pane("left", self.state(), 120, 16))
+        self.assertNotIn("Next provider", render_pane("left", self.state(providers=()), 120, 16))
+
+
+class RecordingBridge:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str | None, str | None]] = []
+
+    def switch(self, item, workspace, known_ids, provider=None) -> None:
+        self.calls.append((item.conversation_id if item else None, provider))
+
+
+class CycleNewProviderTests(unittest.TestCase):
+    """Rotating the New row's provider saves it at once; starting a session uses the provider shown."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+        self.config_dir = Path(self.root) / "cli-agent-desk" / "desk-cli"
+        self.profile = desk_mod.desk_cli_profile(default="agy", which=which_all)  # as --provider agy would give
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.slave = slave
+        self.bridge = RecordingBridge()
+        size = mock.patch.object(App, "_size", return_value=(36, 20))
+        size.start()
+        self.addCleanup(size.stop)
+
+    def app(self, mode: str = "standalone", profile: desk_mod.DeskProfile | None = None) -> App:
+        return App(interval=15.0, fd=self.slave, mode=mode, bridge=self.bridge, profile=profile or self.profile,
+                   state_path=Path(self.root) / "active.json")
+
+    def test_n_steps_through_the_installed_providers_and_saves_each_step(self) -> None:
+        app = self.app()
+        self.assertEqual(app.state.new_provider, "agy")
+        app._handle_key("N")
+        self.assertEqual((app.state.new_provider, read_config(self.config_dir)), ("claude", {"default_provider": "claude"}))
+        app._handle_key("N")
+        self.assertEqual((app.state.new_provider, read_config(self.config_dir)), ("agy", {"default_provider": "agy"}))
+
+    def test_a_saved_default_is_overridden_at_startup_and_the_first_step_saves_over_it(self) -> None:
+        write_config(self.config_dir, json.dumps({"default_provider": "claude"}))
+        app = self.app()  # the --provider agy run: the saved claude does not show
+        self.assertEqual(app.state.new_provider, "agy")
+        app._handle_key("N")
+        self.assertEqual(read_config(self.config_dir), {"default_provider": "claude"})
+
+    def test_a_click_on_the_selector_rotates_and_starts_nothing(self) -> None:
+        app = self.app("left")
+        app._handle_mouse(MouseEvent(0, 35, 4, True))  # the selector, first line of the New row
+        self.assertEqual(app.state.new_provider, "claude")
+        self.assertEqual(read_config(self.config_dir), {"default_provider": "claude"})
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_enter_and_a_click_on_the_row_start_with_the_provider_shown(self) -> None:
+        app = self.app("left")
+        app._handle_key("N")  # now claude
+        app._handle_key("\r")
+        self.assertEqual(self.bridge.calls[-1], (None, "claude"))
+        app._handle_mouse(MouseEvent(0, 3, 4, True))  # the title: a single click starts it in the sidebar
+        self.assertEqual(self.bridge.calls[-1], (None, "claude"))
+        self.assertEqual(len(self.bridge.calls), 2)
+
+    def test_n_key_starts_nothing(self) -> None:
+        app = self.app("left")
+        app._handle_key("N")
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_a_standalone_new_session_uses_the_provider_shown(self) -> None:
+        with mock.patch.object(App, "_run_agy") as run_agy:
+            app = self.app()
+            app._handle_key("N")
+            app._handle_key("\r")
+        self.assertEqual(run_agy.call_args.kwargs["provider"].name, "claude")
+
+    def test_a_rotation_that_cannot_be_saved_still_applies_for_this_run(self) -> None:
+        blocker = Path(self.root) / "not-a-directory"
+        blocker.write_text("x", encoding="utf-8")  # the config directory cannot be created under a file
+        app = self.app(profile=replace(self.profile, config_dir=blocker))
+        app._handle_key("N")
+        self.assertEqual(app.state.new_provider, "claude")
+        self.assertIn("for this run only", app.state.message)
+
+
+class SetDefaultCommandTests(unittest.TestCase):
+    """``desk-cli --set-default NAME`` validates, saves, prints and exits without starting anything."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+        self.config_dir = Path(self.root) / "cli-agent-desk" / "desk-cli"
+
+    def run_cli(self, argv: list[str], which=which_all) -> tuple[object, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        launch = mock.Mock(return_value=True)
+        with mock.patch.object(cli, "installed_provider_names", functools.partial(desk_mod.installed_provider_names, which=which)), \
+                mock.patch.object(cli, "launch_tmux_workspace", launch), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code: object = cli.main(argv, desk="desk-cli")
+            except SystemExit as exc:
+                code = exc.code
+        launch.assert_not_called()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_set_default_saves_the_name_keeps_other_keys_and_exits(self) -> None:
+        write_config(self.config_dir, json.dumps({"other": 1}))
+        code, out, _err = self.run_cli(["--set-default", "claude"])
+        self.assertEqual(code, 0)
+        self.assertIn("default provider set to claude", out)
+        self.assertEqual(read_config(self.config_dir), {"other": 1, "default_provider": "claude"})
+
+    def test_set_default_is_rejected_on_a_desk_with_one_installed_cli(self) -> None:
+        code, _out, err = self.run_cli(["--set-default", "agy"], which=which_only_agy)
+        self.assertEqual(code, 2)
+        self.assertIn("only agy is installed", err)
+        self.assertFalse(self.config_dir.exists())
+
+    def test_set_default_rejects_an_unknown_name(self) -> None:
+        code, _out, err = self.run_cli(["--set-default", "codex"])
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice", err)
+        self.assertFalse(self.config_dir.exists())
+
+    def test_desk_agy_has_no_set_default_flag(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            cli.main(["--set-default", "claude"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("unrecognized arguments", err.getvalue())
 
 
 if __name__ == "__main__":

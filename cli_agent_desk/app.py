@@ -48,7 +48,7 @@ from .data import (
     merge_conversations,
     workspace_label,
 )
-from .desk import DeskProfile
+from .desk import DeskProfile, desk_labels, write_default_provider
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .providers import Provider, get_provider
@@ -160,7 +160,7 @@ def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple
 
 def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str) -> ViewState:
     """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider."""
-    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=primary.labels, bin_name=bin_name,
+    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, bin_name), bin_name=bin_name,
                      new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else ())
 
 
@@ -201,7 +201,7 @@ def reload_state(state: ViewState, provider: Provider | None = None,
     quotas = {name: load_quota(provider=each) for name, each in desk.items()}
     hints = {name: "" if quotas[name] is not None else quota_hint(provider=each) for name, each in desk.items()}
     state.quotas, state.quota_hints = quotas, hints
-    state.provider_labels = {name: each.labels for name, each in desk.items()}
+    state.provider_labels = {name: desk_labels(each.labels, state.bin_name) for name, each in desk.items()}
     state.quota = quotas.get(primary.name)
     state.quota_hint = hints.get(primary.name, "")
 
@@ -692,6 +692,8 @@ class App:
             self._open_dropdown()
         elif key == "f":
             self._cycle_provider_filter()
+        elif key == "N":
+            self._cycle_new_provider()
         elif key in ("up", "k"):
             self._move(-1)
         elif key in ("down", "j"):
@@ -933,6 +935,23 @@ class App:
             self._enter_list_mode()
         elif entry.kind == "hidden_ws":
             self._unhide(entry.value)
+
+    def _cycle_new_provider(self) -> None:
+        """Step the New row's provider to the next installed one. Every step is saved to config.json at once, so it survives a restart."""
+        state = self.state
+        names = state.desk_providers
+        if len(names) < 2:
+            return
+        index = names.index(state.new_provider) if state.new_provider in names else -1
+        name = names[(index + 1) % len(names)]
+        state.new_provider = name  # shown and used at once, even when the save below fails
+        if self.profile is not None:
+            try:
+                write_default_provider(self.profile.config_dir, name)
+            except OSError as exc:
+                self._notify(f"{name} for this run only; could not save the default: {exc.strerror or exc}")
+                return
+        self._notify(f"new conversations start with {name}")
 
     def _move_dropdown_cursor(self, step: int) -> None:
         state = self.state
@@ -1255,6 +1274,9 @@ class App:
             self._open_dropdown()
         elif hit.kind == "provider_filter":
             self._set_provider_filter_index(hit.index)
+        elif hit.kind == "new_provider_cycle":
+            state.focus = "list"  # the selector only rotates; it never starts a session
+            self._cycle_new_provider()
         elif hit.kind == "item":
             self._click_item(hit.index)
         elif hit.kind in ("list_header", "list_blank"):
@@ -1304,7 +1326,9 @@ class App:
         return (self.provider if provider is None else provider).new_argv(session_id)
 
     def _activate(self, item: ConversationSummary | None, provider: str | None = None) -> None:
-        """Resume ``item`` with its own provider, or start a new session of ``provider`` (the primary one when None)."""
+        """Resume ``item`` with its own provider, or start a new session of ``provider`` (the desk's default when None)."""
+        if item is None and provider is None and self.state.desk_providers:
+            provider = self.state.new_provider or None  # the New row starts with the default as it is now, not at startup
         if self.mode == "left" and self.bridge is not None:
             self._switch_center(item, provider)
             return
@@ -1383,7 +1407,7 @@ class App:
             return
         item = selected_item(self.state)
         if item is None:
-            launcher = self._provider_of(None)
+            launcher = self._provider_of(self.state.new_provider)
             args = _after_command(self._new_session_argv(new_session_id(launcher), launcher))
             workspace, title = target_workspace(self.state), "new session"
         else:

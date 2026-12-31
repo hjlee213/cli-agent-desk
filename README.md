@@ -159,8 +159,10 @@ The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (
 - **Installed CLIs only**: a provider whose command is not on `PATH` is left out. With none installed, `desk-cli` exits with an error.
 - **Provider marks**: the second line of each row starts with the provider mark: `✻` (orange) for claude and `⋂` (blue) for agy. The `All / agy / claude` chips in the left header filter the list (click one, or press `f`); the filter combines with the workspace and search filters.
 - **Own workspace**: its own tmux socket `cli-agent-desk-cli`, session `desk-cli`, and cache and config directories under `desk-cli`, so it runs alongside `desk-claude` and `desk-agy`.
-- **New sessions**: `--provider NAME` picks the provider for new sessions in this run (default: the first installed CLI). The list still shows every provider.
-- **Not in this stage yet**: a provider picker or saved default for new sessions, a bottom quota and context panel, transcript viewing, and content search.
+- **New sessions**: the `+ New Conversation` row shows the provider it starts, as a selector such as `[✻ claude ▾]`. One click on the selector (or `N`) moves to the next installed CLI, and each move is saved as the default. Enter or a click on the rest of the row starts a session with the shown provider.
+- **Default provider**: saved as `default_provider` in `~/.config/cli-agent-desk/desk-cli/config.json`. Without it, or when that CLI is not installed, the first installed CLI is used. `desk-cli --set-default NAME` saves it from the shell and exits.
+- **`--provider NAME`**: shows that provider for this run only and does not change the saved default. The list still shows every provider. The default is read at startup, so a desk that is already running keeps its default until it restarts.
+- **Not in this stage yet**: a bottom quota and context panel, transcript viewing, and content search.
 
 ## Usage and CLI flags
 
@@ -275,6 +277,7 @@ Any tool that writes the same cache file in this shape works without any change 
 | Active conversation | `~/.cache/cli-agent-desk/claude/active.json` | `--state-file` |
 | Pane widths | `~/.cache/cli-agent-desk/claude/layout.json` | `--layout-file` |
 | Added / hidden workspaces | `~/.config/cli-agent-desk/claude/workspaces.json` | `--workspaces-file`, `XDG_CONFIG_HOME` |
+| desk-cli default provider | `~/.config/cli-agent-desk/desk-cli/config.json` (`default_provider`) | `desk-cli --set-default`, the New row selector, `XDG_CONFIG_HOME` |
 | tmux socket / session | `cli-agent-desk-claude` / `claude-desk` | `--tmux-socket` (socket only) |
 
 `desk-agy` and `desk-claude` can run together: they use separate sockets, sessions (`agy-desk`), env markers (`CLI_AGENT_DESK_AGY_IN_TMUX` / `CLI_AGENT_DESK_CLAUDE_IN_TMUX`) and directories. `desk-claude --kill` stops only the claude workspace.

@@ -49,6 +49,8 @@ ELLIPSIS = "…"
 HLINE = "─"
 VLINE = "│"
 PROVIDER_KEY = "f Provider"  # the provider filter key; shown in the footer only when the desk has several providers
+NEXT_PROVIDER_KEY = "N Next provider"  # rotates the New row's provider; shown next to PROVIDER_KEY in a multi-provider desk
+NEW_PROVIDER_MARK = "▾"  # ends the New row's provider selector, which reads as a button
 FOOTER_KEYS = (
     "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
     "o NewWin  n NewChat  m Mouse  r Refresh"
@@ -446,7 +448,7 @@ def _footer_keys(state: ViewState, mode: str) -> str:
         return PANE_RIGHT_KEYS
     keys = PANE_LEFT_KEYS if mode == "pane-left" else FOOTER_KEYS
     if state.desk_providers:
-        keys = keys.replace("/ Search", f"/ Search  {PROVIDER_KEY}", 1)
+        keys = keys.replace("/ Search", f"/ Search  {PROVIDER_KEY}  {NEXT_PROVIDER_KEY}", 1)
     return keys
 
 
@@ -601,6 +603,10 @@ def _hit_panel(
     items = visible_items(state)
     index = state.list_offset + (local_y - 3) // 2
     if index < len(items):
+        if items[index] is None and state.desk_providers and (local_y - 3) % 2 == 0:
+            start, end = _provider_selector_span(state, width)
+            if start <= local_x < end:
+                return Hit("new_provider_cycle")  # the New row's provider selector steps to the next provider
         return Hit("item", index)
     return Hit("list_blank")
 
@@ -716,6 +722,28 @@ def _provider_row(state: ViewState, width: int, label: str) -> tuple[list[Seg], 
     return segs, spans
 
 
+def _provider_selector(state: ViewState) -> list[Seg]:
+    """The New row's provider selector, ``[✻ claude ▾]``: the glyph in the provider's own colour, the rest in the accent."""
+    accent = state.labels.accent_sgr
+    glyph, glyph_codes = _glyph(state, state.new_provider)
+    return [("[", accent), (glyph, glyph_codes), (f" {state.new_provider} {NEW_PROVIDER_MARK}]", accent)]
+
+
+def _provider_selector_span(state: ViewState, width: int) -> tuple[int, int]:
+    """Columns of the selector on the New row's first line: flush right, so it is found at any pane width."""
+    selector_w = sum(display_width(text) for text, _codes in _provider_selector(state))
+    return width - selector_w, width
+
+
+def _new_row_title(state: ViewState, width: int, base: str) -> Row:
+    """First line of the New row in a multi-provider desk: the title on the left, the provider selector on the right."""
+    title = "+ New Conversation"
+    selector = _provider_selector(state)
+    selector_w = sum(display_width(text) for text, _codes in selector)
+    gap = max(0, width - display_width(title) - selector_w)
+    return _line([(title, state.labels.accent_sgr), (" " * gap, ""), *selector], base)
+
+
 def _workspace_label_text(state: ViewState) -> str:
     return "all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace
 
@@ -723,7 +751,7 @@ def _workspace_label_text(state: ViewState) -> str:
 def _glyph(state: ViewState, provider: str) -> tuple[str, str]:
     """The provider's one-character marker and its colour."""
     labels = state.labels_for(provider)
-    return labels.glyph or provider[:1], labels.glyph_sgr
+    return labels.glyph or provider[:1], _join_codes(BOLD, labels.glyph_sgr)
 
 
 def _is_current(state: ViewState, item: ConversationSummary) -> bool:
@@ -774,7 +802,10 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         item = items[index]
         base = REVERSE if index == selected else ""
         if item is None:
-            rows.append(_line([("+ New Conversation", accent)], base))
+            if state.desk_providers:
+                rows.append(_new_row_title(state, width, base))
+            else:
+                rows.append(_line([("+ New Conversation", accent)], base))
             if state.desk_providers:
                 glyph, glyph_codes = _glyph(state, state.new_provider)
                 rows.append(_line([("  ", ""), (glyph, glyph_codes), (f" {state.new_provider} · in {target}", DIM)], base))

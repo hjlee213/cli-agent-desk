@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
-from .desk import DeskProfile
+from .desk import DeskProfile, desk_labels
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
@@ -600,7 +600,7 @@ def create_workspace(
         tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
         tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={primary.labels.accent_tmux}")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, tmux.names.bin_name).accent_tmux}")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)

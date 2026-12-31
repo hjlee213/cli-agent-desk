@@ -7,16 +7,18 @@ workspace preferences all come from the profile, so one code path serves both ki
 
 from __future__ import annotations
 
+import json
 import shutil
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from ._storage import APP_DIR, cache_dir, config_dir as user_config_dir
+from ._storage import APP_DIR, atomic_write_json, cache_dir, config_dir as user_config_dir
 from .providers import Provider, get_provider, provider_names
-from .providers.base import TmuxNames
+from .providers.base import TmuxNames, UiLabels
 
 DESK_CLI_NAME = "desk-cli"
+CONFIG_FILE = "config.json"  # in desk-cli's config directory; ``default_provider`` is the provider new sessions start with
 DESK_CLI_TMUX = TmuxNames(
     socket="cli-agent-desk-cli",  # private tmux server, separate from every single-provider desk
     session="desk-cli",
@@ -25,6 +27,16 @@ DESK_CLI_TMUX = TmuxNames(
     option_prefix="desk_cli",
     bin_name=DESK_CLI_NAME,
 )
+
+
+def desk_labels(labels: UiLabels, bin_name: str) -> UiLabels:
+    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is gray.
+
+    Glyph and mascot colours stay the provider's own.
+    """
+    if bin_name != DESK_CLI_NAME:
+        return labels
+    return replace(labels, accent_sgr="38;5;245", accent_tmux="colour245")
 
 
 @dataclass(frozen=True, eq=False)
@@ -75,6 +87,44 @@ def installed_provider_names(which: Callable[[str], str | None] = shutil.which) 
     return [name for name in provider_names() if which(get_provider(name).command)]
 
 
+def desk_cli_config_dir() -> Path:
+    """Directory of desk-cli's ``config.json``; the same path ``desk_cli_profile`` reports as its ``config_dir``."""
+    return user_config_dir() / APP_DIR / "desk-cli"
+
+
+def read_default_provider(config_dir: Path, installed: Sequence[str]) -> str | None:
+    """The saved ``default_provider`` when it names one of ``installed``.
+
+    None when the file is missing or unreadable, holds no such string, or names a provider that is not installed.
+    """
+    try:
+        data = json.loads((config_dir / CONFIG_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    name = data.get("default_provider") if isinstance(data, dict) else None
+    return name if isinstance(name, str) and name in installed else None
+
+
+def write_default_provider(config_dir: Path, name: str) -> None:
+    """Save ``name`` as ``default_provider`` in config.json, keeping its other keys. The file is replaced atomically."""
+    path = config_dir / CONFIG_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data["default_provider"] = name
+    atomic_write_json(path, data, prefix=".config-")
+
+
+def resolve_default_provider(explicit: str | None, installed: Sequence[str], config_dir: Path) -> str:
+    """Provider for new sessions this run: ``--provider`` if given, else the configured default when installed, else the first installed."""
+    if explicit is not None:
+        return explicit
+    return read_default_provider(config_dir, installed) or installed[0]
+
+
 def desk_cli_profile(default: str | None = None, which: Callable[[str], str | None] = shutil.which) -> DeskProfile:
     """Profile of desk-cli: every installed provider. ``default`` names the provider for new sessions (first installed when None).
 
@@ -89,7 +139,7 @@ def desk_cli_profile(default: str | None = None, which: Callable[[str], str | No
         bin_name=DESK_CLI_NAME,
         tmux=DESK_CLI_TMUX,
         state_dir=cache_dir() / APP_DIR / "desk-cli",
-        config_dir=user_config_dir() / APP_DIR / "desk-cli",
+        config_dir=desk_cli_config_dir(),
         providers={name: get_provider(name) for name in names},
         default_provider=default or names[0],
         window_title="CLI Desk",
