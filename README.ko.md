@@ -296,4 +296,4 @@ python3 -m unittest discover -s tests -q
 
 ## 라이선스
 
-MIT. [LICENSE](LICENSE)를 참고하세요.
+Apache License 2.0. [LICENSE](LICENSE)와 [NOTICE](NOTICE)를 참고하세요. 이전에 MIT로 공개한 버전은 계속 MIT로 쓸 수 있습니다.

@@ -296,4 +296,4 @@ The rename to `cli-agent-desk` renamed the commands (`claude-tui` to `desk-claud
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Versions released earlier under the MIT License remain available under it.
