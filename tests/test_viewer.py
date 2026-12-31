@@ -305,12 +305,14 @@ class ViewerBridgeTests(unittest.TestCase):
         self.assertEqual(fake.ran("new-window"), [])
         self.assertFalse(any("%9" in call for call in fake.ran("swap-pane")))  # the viewer is not swapped over it
 
-    def test_the_viewer_command_forwards_the_desk_idle_cap(self) -> None:
+    def test_the_viewer_command_forwards_only_the_idle_cap_named_on_the_command_line(self) -> None:
         command = tl.viewer_command(Path("/s/active.json"), 15.0, None, None, "sock", self.profile, idle_cap=10)
         self.assertIn("--idle-cap 10", command)
-        bridge = tl.TmuxBridge(tl.Tmux(runner=ViewerFakeTmux({}, []), names=desk_mod.DESK_CLI_TMUX), self.state_path,
-                               "%1", profile=self.profile, idle_cap=10)
-        self.assertIn("--idle-cap 10", bridge._viewer_command())
+        tmux = tl.Tmux(runner=ViewerFakeTmux({}, []), names=desk_mod.DESK_CLI_TMUX)
+        named = tl.TmuxBridge(tmux, self.state_path, "%1", profile=self.profile, idle_cap=10, pane_idle_cap=10)
+        self.assertIn("--idle-cap 10", named._viewer_command())
+        saved = tl.TmuxBridge(tmux, self.state_path, "%1", profile=self.profile, idle_cap=10)
+        self.assertNotIn("--idle-cap", saved._viewer_command())  # the viewer then reads config.json itself
 
     def test_the_viewer_starts_new_conversations_with_the_primary_provider(self) -> None:
         fake = ViewerFakeTmux({}, [])

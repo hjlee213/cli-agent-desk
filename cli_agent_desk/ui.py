@@ -28,7 +28,7 @@ from .data import (
     filter_conversations,
     workspace_label,
 )
-from .desk import LAYOUT_BOTTOM, LAYOUT_COLUMNS
+from .desk import DEFAULT_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS
 from .providers.agy import AGY_LABELS
 from .providers.base import UiLabels
 
@@ -83,6 +83,8 @@ BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (termin
 BOTTOM_WIDE_COLS = 100  # the bottom pane shows token counts from this many columns; narrower, it leaves them out
 BOTTOM_ONE_ROW_COLS = 160  # from this many columns the conversation and every quota fit one row
 BOTTOM_PILL = "[▼]"  # collapses the bottom pane (F3): the context column's pill points right, this one points down
+SETTINGS_PILL = "[Set]"  # desk-cli: opens the settings screen (the , key); just left of the collapse pill
+SETTINGS_MIN_WIDTH = 14  # from this many columns a header row has room for the settings pill as well as its text
 BOTTOM_CTX_CELLS = 5  # cells of the context bar in the bottom pane
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -142,6 +144,9 @@ class ViewState:
     viewer: bool = False  # desk-cli: a click on a conversation shows it, a double click resumes it
     pinned_keys: frozenset[tuple[str, str]] = frozenset()  # (provider, conversation id) pairs pinned in the shared pins file
     layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM: the right pane is a full-width strip under the others (see _bottom_rows)
+    accent: str = DEFAULT_ACCENT  # desk-cli: name of the chrome accent (desk.ACCENTS); ``labels`` carries its colours
+    mascot: bool = True  # desk-cli: the Right pane draws the provider mascot (columns layout only)
+    settings_button: bool = False  # desk-cli: the left pane's first row and the bottom pane offer the settings screen
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -602,10 +607,14 @@ def _hit_panel(
     if panel == "right":
         if local_y == 0 and pane == "right" and on_pill:
             return Hit("collapse_right")
+        if local_y == 0 and pane == "right" and state.layout == LAYOUT_BOTTOM and _on_settings(state, width, local_x):
+            return Hit("settings")
         return Hit("right_refresh") if local_y == 1 else Hit("right")
     if local_y == 0:
         if pane == "left" and on_pill:
             return Hit("collapse_left")
+        if pane == "left" and _on_settings(state, width, local_x):
+            return Hit("settings")
         return Hit("button")
     if state.dropdown_open:
         if state.dropdown_mode == "add":
@@ -796,7 +805,8 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
     accent = state.labels.accent_sgr
     button_segs = [("Workspace: ", BOLD), (workspace_label(state.workspace), BOLD), (" [▼]", accent)]
     if collapse_pill:
-        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, accent))
+        settings = _join_codes(BOLD, accent) if state.settings_button else None
+        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, accent), settings_codes=settings)
         button = (button[0], REVERSE if state.dropdown_open else "")
     else:
         button = ([(text, codes) for text, codes in button_segs], REVERSE if state.dropdown_open else "")
@@ -1115,7 +1125,7 @@ def _right_panel(
     if quota and room < len(quota) + 1:
         quota = []  # no room for the quota block, so it is left out
     bottom = quota
-    brand = _brand_rows(labels, width)
+    brand = _brand_rows(labels, width) if state.mascot else []
     if brand:
         mascot = brand + [_text("")] + quota  # 4 rows, a blank separator, then the quota
         if room >= len(mascot) + (1 if quota else 0):
@@ -1220,7 +1230,8 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
     Parts that do not fit are dropped from the end, so a narrow strip keeps the first ones. The collapse pill sits at
     the right end of the first row.
     """
-    budget = width - PILL_WIDTH if _pill_fits(width) else width
+    settings = _join_codes(BOLD, state.labels.accent_sgr) if state.settings_button else None
+    budget = width - _header_reserve(state, width)
     names = state.desk_providers or ((state.new_provider,) if state.new_provider else ())
     core, detail = _bottom_conversation(state, now)
     detail = detail if width >= BOTTOM_WIDE_COLS else []
@@ -1235,8 +1246,16 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
         rows = [_join_fit(core + quota + detail, budget)]
     else:
         rows = [_join_fit(core + detail, budget), _join_fit(_quota_parts(state, names, now, width, sep), width, sep=sep)]
-    first = _header_with_pill(rows[0], width, BOTTOM_PILL, _join_codes(BOLD, state.labels.accent_sgr))
+    first = _header_with_pill(rows[0], width, BOTTOM_PILL, _join_codes(BOLD, state.labels.accent_sgr), settings_codes=settings)
     return [first] + [(segs, "") for segs in rows[1:]]
+
+
+def _header_reserve(state: ViewState, width: int) -> int:
+    """Columns the pills take at the right end of a pane's first row (0 when the width has no room for pills)."""
+    if not _pill_fits(width):
+        return 0
+    settings = _settings_span(width) is not None and state.settings_button
+    return PILL_WIDTH + (display_width(SETTINGS_PILL) if settings else 0)
 
 
 # --------------------------------------------------------------------------
@@ -1254,10 +1273,29 @@ def _pill_fits(width: int) -> bool:
     return width >= PILL_WIDTH + 3
 
 
-def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str) -> Row:
-    """A pane header row: its text on the left and a clickable pill flush right."""
+def _settings_span(width: int) -> tuple[int, int] | None:
+    """Columns of the settings pill on a header row ``width`` wide: just left of the collapse pill. None when it does not fit."""
+    if width < SETTINGS_MIN_WIDTH:
+        return None
+    end = width - PILL_WIDTH
+    return end - display_width(SETTINGS_PILL), end
+
+
+def _on_settings(state: ViewState, width: int, x: int) -> bool:
+    span = _settings_span(width)
+    return state.settings_button and span is not None and span[0] <= x < span[1]
+
+
+def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str, settings_codes: str | None = None) -> Row:
+    """A pane header row: its text on the left and a clickable pill flush right.
+
+    ``settings_codes`` (desk-cli) adds the settings pill just left of ``pill`` when the width has room for it.
+    """
     if not _pill_fits(width):
         return (fit_line(segs, width), "")
+    if settings_codes is not None and _settings_span(width) is not None:
+        body = fit_line(segs, width - PILL_WIDTH - display_width(SETTINGS_PILL))
+        return (body + [(SETTINGS_PILL, settings_codes), (pill, pill_codes)], "")
     body = fit_line(segs, width - PILL_WIDTH)
     return (body + [(pill, pill_codes)], "")
 

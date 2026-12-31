@@ -8,7 +8,10 @@ workspace preferences all come from the profile, so one code path serves both ki
 from __future__ import annotations
 
 import json
+import math
+import os
 import shutil
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -20,7 +23,15 @@ from .providers.base import TmuxNames, UiLabels
 DESK_CLI_NAME = "desk-cli"
 LAYOUT_COLUMNS = "columns"  # sidebar | centre | context, side by side
 LAYOUT_BOTTOM = "bottom"  # sidebar | centre on top, the context pane a full-width strip underneath
-CONFIG_FILE = "config.json"  # in desk-cli's config directory; ``default_provider`` is the provider new sessions start with
+CONFIG_FILE = "config.json"  # in desk-cli's config directory; the keys are read by ``read_settings``
+ACCENTS: dict[str, tuple[str, str]] = {  # desk-cli's chrome accent: name -> (SGR parameters, tmux colour)
+    "green": ("38;5;35", "colour35"),
+    "red": ("38;5;160", "colour160"),
+    "gray": ("38;5;245", "colour245"),
+    "blue": ("38;5;39", "colour39"),
+    "magenta": ("38;5;169", "colour169"),
+}
+DEFAULT_ACCENT = "green"
 DESK_CLI_TMUX = TmuxNames(
     socket="cli-agent-desk-cli",  # private tmux server, separate from every single-provider desk
     session="desk-cli",
@@ -31,14 +42,15 @@ DESK_CLI_TMUX = TmuxNames(
 )
 
 
-def desk_labels(labels: UiLabels, bin_name: str) -> UiLabels:
-    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is its own green.
+def desk_labels(labels: UiLabels, bin_name: str, accent: str = DEFAULT_ACCENT) -> UiLabels:
+    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is the one ``accent`` names.
 
     Glyph and mascot colours stay the provider's own.
     """
     if bin_name != DESK_CLI_NAME:
         return labels
-    return replace(labels, accent_sgr="38;5;35", accent_tmux="colour35")
+    sgr, tmux = ACCENTS.get(accent, ACCENTS[DEFAULT_ACCENT])
+    return replace(labels, accent_sgr=sgr, accent_tmux=tmux)
 
 
 @dataclass(frozen=True, eq=False)
@@ -56,6 +68,7 @@ class DeskProfile:
     icon_name: str
     viewer: bool = False  # the centre pane shows a transcript viewer until a CLI is resumed (desk-cli only)
     layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM puts the context pane under the sidebar and centre (desk-cli only)
+    accent: str = DEFAULT_ACCENT  # name in ``ACCENTS`` for desk-cli's chrome (desk-cli only)
 
     @property
     def multi(self) -> bool:
@@ -96,30 +109,88 @@ def desk_cli_config_dir() -> Path:
     return user_config_dir() / APP_DIR / "desk-cli"
 
 
+@dataclass(frozen=True)
+class DeskSettings:
+    """What config.json saves for desk-cli. A field is None when the file lacks it or holds a value of the wrong type or range."""
+
+    layout: str | None = None  # LAYOUT_COLUMNS or LAYOUT_BOTTOM
+    interval: float | None = None  # auto-refresh seconds, at least 1
+    mascot: bool | None = None  # the Right pane's provider mascot
+    accent: str | None = None  # a name in ``ACCENTS``
+    idle_ttl: float | None = None  # minutes a parked conversation may sit idle, 0 or more (0: no age rule)
+    idle_cap: int | None = None  # parked idle conversations kept, 0 or more
+    default_provider: str | None = None  # provider for new sessions; ``read_default_provider`` checks it is installed
+
+
+def read_config(config_dir: Path) -> dict[str, object]:
+    """config.json as a dict; empty when the file is missing, unreadable, not JSON or not an object."""
+    try:
+        data = json.loads((config_dir / CONFIG_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _number(data: Mapping[str, object], key: str, minimum: float, integer: bool = False) -> float | None:
+    value = data.get(key)
+    kinds: tuple[type, ...] = (int,) if integer else (int, float)
+    if isinstance(value, bool) or not isinstance(value, kinds) or not math.isfinite(value) or value < minimum:
+        return None
+    return value
+
+
+def read_settings(config_dir: Path) -> DeskSettings:
+    """The saved desk-cli settings. A wrong value reads as missing, so the caller falls back to its default."""
+    data = read_config(config_dir)
+    layout, accent, provider = data.get("layout"), data.get("accent"), data.get("default_provider")
+    mascot = data.get("mascot")
+    return DeskSettings(
+        layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
+        interval=_number(data, "interval", 1),
+        mascot=mascot if isinstance(mascot, bool) else None,
+        accent=accent if isinstance(accent, str) and accent in ACCENTS else None,
+        idle_ttl=_number(data, "idle_ttl", 0),
+        idle_cap=_number(data, "idle_cap", 0, integer=True),
+        default_provider=provider if isinstance(provider, str) else None,
+    )
+
+
 def read_default_provider(config_dir: Path, installed: Sequence[str]) -> str | None:
     """The saved ``default_provider`` when it names one of ``installed``.
 
     None when the file is missing or unreadable, holds no such string, or names a provider that is not installed.
     """
-    try:
-        data = json.loads((config_dir / CONFIG_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    name = data.get("default_provider") if isinstance(data, dict) else None
-    return name if isinstance(name, str) and name in installed else None
+    name = read_settings(config_dir).default_provider
+    return name if name in installed else None
 
 
-def write_default_provider(config_dir: Path, name: str) -> None:
-    """Save ``name`` as ``default_provider`` in config.json, keeping its other keys. The file is replaced atomically."""
+def write_config(config_dir: Path, changes: Mapping[str, object]) -> Path | None:
+    """Save ``changes`` into config.json, keeping every other key. The file is replaced atomically.
+
+    A file that is not a JSON object is moved aside to ``config.json.broken-<time>`` before the write, never overwritten.
+    Returns that path, or None when nothing was moved.
+    """
     path = config_dir / CONFIG_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    data["default_provider"] = name
+    data: dict[str, object] = {}
+    aside: Path | None = None
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            data = loaded
+        else:
+            aside = path.with_name(f"{CONFIG_FILE}.broken-{time.strftime('%Y%m%d-%H%M%S')}")
+            os.replace(path, aside)
+    data.update(changes)
     atomic_write_json(path, data, prefix=".config-")
+    return aside
+
+
+def write_default_provider(config_dir: Path, name: str) -> Path | None:
+    """Save ``name`` as ``default_provider``, keeping the other keys (see ``write_config``)."""
+    return write_config(config_dir, {"default_provider": name})
 
 
 def resolve_default_provider(explicit: str | None, installed: Sequence[str], config_dir: Path) -> str:
@@ -129,10 +200,16 @@ def resolve_default_provider(explicit: str | None, installed: Sequence[str], con
     return read_default_provider(config_dir, installed) or installed[0]
 
 
-def desk_cli_profile(default: str | None = None, which: Callable[[str], str | None] = shutil.which) -> DeskProfile:
+def desk_cli_profile(
+    default: str | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    layout: str = LAYOUT_BOTTOM,
+    accent: str = DEFAULT_ACCENT,
+) -> DeskProfile:
     """Profile of desk-cli: every installed provider. ``default`` names the provider for new sessions (first installed when None).
 
-    Raises ValueError when no provider is installed, or when ``default`` is not one of them.
+    ``layout`` and ``accent`` are the settings this run starts with. Raises ValueError when no provider is installed,
+    or when ``default`` is not one of them.
     """
     names = installed_provider_names(which)
     if not names:
@@ -150,5 +227,6 @@ def desk_cli_profile(default: str | None = None, which: Callable[[str], str | No
         wm_class=DESK_CLI_NAME,
         icon_name=DESK_CLI_NAME,
         viewer=True,
-        layout=LAYOUT_BOTTOM,
+        layout=layout,
+        accent=accent,
     )

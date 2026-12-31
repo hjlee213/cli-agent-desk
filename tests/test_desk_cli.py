@@ -610,14 +610,15 @@ class SavedDefaultTests(unittest.TestCase):
             write_config(self.config_dir, text)
             self.assertIsNone(desk_mod.read_default_provider(self.config_dir, ["agy", "claude"]), text)
 
-    def test_writing_keeps_other_keys_and_replaces_a_corrupt_file(self) -> None:
+    def test_writing_keeps_other_keys_and_moves_a_corrupt_file_aside(self) -> None:
         write_config(self.config_dir, json.dumps({"other": 1, "default_provider": "agy"}))
-        desk_mod.write_default_provider(self.config_dir, "claude")
+        self.assertIsNone(desk_mod.write_default_provider(self.config_dir, "claude"))
         self.assertEqual(read_config(self.config_dir), {"other": 1, "default_provider": "claude"})
         write_config(self.config_dir, "{broken")
-        desk_mod.write_default_provider(self.config_dir, "agy")
+        aside = desk_mod.write_default_provider(self.config_dir, "agy")
         self.assertEqual(read_config(self.config_dir), {"default_provider": "agy"})
-        self.assertEqual(os.listdir(self.config_dir), [desk_mod.CONFIG_FILE])  # the temp file is gone
+        self.assertEqual(aside.read_text(encoding="utf-8"), "{broken")  # the unreadable copy is kept, not overwritten
+        self.assertEqual(sorted(os.listdir(self.config_dir)), sorted([desk_mod.CONFIG_FILE, aside.name]))  # no temp file left
 
     def test_priority_is_the_argument_then_the_saved_default_then_the_first_installed(self) -> None:
         installed = ["agy", "claude"]
@@ -722,15 +723,16 @@ class SidebarProviderTests(unittest.TestCase):
             self.assertEqual(cli.main(argv + paths, desk="desk-cli"), 0)
         sidebar = shlex.split(fake.ran("respawn-pane")[0][-1])
         centre = shlex.split(next(args[-1] for args in fake.ran("split-window") if "--center-runner" in args[-1]))
-        return sidebar[sidebar.index("--provider") + 1], centre[centre.index("--provider") + 1]
+        named = sidebar[sidebar.index("--provider") + 1] if "--provider" in sidebar else ""
+        return named, centre[centre.index("--provider") + 1]
 
     def test_the_panes_name_the_provider_given_with_provider_not_the_saved_one(self) -> None:
         write_config(Path(self.root) / "cli-agent-desk" / "desk-cli", json.dumps({"default_provider": "claude"}))
         self.assertEqual(self.pane_providers(["--provider", "agy"]), ("agy", "agy"))
 
-    def test_without_the_flag_the_panes_name_the_saved_default(self) -> None:
+    def test_without_the_flag_the_centre_names_the_saved_default_and_the_sidebar_reads_it(self) -> None:
         write_config(Path(self.root) / "cli-agent-desk" / "desk-cli", json.dumps({"default_provider": "claude"}))
-        self.assertEqual(self.pane_providers([]), ("claude", "claude"))
+        self.assertEqual(self.pane_providers([]), ("", "claude"))  # the sidebar follows config.json as it changes
 
 
 class NewRowSelectorRenderTests(unittest.TestCase):

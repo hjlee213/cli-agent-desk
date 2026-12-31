@@ -32,17 +32,22 @@ from . import __version__
 from .active_state import DEFAULT_STATE_PATH, default_state_path
 from .desk import (
     CONFIG_FILE,
+    DEFAULT_ACCENT,
     DESK_CLI_NAME,
+    LAYOUT_BOTTOM,
+    LAYOUT_COLUMNS,
     DeskProfile,
     desk_cli_config_dir,
     desk_cli_profile,
     installed_provider_names,
+    read_settings,
     resolve_default_provider,
     write_default_provider,
 )
 from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
+from .settings import run_settings
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
-from .app import App, build_pane_snapshot, build_snapshot
+from .app import REFRESH_SECONDS, App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
     IDLE_CAP,
     IDLE_TTL_MINUTES,
@@ -77,15 +82,22 @@ def _requested_provider(argv: Sequence[str]) -> str:
     return name
 
 
-def _explicit_provider(argv: Sequence[str]) -> str | None:
-    """Provider named by ``--provider`` in ``argv`` (the last one wins), or None when the flag is absent."""
-    name = None
-    for position, token in enumerate(argv):
-        if token == "--provider" and position + 1 < len(argv):
-            name = argv[position + 1]
-        elif token.startswith("--provider="):
-            name = token.partition("=")[2]
-    return name
+def _given(args: argparse.Namespace, name: str) -> bool:
+    """True when ``name`` was named on the command line. ``args.given`` is set by ``main``; without it every value counts."""
+    given = getattr(args, "given", None)
+    return given is None or name in given
+
+
+def _pane_value(args: argparse.Namespace, name: str) -> float | int | None:
+    """The value of ``name`` for pane commands: only when it was named on the command line, so the panes read the rest from config.json."""
+    return getattr(args, name) if _given(args, name) else None
+
+
+def _saved_or(given: float | None, saved: float | None, default: float) -> float:
+    """A value named on the command line, else the saved setting, else the built-in default."""
+    if given is not None:
+        return given
+    return default if saved is None else saved
 
 
 def _bin_name_for(argv: Sequence[str]) -> str:
@@ -119,12 +131,20 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     if desk_cli:
         mode.add_argument("--set-default", metavar="NAME", choices=provider_names(),
                           help="save NAME as the provider new sessions start with, then exit")
+        mode.add_argument("--settings", action="store_true",
+                          help="change the saved desk-cli settings in a small screen (the , key opens it inside the desk)")
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
-    parser.add_argument("--interval", type=float, default=60.0, help="auto-refresh interval in seconds (default: 60)")
-    parser.add_argument("--idle-ttl", type=float, default=IDLE_TTL_MINUTES,
-                        help="reclaim a parked conversation idle for this many minutes (default: 5; 0 = never by age)")
-    parser.add_argument("--idle-cap", type=int, default=IDLE_CAP,
-                        help="keep at most this many parked idle conversations, longest idle reclaimed first (default: 4)")
+    # desk-cli leaves these None when not given, so the saved setting (config.json) or the built-in default applies
+    saved = "the saved setting, else " if desk_cli else ""
+    parser.add_argument("--interval", type=float, default=None if desk_cli else 60.0,
+                        help=f"auto-refresh interval in seconds (default: {saved}60)")
+    parser.add_argument("--idle-ttl", type=float, default=None if desk_cli else IDLE_TTL_MINUTES,
+                        help=f"reclaim a parked conversation idle for this many minutes (default: {saved}5; 0 = never by age)")
+    parser.add_argument("--idle-cap", type=int, default=None if desk_cli else IDLE_CAP,
+                        help=f"keep at most this many parked idle conversations, longest idle reclaimed first (default: {saved}4)")
+    if desk_cli:
+        parser.add_argument("--layout", choices=(LAYOUT_COLUMNS, LAYOUT_BOTTOM), default=None,
+                            help="where the context pane goes (default: the saved setting, else bottom); takes effect at the next start")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
     provider_help = (
@@ -132,7 +152,8 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
         "the list shows every provider"
         if desk_cli else f"agent CLI to run (default: {default_provider})"
     )
-    parser.add_argument("--provider", choices=provider_names(), default=default_provider, help=provider_help)
+    parser.add_argument("--provider", choices=provider_names(), default=None if desk_cli else default_provider,
+                        help=provider_help)
     parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH,
                         help="shared active-conversation JSON (default: active.json in the provider's state directory)")
     parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
@@ -188,9 +209,10 @@ def launch_tmux_workspace(
     identity = provider if profile is None else profile
     tmux = tmux or Tmux(socket=args.tmux_socket, names=identity.tmux)
     try:
-        ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
+        ensure_workspace(tmux, cols, rows, _pane_value(args, "interval"), args.state_file, layout_path=args.layout_file,
                          workspaces_path=args.workspaces_file, provider=provider,
-                         idle_ttl=args.idle_ttl, idle_cap=args.idle_cap, profile=profile)
+                         idle_ttl=_pane_value(args, "idle_ttl"), idle_cap=_pane_value(args, "idle_cap"), profile=profile,
+                         provider_given=_given(args, "provider"))
     except (TmuxError, ValueError) as exc:
         print(f"{identity.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
@@ -224,19 +246,30 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
         if not installed:
             print(f"{DESK_CLI_NAME}: no agent CLI found on PATH (install claude or agy)", file=sys.stderr)
             return 1
-        explicit = _explicit_provider(argv_list)
         config_dir = desk_cli_config_dir()
-        default = resolve_default_provider(explicit, installed, config_dir)  # --provider > saved default > first installed
-        parser = build_parser(DESK_CLI_NAME, default if default in installed else installed[0], desk_cli=True)
+        parser = build_parser(DESK_CLI_NAME, desk_cli=True)
         args = parser.parse_args(argv_list)
         if args.set_default is not None:
             return _set_default(parser, args.set_default, installed, config_dir)
+        if args.settings:
+            return _settings_screen(installed, config_dir)
+        saved = read_settings(config_dir)
+        # Precedence: a value named on the command line > config.json > the built-in default.
+        args.given = frozenset(name for name in ("interval", "idle_ttl", "idle_cap", "provider") if getattr(args, name) is not None)
+        args.provider = resolve_default_provider(args.provider, installed, config_dir)  # --provider > saved default > first installed
         if args.provider not in installed:
             parser.error(f"--provider {args.provider}: its CLI is not installed (installed: {', '.join(installed)})")
-        profile = desk_cli_profile(default=args.provider)
+        args.interval = _saved_or(args.interval, saved.interval, REFRESH_SECONDS)
+        args.idle_ttl = _saved_or(args.idle_ttl, saved.idle_ttl, IDLE_TTL_MINUTES)
+        args.idle_cap = _saved_or(args.idle_cap, saved.idle_cap, IDLE_CAP)
+        layout = args.layout or saved.layout or LAYOUT_BOTTOM
+        profile = desk_cli_profile(default=args.provider, layout=layout, accent=saved.accent or DEFAULT_ACCENT)
     else:
         parser = build_parser(_bin_name_for(argv_list), _requested_provider(argv_list))
         args = parser.parse_args(argv_list)
+        # Only values that differ from the built-in default count as named (the pane commands carry only those).
+        defaults = {"interval": 60.0, "idle_ttl": IDLE_TTL_MINUTES, "idle_cap": IDLE_CAP}
+        args.given = frozenset(name for name, default in defaults.items() if getattr(args, name) != default)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
     if not math.isfinite(args.idle_ttl) or args.idle_ttl < 0:
@@ -297,7 +330,7 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
         if launch_tmux_workspace(args, **_profile_kwargs(profile)):
             return 0
         return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
-                        provider=provider, profile=profile))
+                        provider=provider, profile=profile, explicit=_explicit(args, profile)))
 
     if args.center_runner:
         if args.back_to_viewer and profile is not None:  # a viewer desk: the runner hands the centre back when the CLI exits
@@ -310,14 +343,14 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             print(f"{identity.bin_name}: cannot --gtk from inside the workspace", file=sys.stderr)
             return 1
         child_args: list[str] = []
-        if args.interval != 60.0:
+        if _pane_value(args, "interval") is not None:
             child_args += ["--interval", f"{args.interval:g}"]
-        if args.idle_ttl != IDLE_TTL_MINUTES:
+        if _pane_value(args, "idle_ttl") is not None:
             child_args += ["--idle-ttl", f"{args.idle_ttl:g}"]
-        if args.idle_cap != IDLE_CAP:
+        if _pane_value(args, "idle_cap") is not None:
             child_args += ["--idle-cap", str(args.idle_cap)]
-        if profile is not None or args.provider != DEFAULT_PROVIDER:  # the desk's wrapper default is not the agent
-            child_args += ["--provider", args.provider]
+        if (_given(args, "provider") if profile is not None else args.provider != DEFAULT_PROVIDER):
+            child_args += ["--provider", args.provider]  # the desk's wrapper default is not the agent
         if args.state_file != default_state_path(identity):
             child_args += ["--state-file", str(args.state_file)]
         if args.layout_file != default_layout_path(identity):
@@ -356,17 +389,19 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
             bridge = TmuxBridge(tmux, args.state_file, args.center_pane, provider=provider, idle_cap=args.idle_cap,
-                                profile=profile, layout_path=args.layout_file, interval=args.interval)
+                                profile=profile, layout_path=args.layout_file, interval=_pane_value(args, "interval"),
+                                pane_idle_cap=_pane_value(args, "idle_cap"), provider_given=_given(args, "provider"))
             workspaces_path = args.workspaces_file
         elif args.pane == "center":
             if profile is None or not profile.viewer:
                 parser.error("--pane center is the transcript viewer of desk-cli")
             bridge = TmuxBridge(tmux, args.state_file, args.center_pane or "", provider=provider, idle_cap=args.idle_cap,
-                                profile=profile, layout_path=args.layout_file, interval=args.interval)
+                                profile=profile, layout_path=args.layout_file, interval=_pane_value(args, "interval"),
+                                pane_idle_cap=_pane_value(args, "idle_cap"), provider_given=_given(args, "provider"))
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider,
                         profile=profile, tmux=tmux, reclaim=args.pane == "right", idle_ttl=args.idle_ttl,
-                        idle_cap=args.idle_cap))
+                        idle_cap=args.idle_cap, explicit=_explicit(args, profile)))
 
     if args.once:
         cols, rows = _frame_size(args)
@@ -389,7 +424,8 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             )
             notice = "tmux not found — standalone preview (install tmux for live 3-pane workspace)"
     return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
-                    provider=provider, profile=profile, **({"initial_notice": notice} if notice else {})))
+                    provider=provider, profile=profile, explicit=_explicit(args, profile),
+                    **({"initial_notice": notice} if notice else {})))
 
 
 def _returning_to_viewer(args: argparse.Namespace, identity: DeskProfile) -> Callable[[], object]:
@@ -413,12 +449,27 @@ def _set_default(parser: argparse.ArgumentParser, name: str, installed: Sequence
     if name not in installed:
         parser.error(f"--set-default {name}: its CLI is not installed (installed: {', '.join(installed)})")
     try:
-        write_default_provider(config_dir, name)
+        aside = write_default_provider(config_dir, name)
     except OSError as exc:
         print(f"{DESK_CLI_NAME}: could not save the default ({exc.strerror or exc})", file=sys.stderr)
         return 1
+    if aside is not None:
+        print(f"{DESK_CLI_NAME}: config.json was not a settings object; kept as {aside}")
     print(f"{DESK_CLI_NAME}: default provider set to {name} ({config_dir / CONFIG_FILE})")
     return 0
+
+
+def _settings_screen(installed: Sequence[str], config_dir: Path) -> int:
+    """``desk-cli --settings``: the settings screen on this terminal (the desk runs it in a tmux popup)."""
+    if not _stdin_is_tty():
+        print(f"{DESK_CLI_NAME}: --settings needs an interactive terminal", file=sys.stderr)
+        return 1
+    return run_settings(config_dir, installed)
+
+
+def _explicit(args: argparse.Namespace, profile: DeskProfile | None) -> frozenset[str]:
+    """Settings named on the command line, which config.json must not change while the desk runs (desk-cli only)."""
+    return args.given if profile is not None else frozenset()
 
 
 def _profile_kwargs(profile: DeskProfile | None) -> dict[str, DeskProfile]:

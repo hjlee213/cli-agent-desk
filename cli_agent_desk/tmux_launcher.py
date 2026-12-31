@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
-from .desk import LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
+from .desk import DEFAULT_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
@@ -131,7 +131,8 @@ def pane_shell_command(
     provider = get_provider() if provider is None else provider
     names = profile.tmux if profile is not None else provider.tmux
     multi = profile is not None and profile.multi
-    return shlex.join(["env", f"{names.in_tmux_env}=1", *self_command(provider, profile), *args,
+    layout = [] if profile is None else ["--layout", profile.layout]  # the workspace's layout, fixed until its next start
+    return shlex.join(["env", f"{names.in_tmux_env}=1", *self_command(provider, profile), *args, *layout,
                        *_provider_flags(provider, multi=multi, explicit=explicit_provider), *_socket_flags(names, socket)])
 
 
@@ -149,16 +150,21 @@ def _with_workspaces_file(args: list[str], workspaces_path: Path | None) -> list
     return [*args, "--workspaces-file", str(workspaces_path)]
 
 
+def _interval_args(interval: float | None) -> list[str]:
+    """``--interval`` only when a value was named; None leaves the pane to its saved setting."""
+    return [] if interval is None else ["--interval", f"{interval:g}"]
+
+
 def sidebar_args(
     state_path: Path,
     center_pane: str,
-    interval: float,
+    interval: float | None,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
     idle_cap: int | None = None,
 ) -> list[str]:
     args = ["--pane", "left", "--state-file", str(state_path), "--center-pane", center_pane,
-            "--interval", f"{interval:g}"]
+            *_interval_args(interval)]
     if idle_cap is not None:
         args += ["--idle-cap", str(idle_cap)]
     return _with_workspaces_file(_with_layout_file(args, layout_path), workspaces_path)
@@ -166,12 +172,12 @@ def sidebar_args(
 
 def right_args(
     state_path: Path,
-    interval: float,
+    interval: float | None,
     layout_path: Path | None = None,
     idle_ttl: float | None = None,
     idle_cap: int | None = None,
 ) -> list[str]:
-    args = ["--pane", "right", "--state-file", str(state_path), "--interval", f"{interval:g}"]
+    args = ["--pane", "right", "--state-file", str(state_path), *_interval_args(interval)]
     if idle_ttl is not None:
         args += ["--idle-ttl", f"{idle_ttl:g}"]
     if idle_cap is not None:
@@ -203,23 +209,24 @@ def center_command(
 
 def viewer_command(
     state_path: Path,
-    interval: float,
+    interval: float | None,
     layout_path: Path | None,
     provider: Provider | None = None,
     socket: str | None = None,
     profile: DeskProfile | None = None,
     idle_cap: int | None = None,
+    provider_given: bool = True,
 ) -> str:
     """Command of the transcript viewer pane (``--pane center``): it shows the conversation the state file names.
 
-    ``provider`` is the provider a new conversation from the viewer starts (the desk's primary one); ``idle_cap``
-    is the desk's own cap, so the viewer's bridge reclaims parked conversations exactly as the desk does.
+    ``provider`` is the provider a new conversation from the viewer starts (the desk's primary one), named only when
+    ``provider_given``; ``interval`` and ``idle_cap`` are named only when not None (see ``_interval_args``).
     """
-    args = ["--pane", "center", "--state-file", str(state_path), "--interval", f"{interval:g}"]
+    args = ["--pane", "center", "--state-file", str(state_path), *_interval_args(interval)]
     if idle_cap is not None:
         args += ["--idle-cap", str(idle_cap)]
     return pane_shell_command(_with_layout_file(args, layout_path), provider=provider, socket=socket, profile=profile,
-                              explicit_provider=profile is not None and profile.multi)
+                              explicit_provider=profile is not None and profile.multi and provider_given)
 
 
 def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int, int]:
@@ -713,14 +720,15 @@ def create_workspace(
     conv_id: str | None,
     cwd: str,
     state_path: Path,
-    interval: float,
+    interval: float | None,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
-    idle_ttl: float = IDLE_TTL_MINUTES,
-    idle_cap: int = IDLE_CAP,
+    idle_ttl: float | None = IDLE_TTL_MINUTES,
+    idle_cap: int | None = IDLE_CAP,
     profile: DeskProfile | None = None,
     viewer: bool = False,
+    provider_given: bool = True,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -729,6 +737,8 @@ def create_workspace(
     ``layout_path`` (when given) replace the default proportions. ``workspaces_path``
     is handed to the sidebar so its workspace list matches the saved preferences.
     ``idle_ttl`` (minutes) and ``idle_cap`` reach the right and left panes, which reclaim parked conversations.
+    ``interval``, ``idle_ttl`` and ``idle_cap`` are named in the pane commands only when not None, so a desk-cli
+    pane re-reads them from config.json; ``provider_given`` says whether ``provider`` was named on the command line.
     Every pane command names ``provider`` (the default provider when None) and the socket.
     ``viewer`` starts the centre as the transcript viewer instead of a CLI; no CLI runs until one is resumed.
     """
@@ -736,6 +746,7 @@ def create_workspace(
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
     multi = profile is not None and profile.multi
     layout = profile.layout if profile is not None else LAYOUT_COLUMNS
+    accent = profile.accent if profile is not None else DEFAULT_ACCENT
     saved = read_layout(layout_path) if layout_path is not None else None
     if layout == LAYOUT_BOTTOM:
         left_w, _center_w = bottom_layout_widths(cols, saved)
@@ -751,13 +762,13 @@ def create_workspace(
         tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
         tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, tmux.names.bin_name).accent_tmux}")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, tmux.names.bin_name, accent).accent_tmux}")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
         if viewer:
             centre_command = viewer_command(state_path, interval, layout_path, provider=primary, socket=tmux.socket,
-                                            profile=profile, idle_cap=idle_cap)
+                                            profile=profile, idle_cap=idle_cap, provider_given=provider_given)
         else:
             centre_command = center_command(conv_id, start, provider=provider, socket=tmux.socket, profile=profile)
         center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
@@ -778,7 +789,8 @@ def create_workspace(
         _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols, layout=layout)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
-                                    provider=primary, socket=tmux.socket, profile=profile, explicit_provider=multi))
+                                    provider=primary, socket=tmux.socket, profile=profile,
+                                    explicit_provider=multi and provider_given))
         _bind_toggles(tmux, provider, profile)
         _configure_copy_mode(tmux)
         _configure_scrollbars(tmux)
@@ -1032,14 +1044,15 @@ def ensure_workspace(
     tmux: Tmux,
     cols: int,
     rows: int,
-    interval: float,
+    interval: float | None,
     state_path: Path,
     layout_path: Path | None = None,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
-    idle_ttl: float = IDLE_TTL_MINUTES,
-    idle_cap: int = IDLE_CAP,
+    idle_ttl: float | None = IDLE_TTL_MINUTES,
+    idle_cap: int | None = IDLE_CAP,
     profile: DeskProfile | None = None,
+    provider_given: bool = True,
 ) -> bool:
     """Create the session unless it already exists. Returns True when something was created.
 
@@ -1075,7 +1088,7 @@ def ensure_workspace(
     # to view, so a fresh session starts as before.
     viewer = profile is not None and profile.viewer and bool(conversations)
     create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, start,
-                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer)
+                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer, provider_given=provider_given)
     return True
 
 
@@ -1448,7 +1461,9 @@ class TmuxBridge:
         idle_cap: int = IDLE_CAP,
         profile: DeskProfile | None = None,
         layout_path: Path | None = None,
-        interval: float = 60.0,
+        interval: float | None = None,
+        pane_idle_cap: int | None = None,
+        provider_given: bool = True,
     ) -> None:
         self.tmux = tmux
         self.state_path = state_path
@@ -1456,14 +1471,16 @@ class TmuxBridge:
         if provider is None:  # the desk's primary provider starts new sessions when none is named
             provider = profile.primary if profile is not None else get_provider()
         self.provider = provider
-        self.idle_cap = idle_cap
+        self.idle_cap = idle_cap  # the cap this bridge reclaims by
+        self.interval = interval  # what the viewer command names: only the values given on the command line
+        self.pane_idle_cap = pane_idle_cap
+        self.provider_given = provider_given
         self.profile = profile
         self.providers: Mapping[str, Provider] = (
             profile.providers if profile is not None else {self.provider.name: self.provider}
         )
         self.multi = profile is not None and profile.multi
         self.layout_path = layout_path  # the viewer's command passes it on
-        self.interval = interval
         self.viewer = profile is not None and profile.viewer
 
     def _provider(self, name: str | None) -> Provider:
@@ -1479,7 +1496,8 @@ class TmuxBridge:
 
     def _viewer_command(self) -> str:
         return viewer_command(self.state_path, self.interval, self.layout_path, self.provider,
-                              self.tmux.socket, self.profile, idle_cap=self.idle_cap)
+                              self.tmux.socket, self.profile, idle_cap=self.pane_idle_cap,
+                              provider_given=self.provider_given)
 
     def keep_centre(self) -> bool:
         """Viewer desks: put the viewer back when the centre pane has gone. True when it did; a no-op otherwise."""
