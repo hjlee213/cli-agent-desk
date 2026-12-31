@@ -92,7 +92,9 @@ class Provider(Protocol):
     def live_stamp(self) -> object | None:
         """Cheap value that moves when a live run state may have changed; None when there is no such signal."""
         return None
-    def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]: ...
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False,
+                        max_messages: int | None = 30) -> tuple[list[TranscriptMessage], ContextStats]: ...  # None: every message
+    def transcript_path(self, conv_id: str) -> Path | None: ...  # the transcript file searched for text; None when there is none
     def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None: ...
     def load_quota(self) -> QuotaInfo | None: ...
     def new_argv(self, session_id: str | None) -> list[str]: ...  # full argv (starts with ``command``) for a new session

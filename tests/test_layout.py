@@ -14,7 +14,9 @@ from cli_agent_desk.data import ALL_WORKSPACES, ContextStats, QuotaInfo, Transcr
 from cli_agent_desk.providers.agy import AGY_LABELS  # noqa: E402
 from cli_agent_desk.providers.claude import CLAUDE_LABELS  # noqa: E402
 from cli_agent_desk.ui import (  # noqa: E402
+    BUTTON_ROW,
     ViewState,
+    _list_header_rows,
     compute_geometry,
     display_width,
     hit_test,
@@ -59,6 +61,11 @@ def state(**overrides) -> ViewState:
     return ViewState(**base)
 
 
+def screen_row(state: ViewState, local_row: int, rows: int = 35) -> int:
+    """Screen row of a row inside the list panel in a full-screen frame, where the panel starts under the top bar."""
+    return compute_geometry(state, 120, rows).body_y + local_row
+
+
 def assert_fits(test: unittest.TestCase, frame: str, cols: int, rows: int) -> None:
     lines = frame.split("\n")
     test.assertLessEqual(len(lines), rows, f"{cols}x{rows}: {len(lines)} lines")
@@ -99,7 +106,7 @@ class HitTestTests(unittest.TestCase):
 
     def test_column_hits_and_separators(self) -> None:
         s = state()
-        self.assertEqual(hit_test(s, 120, 35, 0, 1).kind, "button")
+        self.assertEqual(hit_test(s, 120, 35, 0, screen_row(s, BUTTON_ROW)).kind, "button")
         self.assertEqual(hit_test(s, 120, 35, 33, 5).kind, "outside")  # separator column
         self.assertEqual(hit_test(s, 120, 35, 40, 5).kind, "center")
         self.assertEqual(hit_test(s, 120, 35, 100, 5).kind, "right")
@@ -108,11 +115,12 @@ class HitTestTests(unittest.TestCase):
     def test_list_items_map_through_offset_and_two_row_items(self) -> None:
         s = state()
         s.list_offset = 0
-        self.assertEqual(hit_test(s, 120, 35, 2, 3).kind, "list_header")  # row index 2 is the separator
-        item0 = hit_test(s, 120, 35, 2, 4)  # first item row -> item 0 ("+ New Conversation")
+        header = _list_header_rows(s)
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, header - 1)).kind, "list_header")  # the rule is the last header row
+        item0 = hit_test(s, 120, 35, 2, screen_row(s, header))  # first item row -> item 0 ("+ New Conversation")
         self.assertEqual((item0.kind, item0.index), ("item", 0))
-        self.assertEqual(hit_test(s, 120, 35, 2, 5).index, 0)  # item 0 spans two rows
-        item1 = hit_test(s, 120, 35, 2, 6)  # next item starts two rows lower
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, header + 1)).index, 0)  # item 0 spans two rows
+        item1 = hit_test(s, 120, 35, 2, screen_row(s, header + 2))  # next item starts two rows lower
         self.assertEqual((item1.kind, item1.index), ("item", 1))
         far = hit_test(s, 120, 35, 2, 30)
         self.assertEqual(far.kind, "list_blank")
@@ -121,28 +129,29 @@ class HitTestTests(unittest.TestCase):
         s = state(selected=3)
         render_screen(s, 120, 35)  # sets list_offset so item 3 is visible
         offset = s.list_offset
-        target_row = 1 + 3 + 2 * (3 - offset)
+        target_row = screen_row(s, _list_header_rows(s) + 2 * (3 - offset))
         hit = hit_test(s, 120, 35, 2, target_row)
         self.assertEqual((hit.kind, hit.index), ("item", 3))
 
     def test_pane_hits_use_pane_coordinates(self) -> None:
         s = state()
-        self.assertEqual(hit_test(s, 28, 24, 3, 0, pane="left").kind, "button")
-        self.assertEqual(hit_test(s, 28, 24, 3, 4, pane="left").kind, "item")
+        self.assertEqual(hit_test(s, 28, 24, 3, BUTTON_ROW, pane="left").kind, "button")
+        self.assertEqual(hit_test(s, 28, 24, 3, _list_header_rows(s), pane="left").kind, "item")
         self.assertEqual(hit_test(s, 28, 24, 3, 1, pane="right").kind, "right_refresh")
         self.assertEqual(hit_test(s, 28, 24, 3, 5, pane="right").kind, "right")
 
     def test_dropdown_hits(self) -> None:
         s = state(dropdown_open=True, dropdown_cursor=1)
         render_screen(s, 120, 35)
-        self.assertEqual(hit_test(s, 120, 35, 2, 1).kind, "button")  # the button row toggles
-        self.assertEqual(hit_test(s, 120, 35, 2, 2).kind, "dropdown_edge")  # top border
-        option = hit_test(s, 120, 35, 2, 3)
-        self.assertEqual((option.kind, option.index), ("dropdown", 0))
-        option = hit_test(s, 120, 35, 2, 5)
-        self.assertEqual((option.kind, option.index), ("dropdown", 2))
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW)).kind, "button")  # the button row toggles
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 1)).kind, "dropdown_edge")  # top border
+        # Rows from B+2: the full-path toggle, ALL, one, two, three, add; the bottom border is B+8.
+        for offset, index in [(2, 0), (3, 1), (4, 2), (5, 3)]:
+            option = hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + offset))
+            self.assertEqual((option.kind, option.index), ("dropdown", index))
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 8)).kind, "dropdown_edge")
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 9)).kind, "list_header")  # the rule: the list is below the box
         self.assertEqual(hit_test(s, 120, 35, 40, 3).kind, "center")  # hits go to the centre while open
-        self.assertEqual(hit_test(s, 120, 35, 2, 20).kind, "outside")  # below the box
 
 
 class DropdownRenderTests(unittest.TestCase):
@@ -160,11 +169,12 @@ class DropdownRenderTests(unittest.TestCase):
 
     def test_dropdown_scrolls_when_many_workspaces(self) -> None:
         many = [ALL_WORKSPACES] + [f"/w/proj{i:02d}" for i in range(30)]
-        s = state(workspaces=many, dropdown_open=True, dropdown_cursor=25)
+        s = state(workspaces=many, dropdown_open=True, dropdown_cursor=26)
         render_screen(s, 120, 20)
         self.assertGreater(s.dropdown_offset, 0)
-        self.assertLessEqual(s.dropdown_offset, 25)
-        self.assertIn("proj24", strip_ansi(render_screen(s, 120, 20)))  # index 25 is proj24 (ALL is index 0)
+        self.assertLessEqual(s.dropdown_offset, 26)
+        # Row 0 is the full-path toggle, 1 is ALL, so index 26 is proj24.
+        self.assertIn("proj24", strip_ansi(render_screen(s, 120, 20)))
 
     def test_dropdown_fits_narrow_and_small_frames(self) -> None:
         s = state(dropdown_open=True, dropdown_cursor=1)

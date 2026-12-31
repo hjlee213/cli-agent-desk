@@ -353,24 +353,26 @@ class SettingsButtonTests(unittest.TestCase):
 
     def test_the_left_pane_header_shows_the_pill_before_the_collapse_pill(self) -> None:
         frame = ui.strip_ansi(ui.render_pane("left", self.state(), 30, 6)).split("\n")
-        self.assertEqual(frame[0], "Workspace: one [▼]    [Set][«]")
+        self.assertEqual(frame[0], "desk-cli".ljust(22) + "[Set][«]")  # the title row carries both pills
+        self.assertEqual(frame[ui.BUTTON_ROW].rstrip(), "Workspace: one [▼]")
 
     def test_a_click_on_the_pill_opens_settings_and_the_collapse_pill_still_collapses(self) -> None:
         state = self.state()
         hits = [ui.hit_test(state, 30, 6, x, 0, pane="left").kind for x in range(30)]
         self.assertEqual(hits[22:27], ["settings"] * 5)
         self.assertEqual(hits[27:30], ["collapse_left"] * 3)
-        self.assertEqual(hits[0], "button")
+        self.assertEqual(hits[0], "list_header")  # the title row, left of the pills
+        self.assertEqual(ui.hit_test(state, 30, 6, 0, ui.BUTTON_ROW, pane="left").kind, "button")
 
     def test_the_pill_is_left_out_when_the_pane_is_too_narrow_for_it(self) -> None:
         state = self.state()
         frame = ui.strip_ansi(ui.render_pane("left", state, 12, 6)).split("\n")
-        self.assertEqual(frame[0], "Workspac…[«]")
+        self.assertEqual(frame[0], "desk-cli [«]")
         self.assertNotIn("settings", [ui.hit_test(state, 12, 6, x, 0, pane="left").kind for x in range(12)])
 
-    def test_the_provider_chips_on_the_second_row_are_not_affected(self) -> None:
+    def test_the_agents_row_under_the_button_is_not_affected(self) -> None:
         state = self.state()
-        self.assertEqual(ui.hit_test(state, 30, 6, 25, 1, pane="left").kind, "provider_filter")
+        self.assertEqual(ui.hit_test(state, 30, 6, 7, ui.AGENTS_ROW, pane="left"), ui.Hit("agents"))
 
     def test_the_bottom_pane_puts_the_pill_before_its_collapse_pill(self) -> None:
         state = self.state(layout=desk_mod.LAYOUT_BOTTOM)

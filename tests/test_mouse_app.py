@@ -22,7 +22,7 @@ from cli_agent_desk.active_state import ActiveState, read_active_state, write_ac
 from cli_agent_desk.app import App  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES, ConversationSummary  # noqa: E402
 from cli_agent_desk.keys import MOUSE_OFF, MOUSE_ON, MouseEvent  # noqa: E402
-from cli_agent_desk.ui import ViewState, render_pane, render_screen  # noqa: E402
+from cli_agent_desk.ui import BUTTON_ROW, ViewState, _list_header_rows, compute_geometry, render_pane, render_screen  # noqa: E402
 from helpers import RUNNING, conv  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
@@ -87,10 +87,17 @@ class Harness(unittest.TestCase):
     def wheel(self, x: int, y: int, up: bool) -> None:
         self.app._handle_mouse(MouseEvent(64 if up else 65, x + 1, y + 1, True))
 
+    def list_top(self) -> int:
+        """Screen row where the list panel starts: under the top bar in the standalone screen."""
+        return 1 if self.mode == "standalone" else 0
+
+    def button_y(self) -> int:
+        """Screen row of the workspace button."""
+        return self.list_top() + BUTTON_ROW
+
     def item_y(self, index: int) -> int:
         self.render()
-        top = 1 if self.mode == "standalone" else 0
-        return top + 3 + 2 * (index - self.app.state.list_offset)
+        return self.list_top() + _list_header_rows(self.app.state) + 2 * (index - self.app.state.list_offset)
 
 
 class StandaloneMouseTests(Harness):
@@ -152,7 +159,8 @@ class StandaloneMouseTests(Harness):
             self.wheel(2, 10, up=False)
         self.render()
         end = self.app.state.list_offset
-        self.assertEqual(end, 31 - (ROWS - 1 - 3) // 2)  # New + 30 items, as many rows as fit
+        room = compute_geometry(self.app.state, COLS, ROWS).body_h - _list_header_rows(self.app.state)
+        self.assertEqual(end, 31 - room // 2)  # New + 30 items, two rows each, as many as fit under the header
         self.assertEqual(self.app.state.selected, 0)
         self.app._handle_key("j")
         self.render()
@@ -177,21 +185,21 @@ class StandaloneMouseTests(Harness):
 class DropdownTests(Harness):
     def open_by_click(self) -> None:
         self.render()
-        self.click(2, 1)  # the Workspace button row
+        self.click(2, self.button_y())  # the Workspace button row
 
     def test_button_click_opens_and_second_click_closes(self) -> None:
         self.open_by_click()
         self.assertTrue(self.app.state.dropdown_open)
-        self.assertEqual(self.app.state.dropdown_cursor, 0)
+        self.assertEqual(self.app.state.dropdown_cursor, 1)  # the current workspace (ALL), not the full-path toggle at 0
         self.render()
-        self.click(2, 1)
+        self.click(2, self.button_y())
         self.assertFalse(self.app.state.dropdown_open)
 
     def test_clicking_an_option_applies_the_workspace_and_closes(self) -> None:
         self.open_by_click()
         self.render()
-        # Button row is y=1, top edge y=2, then options from y=3: the second option is y=4 ("/w/one").
-        self.click(2, 4)
+        # Button row is B, top edge B+1, then the rows from B+2: the full-path toggle, ALL, then "/w/one" at B+4.
+        self.click(2, self.button_y() + 4)
         self.assertFalse(self.app.state.dropdown_open)
         self.assertEqual(self.app.state.workspace, "/w/one")
         self.assertEqual(self.app.state.selected, 0)
@@ -206,8 +214,8 @@ class DropdownTests(Harness):
     def test_wheel_scrolls_the_dropdown_cursor(self) -> None:
         self.open_by_click()
         self.render()
-        self.wheel(2, 3, up=False)
-        self.assertEqual(self.app.state.dropdown_cursor, 1)
+        self.wheel(2, self.button_y() + 3, up=False)  # over the ALL row: the box moves one entry down
+        self.assertEqual(self.app.state.dropdown_cursor, 2)  # from ALL (1) to "/w/one"
         self.assertTrue(self.app.state.dropdown_open)
 
     def test_keyboard_navigation_apply_and_cancel(self) -> None:
@@ -215,7 +223,7 @@ class DropdownTests(Harness):
         self.assertTrue(self.app.state.dropdown_open)
         self.app._handle_key("j")
         self.app._handle_key("j")
-        self.assertEqual(self.app.state.dropdown_cursor, 2)
+        self.assertEqual(self.app.state.dropdown_cursor, 3)  # ALL (1), "/w/one" (2), "/w/two" (3)
         self.app._handle_key("k")
         self.app._handle_key("\r")
         self.assertFalse(self.app.state.dropdown_open)
@@ -301,9 +309,9 @@ class LeftPaneTests(Harness):
 
     def test_left_pane_clicks_use_pane_coordinates(self) -> None:
         self.app.state.selected = 0
-        self.app._handle_mouse(MouseEvent(0, 3, 1, True))  # row 0 of the pane = workspace button
+        self.app._handle_mouse(MouseEvent(0, 3, 1 + BUTTON_ROW, True))  # the pane's button row (its title row is above)
         self.assertTrue(self.app.state.dropdown_open)
-        self.app._handle_mouse(MouseEvent(0, 3, 1, True))
+        self.app._handle_mouse(MouseEvent(0, 3, 1 + BUTTON_ROW, True))
         self.assertFalse(self.app.state.dropdown_open)
 
     def test_bridge_failure_is_reported_not_raised(self) -> None:

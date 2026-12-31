@@ -523,7 +523,7 @@ class BackgroundAndPinnedMarkerTests(unittest.TestCase):
     def test_the_first_two_columns_of_a_title_line_are_the_marker_hit_zone_when_pinning(self) -> None:
         state = self.state(pinning=True)
         index = ui_mod.visible_items(state).index(self.items()[1])  # the "Open" conversation; index 0 is the New row
-        title_y = 3 + 2 * index  # header rows are 0-2, each conversation takes two rows
+        title_y = ui_mod._list_header_rows(state) + 2 * index  # each conversation takes two rows, after the header
         self.assertEqual(ui_mod.hit_test(state, 40, 30, 0, title_y, pane="left"), ui_mod.Hit("item_marker", index))
         self.assertEqual(ui_mod.hit_test(state, 40, 30, 1, title_y, pane="left"), ui_mod.Hit("item_marker", index))
         self.assertEqual(ui_mod.hit_test(state, 40, 30, 2, title_y, pane="left"), ui_mod.Hit("item", index))
@@ -531,11 +531,12 @@ class BackgroundAndPinnedMarkerTests(unittest.TestCase):
 
     def test_the_marker_is_a_plain_item_click_when_the_desk_cannot_pin(self) -> None:
         index = ui_mod.visible_items(self.state()).index(self.items()[1])
-        self.assertEqual(ui_mod.hit_test(self.state(), 40, 30, 0, 3 + 2 * index, pane="left"), ui_mod.Hit("item", index))
+        header = ui_mod._list_header_rows(self.state())
+        self.assertEqual(ui_mod.hit_test(self.state(), 40, 30, 0, header + 2 * index, pane="left"), ui_mod.Hit("item", index))
         pinning = self.state(pinning=True)
-        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, 3, pane="left"), ui_mod.Hit("item", 0))  # the New row has no pin
-        standalone_y = 4 + 2 * index  # the standalone screen has a top bar above the list
-        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, standalone_y, pane=None), ui_mod.Hit("item", index))
+        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, header, pane="left"), ui_mod.Hit("item", 0))  # the New row has no pin
+        body_y = ui_mod.compute_geometry(pinning, 40, 30).body_y  # the standalone screen has a top bar above the list
+        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, body_y + header + 2 * index, pane=None), ui_mod.Hit("item", index))
 
     def test_the_footer_names_the_pin_key_only_in_the_sidebar_of_a_pinning_desk(self) -> None:
         self.assertIn("P Pin", strip_ansi(render_pane("left", self.state(pinning=True), 120, 16)))

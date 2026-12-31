@@ -123,19 +123,19 @@ class MergeAndFilterTests(unittest.TestCase):
 
     def test_provider_filter_combines_with_workspace_and_search(self) -> None:
         merged = merge_conversations([self.claude, self.agy])
-        self.assertEqual(len(filter_conversations(merged, provider="")), 4)
-        self.assertEqual([c.conversation_id for c in filter_conversations(merged, provider="agy")], ["a-mid", "a-none"])
-        self.assertEqual([c.conversation_id for c in filter_conversations(merged, "/w/two", provider="claude")], ["c-old"])
-        self.assertEqual([c.conversation_id for c in filter_conversations(merged, ALL_WORKSPACES, "preview a-", "agy")],
+        self.assertEqual(len(filter_conversations(merged, providers=())), 4)
+        self.assertEqual([c.conversation_id for c in filter_conversations(merged, providers=("agy",))], ["a-mid", "a-none"])
+        self.assertEqual([c.conversation_id for c in filter_conversations(merged, "/w/two", providers=("claude",))], ["c-old"])
+        self.assertEqual([c.conversation_id for c in filter_conversations(merged, ALL_WORKSPACES, "preview a-", ("agy",))],
                          ["a-mid", "a-none"])
 
     def test_a_record_without_a_provider_is_kept_by_every_filter(self) -> None:
         legacy = conv("legacy", "", T0)
-        self.assertEqual([c.conversation_id for c in filter_conversations([legacy], provider="agy")], ["legacy"])
+        self.assertEqual([c.conversation_id for c in filter_conversations([legacy], providers=("agy",))], ["legacy"])
 
     def test_view_state_lists_only_the_filtered_provider_after_the_new_row(self) -> None:
         state = ViewState(conversations=merge_conversations([self.claude, self.agy]),
-                          desk_providers=("agy", "claude"), provider_filter="claude")
+                          desk_providers=("agy", "claude"), provider_filter=("claude",))
         items = visible_items(state)
         self.assertIsNone(items[0])
         self.assertEqual([item.conversation_id for item in items[1:]], ["c-new", "c-old"])
@@ -373,7 +373,7 @@ class QuotaAndLabelsTests(unittest.TestCase):
 
 
 class DeskCliRenderTests(unittest.TestCase):
-    def state(self, providers: tuple[str, ...] = ("agy", "claude"), provider_filter: str = "") -> ViewState:
+    def state(self, providers: tuple[str, ...] = ("agy", "claude"), provider_filter: tuple[str, ...] = ()) -> ViewState:
         labels = get_provider("claude").labels
         return ViewState(
             conversations=merge_conversations([[conv("c1", "claude", T0, title="Claude talk")],
@@ -392,18 +392,21 @@ class DeskCliRenderTests(unittest.TestCase):
         self.assertIn("\x1b[1;38;5;39m⋂", text)  # agy's glyph is blue, Claude's is the orange accent
         self.assertIn("38;5;173m✻", text)  # the selected row adds reverse video to the same colour
 
-    def test_provider_chips_hit_test_to_the_filter(self) -> None:
-        state = self.state()
-        _segs, spans = ui_mod._provider_row(state, 40, "all workspaces")
-        self.assertEqual([index for _s, _e, index in spans], [0, 1, 2])  # All, agy, claude
-        start, _end, _index = spans[2]
-        hit = ui_mod.hit_test(state, 40, 16, start, 1, pane="left")
-        self.assertEqual((hit.kind, hit.index), ("provider_filter", 2))
+    def test_the_agents_row_shows_all_or_the_picked_glyphs_and_opens_the_dropdown(self) -> None:
+        plain = ui_mod.strip_ansi(render_pane("left", self.state(), 40, 16))
+        self.assertIn("Agents: All [▼]", plain)
+        picked = self.state(provider_filter=("claude",))
+        self.assertIn("Agents: ✻ [▼]", ui_mod.strip_ansi(render_pane("left", picked, 40, 16)))
+        self.assertIn("38;5;173m✻", render_pane("left", picked, 40, 16))  # the glyph keeps its provider colour
+        both = self.state(provider_filter=("agy", "claude"))  # every provider picked reads as All
+        self.assertIn("Agents: All [▼]", ui_mod.strip_ansi(render_pane("left", both, 40, 16)))
+        hit = ui_mod.hit_test(picked, 40, 16, 3, ui_mod.AGENTS_ROW, pane="left")
+        self.assertEqual(hit.kind, "agents")
 
     def test_footer_names_the_filter_key_only_for_a_multi_provider_desk(self) -> None:
-        self.assertIn("f Provider", render_pane("left", self.state(), 120, 16))
+        self.assertIn("f Agents", render_pane("left", self.state(), 120, 16))
         single = self.state(providers=())
-        self.assertNotIn("Provider", render_pane("left", single, 120, 16))
+        self.assertNotIn("Agents", render_pane("left", single, 120, 16))
 
     def test_single_provider_list_keeps_the_original_rows(self) -> None:
         text = render_pane("left", self.state(providers=()), 40, 16)
@@ -411,21 +414,22 @@ class DeskCliRenderTests(unittest.TestCase):
         self.assertNotIn("⋂", text)
         self.assertNotIn("All", text)
 
-    def test_f_key_cycles_the_filter_and_is_inert_for_one_provider(self) -> None:
+    def test_f_key_opens_the_agents_dropdown_and_is_inert_for_one_provider(self) -> None:
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         app = App(interval=15.0, fd=slave)
         app.state = self.state()
-        seen = []
-        for _ in range(3):
-            app._handle_key("f")
-            seen.append(app.state.provider_filter)
-        self.assertEqual(seen, ["agy", "claude", ""])
+        app._handle_key("f")
+        self.assertTrue(app.state.dropdown_open)
+        self.assertEqual(app.state.dropdown_mode, "agents")
+        app._handle_key("f")  # f closes it again
+        self.assertFalse(app.state.dropdown_open)
         single = App(interval=15.0, fd=slave)
         single.state = self.state(providers=())
         single._handle_key("f")
-        self.assertEqual(single.state.provider_filter, "")
+        self.assertFalse(single.state.dropdown_open)
+        self.assertEqual(single.state.provider_filter, ())
 
 
 class RacingAgent(FakeAgent):
@@ -753,14 +757,15 @@ class NewRowSelectorRenderTests(unittest.TestCase):
 
     def test_the_selector_is_clickable_and_the_rest_of_the_row_is_the_item(self) -> None:
         state = self.state()
-        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 3, pane="left").kind, "new_provider_cycle")
-        self.assertEqual(ui_mod.hit_test(state, 36, 12, 2, 3, pane="left"), ui_mod.Hit("item", 0))
-        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 4, pane="left"), ui_mod.Hit("item", 0))  # the meta line is not the selector
+        new_row = ui_mod._list_header_rows(state)  # the New row's first line follows the header
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, new_row, pane="left").kind, "new_provider_cycle")
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 2, new_row, pane="left"), ui_mod.Hit("item", 0))
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, new_row + 1, pane="left"), ui_mod.Hit("item", 0))  # the meta line is not the selector
 
     def test_a_single_provider_desk_has_no_selector(self) -> None:
         state = self.state(providers=())
         self.assertNotIn("▾", render_pane("left", state, 36, 12))
-        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, 3, pane="left"), ui_mod.Hit("item", 0))
+        self.assertEqual(ui_mod.hit_test(state, 36, 12, 34, ui_mod._list_header_rows(state), pane="left"), ui_mod.Hit("item", 0))
 
     def test_the_footer_names_the_rotate_key_only_for_a_multi_provider_desk(self) -> None:
         self.assertIn("N Next provider", render_pane("left", self.state(), 120, 16))
@@ -820,7 +825,8 @@ class CycleNewProviderTests(unittest.TestCase):
 
     def test_a_click_on_the_selector_rotates_and_starts_nothing(self) -> None:
         app = self.app("left")
-        app._handle_mouse(MouseEvent(0, 35, 4, True))  # the selector, first line of the New row
+        new_row = ui_mod._list_header_rows(app.state) + 1  # 1-based screen row of the New row's first line
+        app._handle_mouse(MouseEvent(0, 35, new_row, True))  # the selector
         self.assertEqual(app.state.new_provider, "claude")
         self.assertEqual(read_config(self.config_dir), {"default_provider": "claude"})
         self.assertEqual(self.bridge.calls, [])
@@ -830,7 +836,7 @@ class CycleNewProviderTests(unittest.TestCase):
         app._handle_key("N")  # now claude
         app._handle_key("\r")
         self.assertEqual(self.bridge.calls[-1], (None, "claude"))
-        app._handle_mouse(MouseEvent(0, 3, 4, True))  # the title: a single click starts it in the sidebar
+        app._handle_mouse(MouseEvent(0, 3, ui_mod._list_header_rows(app.state) + 1, True))  # the title: a single click starts it in the sidebar
         self.assertEqual(self.bridge.calls[-1], (None, "claude"))
         self.assertEqual(len(self.bridge.calls), 2)
 
@@ -999,9 +1005,9 @@ class PinAppTests(unittest.TestCase):
         return app
 
     def title_y(self, app: App, title: str) -> int:
-        """Screen row of a conversation's title line in the sidebar (the header takes three rows)."""
+        """Screen row of a conversation's title line in the sidebar, under the list header."""
         target = next(each for each in app.state.conversations if each.title == title)
-        return 3 + 2 * ui_mod.visible_items(app.state).index(target)
+        return ui_mod._list_header_rows(app.state) + 2 * ui_mod.visible_items(app.state).index(target)
 
     def select(self, app: App, title: str) -> None:
         app.state.selected = ui_mod.visible_items(app.state).index(next(each for each in app.state.conversations if each.title == title))
@@ -1115,7 +1121,7 @@ class PinAppTests(unittest.TestCase):
 
     def test_the_new_row_marker_still_starts_a_session(self) -> None:
         app = self.app()
-        app._handle_mouse(MouseEvent(0, 1, 4, True))  # the New row's title line
+        app._handle_mouse(MouseEvent(0, 1, ui_mod._list_header_rows(app.state) + 1, True))  # the New row's title line
         self.assertEqual(self.bridge.calls[-1][0], None)
         self.assertEqual(self.pinned(), frozenset())
 

@@ -19,6 +19,7 @@ from cli_agent_desk.app import App  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES  # noqa: E402
 from cli_agent_desk.keys import incomplete_tail, tokenize_keys  # noqa: E402
 from cli_agent_desk.ui import (  # noqa: E402
+    BUTTON_ROW,
     ViewState,
     compute_geometry,
     display_width,
@@ -130,8 +131,9 @@ class PillHitTests(unittest.TestCase):
         width = 32
         self.assertEqual(hit_test(s, width, 30, width - 1, 0, pane="left").kind, "collapse_left")
         self.assertEqual(hit_test(s, width, 30, width - 3, 0, pane="left").kind, "collapse_left")
-        self.assertEqual(hit_test(s, width, 30, 0, 0, pane="left").kind, "button")
-        self.assertEqual(hit_test(s, width, 30, width - 4, 0, pane="left").kind, "button")
+        self.assertEqual(hit_test(s, width, 30, 0, 0, pane="left").kind, "list_header")  # the title row, left of the pill
+        self.assertEqual(hit_test(s, width, 30, width - 4, 0, pane="left").kind, "list_header")
+        self.assertEqual(hit_test(s, width, 30, 0, BUTTON_ROW, pane="left").kind, "button")
 
     def test_right_pane_header_pill_and_refresh_row(self) -> None:
         s = state()
@@ -151,7 +153,7 @@ class PillHitTests(unittest.TestCase):
     def test_very_narrow_pane_drops_the_pill_but_still_fits(self) -> None:
         frame = render_pane("left", state(), 5, 6)
         self.assertEqual(len(frame.split("\n")), 6)
-        self.assertEqual(hit_test(state(), 5, 6, 4, 0, pane="left").kind, "button")
+        self.assertEqual(hit_test(state(), 5, 6, 4, BUTTON_ROW, pane="left").kind, "button")
 
 
 class AppStandaloneTests(unittest.TestCase):

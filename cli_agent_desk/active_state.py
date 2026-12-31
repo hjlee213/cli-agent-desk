@@ -35,6 +35,7 @@ class ActiveState:
     launched_at: str = ""
     known_ids: tuple[str, ...] = field(default_factory=tuple)
     provider: str | None = None  # provider of ``conversation_id``; desk-cli always writes it, older files may omit it
+    query: str = ""  # body-search query the viewer shows the matching part for; "" (and absent from the file) for none
 
 
 def now_iso() -> str:
@@ -59,6 +60,7 @@ def read_active_state(path: Path = DEFAULT_STATE_PATH) -> ActiveState | None:
         launched_at=data["launched_at"] if isinstance(data.get("launched_at"), str) else "",
         known_ids=tuple(item for item in known if isinstance(item, str)) if isinstance(known, list) else (),
         provider=prov if isinstance(prov, str) and prov else None,
+        query=data["query"] if isinstance(data.get("query"), str) else "",
     )
 
 
@@ -68,4 +70,6 @@ def write_active_state(state: ActiveState, path: Path = DEFAULT_STATE_PATH) -> N
     payload["known_ids"] = list(state.known_ids)
     if state.provider is None:
         del payload["provider"]  # a record made without a provider stays in the old format
+    if not state.query:
+        del payload["query"]  # a file without a search reads and looks exactly as before
     atomic_write_json(Path(path), payload, prefix=".active-", replace_fn=os.replace)

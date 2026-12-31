@@ -135,6 +135,7 @@ class DeskSettings:
     idle_cap: int | None = None  # parked idle conversations kept, 0 or more
     default_provider: str | None = None  # provider for new sessions; ``read_default_provider`` checks it is installed
     pin_lifetime: str | None = None  # PIN_LIFETIMES: how long a conversation pinned from now on stays pinned
+    show_full_path: bool | None = None  # the workspace dropdown shows each workspace's full path under its name
 
 
 def read_config(config_dir: Path) -> dict[str, object]:
@@ -158,7 +159,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
     """The saved desk-cli settings. A wrong value reads as missing, so the caller falls back to its default."""
     data = read_config(config_dir)
     layout, accent, provider = data.get("layout"), data.get("accent"), data.get("default_provider")
-    mascot, lifetime = data.get("mascot"), data.get("pin_lifetime")
+    mascot, lifetime, full_path = data.get("mascot"), data.get("pin_lifetime"), data.get("show_full_path")
     return DeskSettings(
         layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
         interval=_number(data, "interval", 1),
@@ -168,6 +169,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         idle_cap=_number(data, "idle_cap", 0, integer=True),
         default_provider=provider if isinstance(provider, str) else None,
         pin_lifetime=lifetime if isinstance(lifetime, str) and lifetime in PIN_LIFETIMES else None,
+        show_full_path=full_path if isinstance(full_path, bool) else None,
     )
 
 
@@ -178,6 +180,13 @@ def read_default_provider(config_dir: Path, installed: Sequence[str]) -> str | N
     """
     name = read_settings(config_dir).default_provider
     return name if name in installed else None
+
+
+def read_provider_filter(config_dir: Path, installed: Sequence[str]) -> tuple[str, ...]:
+    """The providers picked in the Agents filter that are in ``installed``, in that order. Unknown names are dropped."""
+    saved = read_config(config_dir).get("provider_filter")
+    picked = [name for name in saved if isinstance(name, str)] if isinstance(saved, list) else []
+    return tuple(name for name in installed if name in picked)
 
 
 def write_config(config_dir: Path, changes: Mapping[str, object]) -> Path | None:

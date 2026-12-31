@@ -62,6 +62,31 @@ def workspace_label(path: str) -> str:
     return Path(path).name or path
 
 
+def _parent_tail(path: str, depth: int) -> str:
+    """The last ``depth`` parent folders of ``path`` joined by ``/``; the root when there are none."""
+    anchor = Path(path).anchor
+    parents = [part for part in Path(path).parent.parts if part != anchor]
+    return "/".join(parents[-depth:]) or anchor
+
+
+def workspace_labels(paths: Iterable[str]) -> dict[str, str]:
+    """Label of each workspace path: its folder name. Paths that share a name get their parent folders added
+    (``app (work)``), as many as it takes for the labels to differ (``app (a/work)``)."""
+    groups: dict[str, list[str]] = {}
+    for path in set(paths):
+        if path and path != ALL_WORKSPACES:
+            groups.setdefault(Path(path).name or path, []).append(path)
+    labels: dict[str, str] = {}
+    for name, group in groups.items():
+        depth = 0  # parent folders added to the name; the full parent path always tells two different folders apart
+        tails = {path: name for path in group}
+        while len(set(tails.values())) < len(group):
+            depth += 1
+            tails = {path: f"{name} ({_parent_tail(path, depth)})" for path in group}
+        labels.update(tails)
+    return labels
+
+
 def discover_workspaces(
     conversations: list[ConversationSummary],
     project_root: Path = PROJECT_ROOT,
@@ -110,19 +135,24 @@ def filter_conversations(
     conversations: list[ConversationSummary],
     workspace: str = ALL_WORKSPACES,
     query: str = "",
-    provider: str = "",
+    providers: Collection[str] = (),
+    body_matches: Collection[tuple[str, str]] = (),
 ) -> list[ConversationSummary]:
-    """Conversations in ``workspace`` (ALL for every one) whose text holds ``query``, of ``provider`` ("" for all providers)."""
+    """Conversations in ``workspace`` (ALL for every one) whose text holds ``query``, of one of ``providers`` (() for all).
+
+    ``body_matches`` holds (provider, id) pairs whose messages matched a body search; they count even when the title,
+    preview and folder do not.
+    """
     needle = query.strip().casefold()
     matches = []
     for conv in conversations:
-        if provider and conv.provider and conv.provider != provider:
+        if providers and conv.provider and conv.provider not in providers:
             continue
         if workspace != ALL_WORKSPACES and conv.workspace_path != workspace:
             continue
         if needle:
             haystack = " ".join((conv.title, conv.preview, conv.workspace_path)).casefold()
-            if needle not in haystack:
+            if needle not in haystack and (conv.provider, conv.conversation_id) not in body_matches:
                 continue
         matches.append(conv)
     return matches

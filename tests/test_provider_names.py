@@ -83,8 +83,11 @@ class FakeProvider:
     def live_stamp(self):
         return None
 
-    def load_transcript(self, conv_id: str, *, stats_only: bool = False):
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False, max_messages=30):
         return [], ContextStats(conversation_id=conv_id)
+
+    def transcript_path(self, conv_id: str):
+        return None
 
     def transcript_stamp(self, conv_id: str):
         return None

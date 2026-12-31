@@ -649,10 +649,10 @@ def load_transcript(
     conv_id: str,
     claude_dir: Path,
     *,
-    max_messages: int = 30,
+    max_messages: int | None = 30,
     stats_only: bool = False,
 ) -> tuple[list[TranscriptMessage], ContextStats]:
-    """The last ``max_messages`` messages plus context stats for one session.
+    """The last ``max_messages`` messages (all of them when None) plus context stats for one session.
 
     ``stats_only`` builds no messages and reads only the tail of the log. It falls back to a full
     read when the tail holds no assistant usage line. In tail mode ``turn_count`` only counts the
@@ -670,7 +670,7 @@ def load_transcript(
     if stats_only:
         return [], stats
     messages = _build_messages(scan)
-    return messages[len(messages) - max(0, max_messages):], stats
+    return (messages if max_messages is None else messages[len(messages) - max(0, max_messages):]), stats
 
 
 def transcript_stamp(claude_dir: Path, conv_id: str) -> tuple[int, int] | None:
@@ -778,9 +778,12 @@ class ClaudeProvider:
         return live_stamp(self.claude_dir)
 
     def load_transcript(
-        self, conv_id: str, *, stats_only: bool = False
+        self, conv_id: str, *, stats_only: bool = False, max_messages: int | None = 30
     ) -> tuple[list[TranscriptMessage], ContextStats]:
-        return load_transcript(conv_id, self.claude_dir, stats_only=stats_only)
+        return load_transcript(conv_id, self.claude_dir, stats_only=stats_only, max_messages=max_messages)
+
+    def transcript_path(self, conv_id: str) -> Path | None:
+        return find_session_file(self.claude_dir, conv_id)
 
     def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None:
         return transcript_stamp(self.claude_dir, conv_id)

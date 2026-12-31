@@ -27,6 +27,7 @@ import tty
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from subprocess import DEVNULL
 from typing import Callable, Protocol
@@ -59,8 +60,10 @@ from .desk import (
     PIN_LIFETIME_RUNNING,
     DeskProfile,
     desk_labels,
+    read_provider_filter,
     read_settings,
     resolve_default_provider,
+    write_config,
     write_default_provider,
 )
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, VIEW_DELAY_SECONDS, MouseEvent, incomplete_tail, tokenize_keys
@@ -68,6 +71,7 @@ from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .pins import flip_pin, load_pins, pins_path
 from .providers import Provider, get_provider
 from .providers.base import new_session_id
+from .search import BodySearch, Source, find_match
 from .tmux_launcher import (
     IDLE_CAP,
     IDLE_TTL_MINUTES,
@@ -96,9 +100,11 @@ from .ui import (
     render_pane,
     render_screen,
     selected_item,
+    selected_providers,
     target_workspace,
     three_column_widths,
     visible_items,
+    workspace_names,
 )
 from .workspace_store import (
     WorkspacePrefs,
@@ -120,6 +126,7 @@ REFRESH_SECONDS = 60.0
 SETTINGS_POPUP_SIZE = (40, 12)  # columns and rows of the settings popup (see _open_settings)
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
+SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
 CENTRE_CHECK_SECONDS = 1.0  # how often the sidebar of a viewer desk checks that the centre pane is still there
 TRANSCRIPT_CACHE_SIZE = 64
@@ -171,8 +178,14 @@ def quota_hint(*, provider: Provider | None = None) -> str:
     return "" if Path(_resolve(provider).quota_path).exists() else QUOTA_NOT_SET_UP
 
 
-def load_transcript(conv_id: str, stats_only: bool = False, *, provider: Provider | None = None) -> Transcript:
-    return _resolve(provider).load_transcript(conv_id, stats_only=stats_only)
+def load_transcript(conv_id: str, stats_only: bool = False, *, provider: Provider | None = None,
+                    max_messages: int | None = 30) -> Transcript:
+    return _resolve(provider).load_transcript(conv_id, stats_only=stats_only, max_messages=max_messages)
+
+
+def _messages_of(provider: Provider, conv_id: str) -> list[TranscriptMessage]:
+    """Every message of a conversation: a search reads the whole transcript, not the last few messages."""
+    return provider.load_transcript(conv_id, max_messages=None)[0]
 
 
 def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple[Provider, dict[str, Provider], str]:
@@ -190,9 +203,13 @@ def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provid
     Pinning and the viewer's controls belong to a desk with a profile; a desk without one (tests, the loaders) has neither.
     """
     layout, accent = _layout_of(profile), _accent_of(profile)
-    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, accent),
+    view = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, accent),
                      bin_name=bin_name, new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
                      pinning=profile is not None, layout=layout, accent=accent)
+    if profile is not None:  # the Agents filter and the full-path option saved in config.json
+        view.provider_filter = read_provider_filter(profile.config_dir, view.desk_providers)
+        view.show_full_path = read_settings(profile.config_dir).show_full_path is True
+    return view
 
 
 def _layout_of(profile: DeskProfile | None) -> str:
@@ -391,7 +408,7 @@ class App:
             self.state.right_delta = saved.right_delta
         self._pane_width: int | None = None  # last width of this pane, to spot a border drag
         self._window_width: int | None = None  # last width of the workspace window, to tell a drag from an outer resize
-        self._cache: dict[tuple[str, str, bool], _CacheEntry] = {}  # keyed by (provider, conversation id, stats_only)
+        self._cache: dict[tuple[str, str, bool, bool], _CacheEntry] = {}  # keyed by (provider, conversation id, stats_only, full)
         self._refresh_gen = 0  # bumped by refresh_data(); entries without a stat key are only reused within a generation
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._pending = ""
@@ -418,6 +435,9 @@ class App:
         self._last_centre_check = float("-inf")  # sidebar of a viewer desk: last check that the centre pane is in place
         self._viewed: tuple[str, str] | None = None  # viewer: (conversation id, provider) shown last
         self._resume_confirm: tuple[str, str] | None = None  # viewer: conversation with a "running elsewhere" warning
+        self._search = BodySearch(self._wake_loop)  # body search of the listed conversations, see _start_body_search
+        self._wake_w: int | None = None  # write end of the wake pipe while run() is active
+        self._anchored: tuple[str, str, str] | None = None  # (provider, conversation, query) the transcript was anchored for
         if mode == "center":
             self.state.focus = "center"  # the viewer has no list to focus: its rule is the accent colour
 
@@ -434,15 +454,17 @@ class App:
         os.set_blocking(wake_r, False)
         os.set_blocking(wake_w, False)
         old_wakeup = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-        self._wake_r = wake_r
+        self._wake_r, self._wake_w = wake_r, wake_w
         try:
             self._enter_screen()
             self._live_stamp = self._live_stamp_all()
             self.refresh_data()
             self._loop()
         finally:
+            self._search.cancel()
+            self._search.join(SEARCH_STOP_SECONDS)  # the thread may still write to the pipe: stop it before the pipe closes
             self._leave_screen()
-            self._wake_r = None
+            self._wake_r = self._wake_w = None
             signal.set_wakeup_fd(old_wakeup)
             os.close(wake_r)
             os.close(wake_w)
@@ -492,6 +514,7 @@ class App:
             if time.monotonic() - self._last_refresh >= self.interval:
                 self.refresh_data()
             self._poll_live()
+            self._poll_search()
             self._sync()
             self._draw()
             wait = self._last_refresh + self.interval - time.monotonic()
@@ -504,6 +527,15 @@ class App:
             if self._wake_r is not None and self._wake_r in ready:
                 os.read(self._wake_r, 64)  # a signal woke us; the next pass handles its effect
             self._fire_due_view()
+
+    def _wake_loop(self) -> None:
+        """Called from the search thread: a byte on the wake pipe makes select() return, so a result is drawn at once."""
+        fd = self._wake_w
+        if fd is not None:
+            try:
+                os.write(fd, b"\0")
+            except OSError:
+                pass  # the pipe is full (a wake is already pending) or already closed
 
     def _live_stamp_all(self) -> object | None:
         """Run-marker stamp of every provider together, so one provider reporting None does not hide another's change."""
@@ -571,10 +603,29 @@ class App:
             state.transcript = None if item is None else self._transcript(item.conversation_id, stats_only=True, provider=item.provider)
         elif self.mode == "center":
             item = state.pinned
-            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider)
+            query = self._active.query if item is not None else ""  # the sidebar's body search, when this conversation matched
+            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider, query=query)
+            self._anchor_match(item, query)
         else:
             item = selected_item(state)
-            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider)
+            query = "" if item is None else self._body_query_for(item.provider, item.conversation_id)
+            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider, query=query)
+            self._anchor_match(item, query)
+
+    def _anchor_match(self, item: ConversationSummary | None, query: str) -> None:
+        """Viewer and standalone centre: the newest message that matches ``query`` goes to the top of the transcript.
+
+        Done once per (conversation, query), so selecting the same conversation with another query moves the view again.
+        """
+        key = None if item is None or not query else (item.provider, item.conversation_id, query)
+        if key == self._anchored:
+            return
+        self._anchored = key
+        state = self.state
+        state.transcript_scroll = 0
+        state.transcript_anchor = None
+        if key is not None and state.transcript is not None:
+            state.transcript_anchor = find_match(state.transcript[0], query)
 
     def _sync_pinned(self, now: float) -> None:
         """Follow the shared state file; resolve a fresh conversation when none is named yet."""
@@ -666,6 +717,9 @@ class App:
             if self.bridge is not None:
                 self.bridge.idle_cap = self.idle_cap  # type: ignore[union-attr]
         state.mascot = saved.mascot is not False
+        state.show_full_path = saved.show_full_path is True
+        if state.desk_providers:
+            state.provider_filter = read_provider_filter(self.profile.config_dir, state.desk_providers)
         accent = saved.accent or (BRAND_ACCENT if self.profile.single else DEFAULT_ACCENT)
         if accent != state.accent:
             self._apply_accent(accent)
@@ -713,21 +767,28 @@ class App:
         """The provider that owns ``item``, or the primary one for the New row."""
         return self._provider_of(None if item is None else item.provider)
 
-    def _transcript(self, conv_id: str, stats_only: bool = False, provider: str = "") -> Transcript:
+    def _transcript(self, conv_id: str, stats_only: bool = False, provider: str = "", query: str = "") -> Transcript:
         """Transcript of ``conv_id`` of ``provider`` (the primary one when empty), reused while its file is unchanged.
+
+        With a ``query`` (a body search matched this conversation) every message is read, so the matching part can be
+        shown even when it is older than the last few messages.
 
         A conversation with no transcript file has no stat key, so its entry is only
         reused within the current refresh generation.
         """
         owner = self._provider_of(provider)
-        key = (owner.name, conv_id, stats_only)
+        full = bool(query)
+        key = (owner.name, conv_id, stats_only, full)
         stat_key = owner.transcript_stamp(conv_id)
         cached = self._cache.get(key)
         if cached is not None:
             cached_stat, cached_gen, transcript = cached
             if (stat_key is not None and cached_stat == stat_key) or (stat_key is None and cached_gen == self._refresh_gen):
                 return transcript
-        transcript = load_transcript(conv_id, stats_only=stats_only, provider=owner)
+        if full:
+            transcript = load_transcript(conv_id, stats_only=stats_only, provider=owner, max_messages=None)
+        else:
+            transcript = load_transcript(conv_id, stats_only=stats_only, provider=owner)
         self._cache.pop(key, None)  # re-inserted below so it counts as the newest entry
         self._cache[key] = (stat_key, self._refresh_gen, transcript)
         while len(self._cache) > TRANSCRIPT_CACHE_SIZE:
@@ -923,7 +984,7 @@ class App:
         elif key == "w":
             self._open_dropdown()
         elif key == "f":
-            self._cycle_provider_filter()
+            self._open_agents()
         elif key == "N":
             self._cycle_new_provider()
         elif key in ("up", "k"):
@@ -958,6 +1019,7 @@ class App:
         state = self.state
         if key in ("\r", "\n"):
             state.search_mode = False
+            self._start_body_search()
         elif key == "esc":
             state.search_mode = False
             self._set_query("")
@@ -976,8 +1038,21 @@ class App:
             self._handle_dropdown_add_key(key)
         elif mode == "hidden":
             self._handle_dropdown_hidden_key(key)
+        elif mode == "agents":
+            self._handle_agents_key(key)
         else:
             self._handle_dropdown_list_key(key)
+
+    def _handle_agents_key(self, key: str) -> None:
+        """The Agents dropdown: move, toggle the highlighted provider with Enter or Space, close with Esc or f."""
+        if key in ("up", "k"):
+            self._move_dropdown_cursor(-1)
+        elif key in ("down", "j"):
+            self._move_dropdown_cursor(1)
+        elif key in ("\r", "\n", " "):
+            self._activate_dropdown_entry(self._clamp_dropdown_cursor())
+        elif key in ("esc", "f"):
+            self._close_dropdown()
 
     def _handle_dropdown_list_key(self, key: str) -> None:
         state = self.state
@@ -1083,43 +1158,124 @@ class App:
 
     def _set_query(self, query: str) -> None:
         state = self.state
+        if query != state.query:
+            self._drop_body_search()  # results of the query it replaces are superseded
         state.query = query
         state.selected = 0
         state.list_offset = 0
         state.list_follow = True
         state.transcript_scroll = 0
 
-    def _provider_filter_choices(self) -> tuple[str, ...]:
-        """Provider filter values in order, "" (all providers) first. Empty when the desk shows one provider."""
-        return ("", *self.state.desk_providers) if self.state.desk_providers else ()
-
-    def _cycle_provider_filter(self) -> None:
-        choices = self._provider_filter_choices()
-        if not choices:
+    def _start_body_search(self) -> None:
+        """Enter in the search box: search the message text of the listed conversations for the query, on a thread."""
+        query = self.state.query.strip()
+        self._drop_body_search()
+        if not query:
             return
-        index = choices.index(self.state.provider_filter) if self.state.provider_filter in choices else 0
-        self._set_provider_filter(choices[(index + 1) % len(choices)])
+        self.state.searching = True
+        self._search.start(query, self._body_sources())
 
-    def _set_provider_filter_index(self, index: int) -> None:
-        choices = self._provider_filter_choices()
-        if 0 <= index < len(choices):
-            self._set_provider_filter(choices[index])
-
-    def _set_provider_filter(self, name: str) -> None:
+    def _drop_body_search(self) -> None:
+        """Forget the body search: cancel a running one and clear its matches. The viewer stops showing the match at once."""
         state = self.state
-        state.provider_filter = name
+        self._search.cancel()
+        changed = bool(state.body_query or state.body_hits)
+        state.searching = False
+        state.body_query, state.body_hits = "", {}
+        if changed:
+            self._publish_query()
+
+    def _body_sources(self) -> list[Source]:
+        """One search source per listed conversation: its key, its transcript file, and its messages."""
+        sources: list[Source] = []
+        for conv in self.state.conversations:
+            owner = self._provider_for(conv)
+            sources.append(((conv.provider, conv.conversation_id), partial(owner.transcript_path, conv.conversation_id),
+                            partial(_messages_of, owner, conv.conversation_id)))
+        return sources
+
+    def _poll_search(self) -> None:
+        """Pick up a finished body search. A run for an old query never gets here: changing the query cancelled it."""
+        result = self._search.take()
+        self.state.searching = self._search.busy
+        if result is None:
+            return
+        query, hits = result
+        self.state.body_query, self.state.body_hits = query, hits
+        self._publish_query()
+        count = len(hits)
+        self._notify(f"{count} conversation{'s' if count != 1 else ''} with matching text" if count
+                     else "no conversation text matches")
+
+    def _set_bridge_query(self, item: ConversationSummary | None) -> None:
+        """The query the bridge writes with the next switch or resume: the body search's, when ``item`` is one of its matches."""
+        if self.bridge is not None:
+            self.bridge.query = "" if item is None else self._body_query_for(item.provider, item.conversation_id)  # type: ignore[union-attr]
+
+    def _body_query_for(self, provider: str, conv_id: str) -> str:
+        """The body search's query when the conversation is one of its matches, else ""."""
+        return self.state.body_query if (provider, conv_id) in self.state.body_hits else ""
+
+    def _publish_query(self) -> None:
+        """The sidebar writes the body query into the state file for the conversation the viewer shows, so the viewer
+        shows that match. The bridge gives the same query to every switch it makes."""
+        if self.mode != "left" or self.bridge is None:
+            return
+        active = read_active_state(self.state_path)
+        if active is None:
+            return
+        query = self._body_query_for(active.provider or "", active.conversation_id or "")
+        self.bridge.query = query  # type: ignore[union-attr]
+        if active.query != query:
+            write_active_state(replace(active, query=query), self.state_path)
+
+    def _open_agents(self) -> None:
+        """Open the Agents dropdown under its row: one checkbox per provider of the desk. Does nothing for one provider."""
+        state = self.state
+        if not state.desk_providers:
+            return
+        state.dropdown_open = True
+        state.dropdown_mode = "agents"
+        state.dropdown_cursor = 0
+        state.dropdown_offset = 0
+        state.workspace_input = ""
+        state.focus = "list"
+
+    def _toggle_agent(self, name: str) -> None:
+        """Pick or drop provider ``name`` from the Agents filter. Nothing picked, or every provider, shows them all."""
+        state = self.state
+        picked = set(state.provider_filter) ^ {name}
+        state.provider_filter = tuple(each for each in state.desk_providers if each in picked)
         state.selected = 0
         state.list_offset = 0
         state.list_follow = True
         state.transcript_scroll = 0
-        self._notify(f"provider: {name or 'all'}")
+        self._save_view_setting({"provider_filter": list(state.provider_filter)})
+        self._notify(f"agents: {', '.join(selected_providers(state)) or 'all'}")
+
+    def _toggle_full_path(self) -> None:
+        state = self.state
+        state.show_full_path = not state.show_full_path
+        self._save_view_setting({"show_full_path": state.show_full_path})
+
+    def _save_view_setting(self, changes: dict[str, object]) -> None:
+        """Save a view option to config.json. The desk keeps the new value for this run even when the save fails."""
+        if self.profile is None:
+            return
+        try:
+            write_config(self.profile.config_dir, changes)
+        except OSError as exc:
+            self._notify(f"not saved: {exc.strerror or exc}")
 
     def _open_dropdown(self) -> None:
         state = self.state
         state.dropdown_open = True
         state.dropdown_mode = "list"
         state.workspace_input = ""
-        state.dropdown_cursor = state.workspace_index
+        # The cursor starts on the current workspace: the full-path toggle is the first row, so it is not the index
+        entries = dropdown_entries(state)
+        state.dropdown_cursor = next((i for i, entry in enumerate(entries)
+                                      if entry.kind == "workspace" and entry.value == state.workspace), 0)
         state.focus = "list"
 
     def _close_dropdown(self) -> None:
@@ -1157,7 +1313,7 @@ class App:
             return
         entry = entries[index]
         if entry.kind == "workspace":
-            self._apply_dropdown(index)
+            self._apply_dropdown(state.workspaces.index(entry.value))  # entry rows are not workspace indexes any more
         elif entry.kind == "add":
             state.dropdown_mode = "add"
             state.workspace_input = ""
@@ -1167,6 +1323,10 @@ class App:
             self._enter_list_mode()
         elif entry.kind == "hidden_ws":
             self._unhide(entry.value)
+        elif entry.kind == "provider":
+            self._toggle_agent(entry.value)
+        elif entry.kind == "full_path":
+            self._toggle_full_path()
 
     def _cycle_new_provider(self) -> None:
         """Step the New row's provider to the next installed one. Every step is saved to config.json at once, so it survives a restart."""
@@ -1203,6 +1363,10 @@ class App:
         return entries[self._clamp_dropdown_cursor()]
 
     # ----- workspace add / remove / hide -----------------------------------
+
+    def _label(self, path: str) -> str:
+        """How the desk names workspace ``path``: its folder name, with parent folders when another workspace shares it."""
+        return workspace_names(self.state).get(path, workspace_label(path))
 
     def _current_workspace_prefs(self) -> WorkspacePrefs:
         return WorkspacePrefs(added=tuple(self.state.added_workspaces), hidden=tuple(self.state.hidden_workspaces))
@@ -1249,7 +1413,7 @@ class App:
         if not self._commit_workspace_prefs(prefs, select=norm):
             return  # the path stays in the box so the save can be retried
         self._close_dropdown()
-        self._notify(f"added workspace: {workspace_label(norm)}")
+        self._notify(f"added workspace: {self._label(norm)}")
 
     def _remove_highlighted(self) -> None:
         """Forget the highlighted user-added folder. Auto-discovered folders can only be hidden."""
@@ -1264,7 +1428,7 @@ class App:
             return
         if not self._commit_workspace_prefs(remove_workspace(self._current_workspace_prefs(), path)):
             return
-        label = workspace_label(path)
+        label = self._label(path)
         if path in state.workspaces:
             self._notify(f"removed {label} from added folders; it is still auto-discovered: press h to hide")
         else:
@@ -1279,18 +1443,18 @@ class App:
             self._notify("cannot hide ALL workspaces")
             return
         if self._commit_workspace_prefs(hide_workspace(self._current_workspace_prefs(), entry.value)):
-            self._notify(f"hidden: {workspace_label(entry.value)} (H to view hidden)")
+            self._notify(f"hidden: {self._label(entry.value)} (H to view hidden)")
 
     def _unhide(self, path: str) -> None:
         if self._commit_workspace_prefs(unhide_workspace(self._current_workspace_prefs(), path)):
-            self._after_hidden_change(f"unhidden: {workspace_label(path)}")
+            self._after_hidden_change(f"unhidden: {self._label(path)}")
 
     def _forget_hidden_workspace(self, path: str) -> None:
         """Remove a hidden, user-added folder from both lists."""
         prefs = unhide_workspace(remove_workspace(self._current_workspace_prefs(), path), path)
         if not self._commit_workspace_prefs(prefs):
             return
-        label = workspace_label(path)
+        label = self._label(path)
         if path in self.state.workspaces:
             self._after_hidden_change(f"removed from added folders; still auto-discovered: {label}")
         else:
@@ -1379,6 +1543,7 @@ class App:
             self._notify(f"running elsewhere: {again} to resume it here")
             return
         self._resume_confirm = None
+        self._set_bridge_query(item)
         try:
             self.bridge.resume(item, self._known_ids())  # type: ignore[union-attr]
         except (OSError, RuntimeError) as exc:
@@ -1413,6 +1578,7 @@ class App:
 
     def _view_item(self, item: ConversationSummary) -> None:
         """Show ``item`` in the viewer; no CLI starts. The sidebar keeps the keyboard focus."""
+        self._set_bridge_query(item)
         try:
             self.bridge.switch(item, target_workspace(self.state), self._known_ids())  # type: ignore[union-attr]
         except (OSError, RuntimeError) as exc:
@@ -1437,6 +1603,7 @@ class App:
             return
         item = self.state.pinned
         workspace = str(Path.home()) if item is None else item.workspace_path
+        self._set_bridge_query(None)
         try:
             self.bridge.switch(None, workspace, self._known_ids(), provider=self.provider.name)  # type: ignore[union-attr]
         except (OSError, RuntimeError) as exc:
@@ -1634,9 +1801,15 @@ class App:
         if state.dropdown_open:
             if hit.kind == "dropdown":
                 self._activate_dropdown_entry(hit.index)
-            elif hit.kind != "dropdown_edge":
-                self._close_dropdown()  # the button, or a click outside the dropdown, closes it
-            return
+                return
+            if hit.kind == "dropdown_edge":
+                return  # the box's edges and the add box keep it open
+            # The row that opened the box closes it; the other selector's row switches to it. Any other click closes
+            # the box and then acts as usual: a conversation row selects, the centre pane takes focus.
+            same = hit.kind == ("agents" if state.dropdown_mode == "agents" else "button")
+            self._close_dropdown()
+            if same:
+                return
         if hit.kind == "collapse_left":
             self._toggle_side("left")
             return
@@ -1661,8 +1834,8 @@ class App:
             self._notify("refreshed")
         elif hit.kind == "button":
             self._open_dropdown()
-        elif hit.kind == "provider_filter":
-            self._set_provider_filter_index(hit.index)
+        elif hit.kind == "agents":
+            self._open_agents()
         elif hit.kind == "new_provider_cycle":
             state.focus = "list"  # the selector only rotates; it never starts a session
             self._cycle_new_provider()
@@ -1707,13 +1880,12 @@ class App:
 
     def _wheel(self, kind: str, index: int, step: int) -> None:
         state = self.state
-        if state.dropdown_open:
-            if state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_edge"):
-                self._move_dropdown_cursor(step)
+        if state.dropdown_open and state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_edge"):
+            self._move_dropdown_cursor(step)  # over the box, the wheel moves through its entries
             return
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)
-        elif kind in ("item", "item_marker", "list_header", "list_blank", "button") and self.mode != "right":
+        elif kind in ("item", "item_marker", "list_header", "list_blank", "button", "agents") and self.mode != "right":
             self._scroll_list(step)
 
     # ----- launching -------------------------------------------------------
@@ -1764,6 +1936,7 @@ class App:
     def _switch_center(self, item: ConversationSummary | None, provider: str | None = None) -> None:
         state = self.state
         known = [conv.conversation_id for conv in state.conversations]
+        self._set_bridge_query(item)
         try:
             if provider is None:
                 self.bridge.switch(item, target_workspace(state), known)  # type: ignore[union-attr]

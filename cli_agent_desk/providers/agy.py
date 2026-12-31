@@ -371,25 +371,30 @@ def _tool_names(calls: object) -> tuple[str, ...]:
     )
 
 
+def transcript_file(conv_id: str, brain_dir: Path = BRAIN_DIR) -> Path | None:
+    """The transcript file of a conversation; None for an id that would leave the brain directory."""
+    if not conv_id or "/" in conv_id or conv_id in (".", ".."):
+        return None
+    return Path(brain_dir) / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+
+
 def load_transcript(
     conv_id: str,
     brain_dir: Path = BRAIN_DIR,
-    max_messages: int = 30,
+    max_messages: int | None = 30,
     stats_only: bool = False,
 ) -> tuple[list[TranscriptMessage], ContextStats]:
-    """Return the last ``max_messages`` messages plus context stats for one conversation.
+    """Return the last ``max_messages`` messages (all of them when None) plus context stats for one conversation.
 
     ``stats_only`` skips building messages (the Right pane only needs the stats), so it
     returns ``[]`` for the messages.
     """
     stats = ContextStats(conversation_id=conv_id)
-    if not conv_id or "/" in conv_id or conv_id in (".", ".."):
-        return [], stats
-    path = Path(brain_dir) / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if not path.is_file():
+    path = transcript_file(conv_id, brain_dir)
+    if path is None or not path.is_file():
         return [], stats
 
-    messages: collections.deque[TranscriptMessage] = collections.deque(maxlen=max(0, max_messages))
+    messages: collections.deque[TranscriptMessage] = collections.deque(maxlen=None if max_messages is None else max(0, max_messages))
     turns = 0
     model = ""
     latest_tokens: dict | None = None
@@ -621,8 +626,12 @@ class AgyProvider:
     def live_stamp(self) -> object | None:
         return live_stamp(self.db_path, self.presence_dir, self.conversations_dir)
 
-    def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]:
-        return load_transcript(conv_id, stats_only=stats_only)
+    def load_transcript(self, conv_id: str, *, stats_only: bool = False,
+                        max_messages: int | None = 30) -> tuple[list[TranscriptMessage], ContextStats]:
+        return load_transcript(conv_id, self.brain_dir, max_messages=max_messages, stats_only=stats_only)
+
+    def transcript_path(self, conv_id: str) -> Path | None:
+        return transcript_file(conv_id, self.brain_dir)
 
     def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None:
         return transcript_stamp(conv_id, self.brain_dir)

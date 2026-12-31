@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from .data import (
     TranscriptMessage,
     filter_conversations,
     workspace_label,
+    workspace_labels,
 )
 from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS
 from .providers.agy import AGY_LABELS
@@ -49,7 +51,7 @@ RESET = "\x1b[0m"
 ELLIPSIS = "…"
 HLINE = "─"
 VLINE = "│"
-PROVIDER_KEY = "f Provider"  # the provider filter key; shown in the footer only when the desk has several providers
+PROVIDER_KEY = "f Agents"  # opens the Agents dropdown (the provider filter); shown in the footer only when the desk has several providers
 NEXT_PROVIDER_KEY = "N Next provider"  # rotates the New row's provider; shown next to PROVIDER_KEY in a multi-provider desk
 PIN_KEY = "P Pin"  # pins the selected conversation's pane; shown in the sidebar footer only when the desk can pin
 NEW_PROVIDER_MARK = "▾"  # ends the New row's provider selector, which reads as a button
@@ -64,8 +66,9 @@ PANE_LEFT_VIEWER_KEYS = (
     "↑/↓ Select  click View  Enter/dbl-click Resume  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh"
 )
 PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse"
-SEARCH_KEYS = "Type to filter  Enter keep  Esc clear  ↑/↓ Select"
+SEARCH_KEYS = "Type to filter  Enter search text  Esc clear  ↑/↓ Select"
 DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
+AGENTS_KEYS = "↑/↓ Move  Enter/Space Toggle  Esc/f Close"
 DROPDOWN_ADD_KEYS = "Type path  Tab Complete  Enter Save  Esc Back"
 DROPDOWN_HIDDEN_KEYS = "↑/↓ Move  Enter/h Unhide  Esc Back  w Close"
 FOCUS_NAMES = {"list": "conversations", "center": "transcript", "right": "context"}
@@ -78,6 +81,10 @@ RESUME_LABEL = "[ Resume ]"  # the viewer's bar: starts the CLI of the conversat
 VIEWER_HINT = "n new · ↑/↓ J/K scroll"
 VIEWER_HINT_ROWS = 4  # the viewer shows its key hint under the Resume bar only from this many rows up
 VIEWER_EMPTY = "No conversation selected. Pick one on the left, or press n for a new one."
+BUTTON_ROW = 1  # the list panel's workspace button, under its title row; the workspace dropdown opens under it
+AGENTS_ROW = 2  # the Agents row of a multi-provider desk, under the button, when no selector is open
+BOX_MIN_ROWS = 4  # the shortest open selector box: its edges and one entry with its path line
+ADD_BOX_ROWS = 5  # the add-path box at its full height (see _add_box_height)
 MARKER_COLS = 2  # the list marker and the space after it, at the start of a conversation's title line (the pin hit zone)
 BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
 BOTTOM_WIDE_COLS = 100  # the bottom pane shows token counts from this many columns; narrower, it leaves them out
@@ -110,6 +117,10 @@ class ViewState:
     focus: str = "list"  # list | center | right
     query: str = ""
     search_mode: bool = False
+    body_hits: dict[tuple[str, str], str] = field(default_factory=dict)  # (provider, id) -> matching sentence, for ``body_query``
+    body_query: str = ""  # the query the body search ran for (Enter); its hits stay until the query changes
+    searching: bool = False  # a body search is running
+    transcript_anchor: int | None = None  # viewer: index of the message to show at the top, consumed by the next render
     quota: QuotaInfo | None = None
     quota_hint: str = ""  # shown under the quota title while there is no quota data, e.g. the hook is not set up
     transcript: tuple[list[TranscriptMessage], ContextStats] | None = None
@@ -120,7 +131,7 @@ class ViewState:
     dropdown_open: bool = False
     dropdown_cursor: int = 0
     dropdown_offset: int = 0
-    dropdown_mode: str = "list"  # list | add | hidden
+    dropdown_mode: str = "list"  # list | add | hidden | agents (the Agents dropdown under its row)
     workspace_input: str = ""  # the typed path while dropdown_mode is "add"
     added_workspaces: tuple[str, ...] = ()  # user-added folders, from the workspaces file
     hidden_workspaces: tuple[str, ...] = ()  # hidden workspaces, from the workspaces file
@@ -135,7 +146,8 @@ class ViewState:
     bin_name: str = "desk-agy"  # launcher name in the top bar; set from the provider by the app layer
     current_provider: str = ""  # provider of ``current_id``
     new_provider: str = ""  # provider a New row starts a session with
-    provider_filter: str = ""  # "" shows every provider; otherwise only conversations of this provider
+    provider_filter: tuple[str, ...] = ()  # providers picked in the Agents dropdown; see ``selected_providers``
+    show_full_path: bool = False  # the workspace dropdown shows each workspace's full path under its name
     desk_providers: tuple[str, ...] = ()  # providers the desk shows, in order; empty for a single-provider desk
     quotas: dict[str, QuotaInfo | None] = field(default_factory=dict)  # quota of every provider of the desk
     quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
@@ -341,9 +353,31 @@ def _compose(columns: list[tuple[list[Row], int]], height: int) -> list[str]:
 # Domain helpers shared with the app layer
 # --------------------------------------------------------------------------
 
+def selected_providers(state: ViewState) -> tuple[str, ...]:
+    """Providers the list shows, in the desk's order. () shows every provider: nothing picked, or every one picked."""
+    picked = tuple(name for name in state.desk_providers if name in state.provider_filter)
+    return () if len(picked) == len(state.desk_providers) else picked
+
+
+def workspace_names(state: ViewState) -> dict[str, str]:
+    """Label of every known workspace: its folder name, with parent folders where two share a name (``workspace_labels``)."""
+    return workspace_labels([*state.workspaces, *state.hidden_workspaces])
+
+
+def _workspace_text(names: Mapping[str, str], path: str) -> str:
+    """Label of ``path`` from ``names``; a path it does not list is labelled by its folder name."""
+    return names.get(path, workspace_label(path))
+
+
 def visible_items(state: ViewState) -> list[ConversationSummary | None]:
     """Left-panel items: ``None`` is the ``[+ New Conversation]`` entry at index 0."""
-    return [None, *filter_conversations(state.conversations, state.workspace, state.query, state.provider_filter)]
+    return [None, *filter_conversations(state.conversations, state.workspace, state.query, selected_providers(state),
+                                        state.body_hits)]
+
+
+def _item_rows(state: ViewState, item: ConversationSummary | None) -> int:
+    """Rows an item takes in the list: title and info line, and the matching sentence between them for a body match."""
+    return 3 if item is not None and (item.provider, item.conversation_id) in state.body_hits else 2
 
 
 def _clamp_to(state: ViewState, count: int) -> int:
@@ -379,6 +413,26 @@ def list_window(selected: int, offset: int, visible: int, total: int) -> int:
     return max(0, min(offset, max(0, total - visible)))
 
 
+def fit_window(heights: Sequence[int], selected: int, offset: int, room: int, follow: bool) -> int:
+    """First item to list, in rows: ``heights`` gives each item's rows. With ``follow``, ``selected`` stays on screen;
+    without it the view stays where ``offset`` puts it. The list never leaves rows empty below its last item.
+    With every item two rows high this is ``list_window`` with ``room // 2`` items."""
+    total = len(heights)
+    if total == 0:
+        return 0
+    bottom, used = total, 0  # the first index from which the rest of the list still fits in ``room``
+    while bottom > 0 and used + heights[bottom - 1] <= room:
+        bottom -= 1
+        used += heights[bottom]
+    start = min(max(0, offset), bottom, total - 1)
+    if follow:
+        if selected < start:
+            start = selected
+        while start < selected and sum(heights[start:selected + 1]) > room:
+            start += 1
+    return start
+
+
 def relative_time(when: datetime | None, now: datetime) -> str:
     if when is None:
         return "unknown"
@@ -412,7 +466,7 @@ def layout_mode(cols: int) -> str:
 
 @dataclass(frozen=True)
 class DropdownEntry:
-    """One row of the workspace dropdown. ``kind`` is workspace | add | hidden_menu | back | hidden_ws."""
+    """One row of a selector box. ``kind`` is full_path | workspace | add | hidden_menu | back | hidden_ws | provider."""
 
     kind: str
     value: str
@@ -421,13 +475,18 @@ class DropdownEntry:
 
 def dropdown_entries(state: ViewState) -> list[DropdownEntry]:
     """Rows the dropdown shows in its current mode; the add mode draws a text box instead."""
+    if state.dropdown_mode == "agents":
+        return [DropdownEntry("provider", name, name) for name in state.desk_providers]
+    names = workspace_names(state)
     if state.dropdown_mode == "hidden":
         return [DropdownEntry("back", "", "← Back")] + [
-            DropdownEntry("hidden_ws", ws, workspace_label(ws)) for ws in state.hidden_workspaces
+            DropdownEntry("hidden_ws", ws, _workspace_text(names, ws)) for ws in state.hidden_workspaces
         ]
     if state.dropdown_mode == "list":
-        entries = [
-            DropdownEntry("workspace", ws, "ALL workspaces" if ws == ALL_WORKSPACES else workspace_label(ws))
+        # The full-path toggle is the first row, so a click on it leaves it where it is when the rows below expand
+        entries = [DropdownEntry("full_path", "", f"{'[x]' if state.show_full_path else '[ ]'} Show full path")]
+        entries += [
+            DropdownEntry("workspace", ws, "ALL workspaces" if ws == ALL_WORKSPACES else _workspace_text(names, ws))
             for ws in state.workspaces
         ]
         entries.append(DropdownEntry("add", "", "+ Add workspace…"))
@@ -435,6 +494,12 @@ def dropdown_entries(state: ViewState) -> list[DropdownEntry]:
             entries.append(DropdownEntry("hidden_menu", "", f"Hidden ({len(state.hidden_workspaces)})…"))
         return entries
     return []
+
+
+def _entry_rows(state: ViewState, entry: DropdownEntry) -> int:
+    """Rows a dropdown entry takes: a workspace shows its full path on a second line while the option is on."""
+    shows_path = entry.kind in ("workspace", "hidden_ws") and entry.value != ALL_WORKSPACES
+    return 2 if state.show_full_path and shows_path else 1
 
 
 # --------------------------------------------------------------------------
@@ -464,6 +529,8 @@ def _footer_keys(state: ViewState, mode: str) -> str:
             return DROPDOWN_ADD_KEYS
         if state.dropdown_mode == "hidden":
             return DROPDOWN_HIDDEN_KEYS
+        if state.dropdown_mode == "agents":
+            return AGENTS_KEYS
         return DROPDOWN_KEYS
     if state.search_mode:
         return SEARCH_KEYS
@@ -559,11 +626,75 @@ def _standalone_columns(state: ViewState, cols: int, mode: str) -> list[tuple[st
     return columns
 
 
-def _dropdown_visible(option_count: int, room: int) -> int:
-    """Options shown inside the dropdown box, given the rows available below the button."""
-    if option_count <= 0 or room < 3:
-        return 0
-    return min(option_count, room - 2)
+def _box_plan(state: ViewState, height: int, fixed: int) -> tuple[list[tuple[str, int]], int]:
+    """Rows of the open selector box, edges included, and the first entry it shows.
+
+    The box takes its natural height, capped at half the pane so the conversation list below keeps room, and at what
+    is left beside the ``fixed`` rows (never under ``BOX_MIN_ROWS``). Rows are (kind, index): an ``entry`` or ``path``
+    row carries the index of its entry, an ``add`` row its position in the add box.
+    """
+    cap = max(BOX_MIN_ROWS, min(height // 2, height - fixed))
+    if state.dropdown_mode == "add":
+        return [("add", i) for i in range(_add_box_height(min(ADD_BOX_ROWS, cap)))], 0
+    entries = dropdown_entries(state)
+    room = min(2 + sum(_entry_rows(state, entry) for entry in entries), cap)
+    offset, shown = _dropdown_window(state, room)
+    rows: list[tuple[str, int]] = [("top", -1)]
+    for index in dict.fromkeys(shown):  # an entry with two rows appears twice in ``shown``
+        rows.append(("entry", index))
+        if _entry_rows(state, entries[index]) == 2:
+            rows.append(("path", index))
+    return rows + [("bottom", -1)], offset
+
+
+def _header_plan(state: ViewState, height: int) -> tuple[list[tuple[str, int]], int]:
+    """The rows above the conversation list, top to bottom, as (kind, index), and the first entry the open box shows.
+
+    Drawing and hit testing both read this plan. An open box hangs from its row and pushes the rows below it down: the
+    workspace box sits between the button and the Agents row, the Agents box between the Agents row and the rule.
+    """
+    fixed = 3 + (1 if state.desk_providers else 0)  # title, button, rule, and the Agents row of a multi-provider desk
+    box, offset = _box_plan(state, height, fixed) if state.dropdown_open else ([], 0)
+    plan = [("title", -1), ("button", -1)]
+    if state.dropdown_open and state.dropdown_mode != "agents":
+        plan += box
+    if state.desk_providers:
+        plan.append(("agents", -1))
+    if state.dropdown_open and state.dropdown_mode == "agents":
+        plan += box
+    plan.append(("rule", -1))
+    return plan, offset
+
+
+_PLAN_HITS = {"title": "list_header", "rule": "list_header", "button": "button", "agents": "agents",
+              "top": "dropdown_edge", "bottom": "dropdown_edge", "add": "dropdown_edge"}
+
+
+def _plan_hit(row: tuple[str, int]) -> Hit:
+    kind, index = row
+    if kind in ("entry", "path"):
+        return Hit("dropdown", index)  # a path line belongs to the entry above it
+    return Hit(_PLAN_HITS[kind])
+
+
+def _dropdown_window(state: ViewState, room: int) -> tuple[int, list[int]]:
+    """First entry the box shows, and the entry index of each interior row, for a box ``room`` rows tall (edges included).
+
+    Entries take one row, or two for a workspace with its full path shown, so the window moves in rows.
+    """
+    entries = dropdown_entries(state)
+    inner = room - 2
+    if not entries or inner < 1:
+        return 0, []
+    heights = [_entry_rows(state, entry) for entry in entries]
+    cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
+    offset = fit_window(heights, cursor, state.dropdown_offset, inner, follow=True)
+    rows: list[int] = []
+    for index in range(offset, len(entries)):
+        if len(rows) + heights[index] > inner:
+            break
+        rows += [index] * heights[index]
+    return offset, rows
 
 
 def hit_test(state: ViewState, cols: int, rows: int, x: int, y: int, pane: str | None = None) -> Hit:
@@ -588,6 +719,19 @@ def _hit_top_bar(state: ViewState, cols: int, x: int) -> Hit:
     if x >= cols - display_width(right_pill):
         return Hit("collapse_right")
     return Hit("top")
+
+
+def _row_item(state: ViewState, row: int) -> tuple[int, int] | None:
+    """(item index, row within that item) of list row ``row`` (0 is the first row under the header); None past the last item."""
+    items = visible_items(state)
+    index, top = state.list_offset, 0
+    while index < len(items):
+        height = _item_rows(state, items[index])
+        if row < top + height:
+            return index, row - top
+        top += height
+        index += 1
+    return None
 
 
 def _hit_panel(
@@ -615,30 +759,15 @@ def _hit_panel(
             return Hit("collapse_left")
         if pane == "left" and _on_settings(state, width, local_x):
             return Hit("settings")
-        return Hit("button")
-    if state.dropdown_open:
-        if state.dropdown_mode == "add":
-            box_h = _add_box_height(height - 1)
-            if box_h and 1 <= local_y <= box_h:
-                return Hit("dropdown_edge")  # clicks in the text box keep it open
-            return Hit("outside")
-        visible = _dropdown_visible(len(dropdown_entries(state)), height - 1)
-        if visible and 1 <= local_y <= visible + 2:
-            if local_y in (1, visible + 2):
-                return Hit("dropdown_edge")
-            return Hit("dropdown", state.dropdown_offset + local_y - 2)
-        return Hit("outside")
-    if local_y == 1 and state.desk_providers:
-        _segs, spans = _provider_row(state, width, _workspace_label_text(state))
-        for start, end, index in spans:
-            if start <= local_x < end:
-                return Hit("provider_filter", index)
-    if local_y <= 2:
         return Hit("list_header")
+    plan, _offset = _header_plan(state, height)
+    if local_y < len(plan):
+        return _plan_hit(plan[local_y])  # the title, button, selector boxes and Agents row, as drawn
     items = visible_items(state)
-    index = state.list_offset + (local_y - 3) // 2
-    if index < len(items):
-        title_line = (local_y - 3) % 2 == 0
+    located = _row_item(state, local_y - len(plan))
+    if located is not None:
+        index, within = located
+        title_line = within == 0
         if items[index] is None and state.desk_providers and title_line:
             start, end = _provider_selector_span(state, width)
             if start <= local_x < end:
@@ -699,65 +828,84 @@ def _add_box_rows(state: ViewState, width: int, room: int) -> list[Row]:
 def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base: str) -> Row:
     accent = state.labels.accent_sgr
     highlighted = bool(base)
+    if entry.kind == "provider":  # a checkbox, then the provider's glyph in its colour and its name
+        mark = "[x] " if entry.value in state.provider_filter else "[ ] "
+        glyph, glyph_codes = _glyph(state, entry.value)
+        used = display_width(mark) + display_width(glyph) + 1 + display_width(entry.value)
+        return _line([(VLINE, accent), (mark, ""), (glyph, glyph_codes), (f" {entry.value}", ""),
+                      (" " * max(0, inner - used), ""), (VLINE, accent)], base)
     if entry.kind == "workspace":
         mark = "● " if entry.value == state.workspace else "  "
         suffix = " *" if entry.value in state.added_workspaces else ""
         text, codes = pad_width(mark + entry.label + suffix, inner), ""
-    elif entry.kind in ("add", "back"):
+    elif entry.kind in ("add", "back", "full_path"):
         text, codes = pad_width(entry.label, inner), "" if highlighted else accent
     else:  # hidden_menu and hidden_ws are indented under the list
         text, codes = pad_width("  " + entry.label, inner), DIM
     return _line([(VLINE, accent), (text, codes), (VLINE, accent)], base)
 
 
-def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
-    if width < 4:
-        return []
-    if state.dropdown_mode == "add":
-        return _add_box_rows(state, width, room)
-    entries = dropdown_entries(state)
-    visible = _dropdown_visible(len(entries), room)
-    if visible == 0:
-        return []
-    cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
-    state.dropdown_cursor = cursor
-    offset = list_window(cursor, state.dropdown_offset, visible, len(entries))
-    state.dropdown_offset = offset
-    inner = width - 2
+def _dropdown_path_row(state: ViewState, path: str, inner: int, base: str) -> Row:
+    """The second line of a workspace entry: its full path, gray and indented under the name, cut at the front."""
     accent = state.labels.accent_sgr
-    rows: list[Row] = [_text("┌" + HLINE * inner + "┐", accent)]
-    for index in range(offset, offset + visible):
-        base = REVERSE if index == cursor else ""
-        rows.append(_dropdown_entry_row(state, entries[index], inner, base))
-    rows.append(_text("└" + HLINE * inner + "┘", accent))
+    return _line([(VLINE, accent), (pad_width("  " + _tail_fit(path, inner - 2), inner), GRAY), (VLINE, accent)], base)
+
+
+def _header_rows(state: ViewState, width: int, plan: list[tuple[str, int]], title: Row, button: Row) -> list[Row]:
+    """Draw the rows of ``plan`` (see ``_header_plan``): the title and button, an open selector box, the Agents row, the rule."""
+    accent = state.labels.accent_sgr
+    inner = max(0, width - 2)
+    entries = dropdown_entries(state)
+    if entries:  # keep the cursor on an existing entry; the add box keeps it as it is
+        state.dropdown_cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
+    add_rows = _add_box_rows(state, width, sum(1 for kind, _index in plan if kind == "add"))
+    rows: list[Row] = []
+    for kind, index in plan:
+        base = REVERSE if kind in ("entry", "path") and index == state.dropdown_cursor else ""
+        if kind == "title":
+            rows.append(title)
+        elif kind == "button":
+            rows.append(button)
+        elif kind == "agents":
+            rows.append(_agents_row(state))
+        elif kind == "rule":  # the query line stays while a body search runs after Enter
+            if state.search_mode or state.searching:
+                text = state.query + ("_" if state.search_mode else "")
+                rows.append(_line([("/ ", accent), (text, "")] + ([("  searching…", DIM)] if state.searching else [])))
+            else:
+                rows.append(_text(HLINE * width, accent if state.focus == "list" else DIM))
+        elif kind == "top":
+            rows.append(_text("┌" + HLINE * inner + "┐", accent))
+        elif kind == "bottom":
+            rows.append(_text("└" + HLINE * inner + "┘", accent))
+        elif kind == "add":
+            rows.append(add_rows[index] if index < len(add_rows) else _text(""))
+        elif kind == "entry":
+            rows.append(_dropdown_entry_row(state, entries[index], inner, base))
+        else:  # path
+            rows.append(_dropdown_path_row(state, entries[index].value, inner, base))
     return rows
 
 
-def _provider_row(state: ViewState, width: int, label: str) -> tuple[list[Seg], list[tuple[int, int, int]]]:
-    """Header row of a multi-provider desk: the workspace label on the left, the provider filter chips on the right.
-
-    Returns the segments and each chip's ``(start, end, index)`` columns, which hit testing reads too.
-    """
-    choices = ("", *state.desk_providers)
-    names = ["All" if not choice else choice for choice in choices]
-    widths = [display_width(name) + 2 for name in names]  # each chip is " name "
-    chips_w = sum(widths) + len(names) - 1
-    left_text = truncate_width(label, max(0, width - chips_w - 1))
-    segs: list[Seg] = [(left_text, DIM)]
-    x = display_width(left_text)
-    gap = max(0, width - chips_w - x)
-    segs.append((" " * gap, ""))
-    x += gap
-    spans: list[tuple[int, int, int]] = []
-    for index, name in enumerate(names):
+def _agents_row(state: ViewState) -> Row:
+    """The Agents row of a multi-provider desk: ``Agents: All [▼]``, or the glyphs of the picked providers in their colours."""
+    accent = state.labels.accent_sgr
+    picked = selected_providers(state)
+    segs: list[Seg] = [("Agents: ", BOLD)] + ([("All", "")] if not picked else [])
+    for index, name in enumerate(picked):
         if index:
             segs.append((" ", ""))
-            x += 1
-        active = state.provider_filter == choices[index]
-        segs.append((f" {name} ", REVERSE if active else state.labels.accent_sgr))
-        spans.append((x, x + widths[index], index))
-        x += widths[index]
-    return segs, spans
+        segs.append(_glyph(state, name))
+    segs.append((" [▼]", accent))
+    return (segs, REVERSE if state.dropdown_open and state.dropdown_mode == "agents" else "")
+
+
+def _list_header_rows(state: ViewState) -> int:
+    """Rows above the list while no selector is open: title, workspace button, the Agents row (multi-provider desks), the rule.
+
+    An open selector box adds its rows here; ``_header_plan`` is the count that includes them.
+    """
+    return 4 if state.desk_providers else 3
 
 
 def _provider_selector(state: ViewState) -> list[Seg]:
@@ -782,10 +930,6 @@ def _new_row_title(state: ViewState, width: int, base: str) -> Row:
     return _line([(title, state.labels.accent_sgr), (" " * gap, ""), *selector], base)
 
 
-def _workspace_label_text(state: ViewState) -> str:
-    return "all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace
-
-
 def _glyph(state: ViewState, provider: str) -> tuple[str, str]:
     """The provider's one-character marker and its colour."""
     labels = state.labels_for(provider)
@@ -803,41 +947,35 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
     items = visible_items(state)
     selected = clamp_selection(state)
     accent = state.labels.accent_sgr
-    button_segs = [("Workspace: ", BOLD), (workspace_label(state.workspace), BOLD), (" [▼]", accent)]
+    title_segs = [(state.bin_name, BOLD)]
     if collapse_pill:
         settings = _join_codes(BOLD, accent) if state.settings_button else None
-        button: Row = _header_with_pill(button_segs, width, "[«]", _join_codes(BOLD, accent), settings_codes=settings)
-        button = (button[0], REVERSE if state.dropdown_open else "")
+        title: Row = _header_with_pill(title_segs, width, "[«]", _join_codes(BOLD, accent), settings_codes=settings)
     else:
-        button = ([(text, codes) for text, codes in button_segs], REVERSE if state.dropdown_open else "")
+        title = (title_segs, "")
+    names = workspace_names(state)
+    button: Row = ([("Workspace: ", BOLD), (_workspace_text(names, state.workspace), BOLD), (" [▼]", accent)],
+                   REVERSE if state.dropdown_open and state.dropdown_mode != "agents" else "")
+    # An open selector box is part of the header: the list below it keeps the rows the box leaves.
+    plan, offset = _header_plan(state, height)
     if state.dropdown_open:
-        return ([button] + _dropdown_rows(state, width, height - 1))[:height]
-
-    if state.desk_providers:
-        second_segs, _spans = _provider_row(state, width, _workspace_label_text(state))
-        second: Row = (second_segs, "")
-    else:
-        second = _text(_workspace_label_text(state), DIM)
-    header: list[Row] = [button, second]
-    if state.search_mode:
-        header.append(_line([("/ ", accent), (state.query + "_", "")]))
-    else:
-        header.append(_text(HLINE * width, accent if state.focus == "list" else DIM))
-    header = header[:height]
+        state.dropdown_offset = offset
+    header = _header_rows(state, width, plan, title, button)[:height]
     room = height - len(header)
     if room <= 0:
         return header
 
-    # Each item takes two rows (title line + meta line), so scroll in item units.
-    visible = max(1, room // 2)
-    if state.list_follow:
-        offset = list_window(selected, state.list_offset, visible, len(items))
-    else:
-        offset = min(max(0, state.list_offset), max(0, len(items) - visible))
+    # Items take two rows (title line + info line), three for a body match; the window moves in rows.
+    heights = [_item_rows(state, item) for item in items]
+    offset = fit_window(heights, selected, state.list_offset, room, state.list_follow)
     state.list_offset = offset
-    target = workspace_label(target_workspace(state))
+    target = _workspace_text(names, target_workspace(state))
     rows: list[Row] = []
-    for index in range(offset, min(len(items), offset + visible)):
+    used = 0
+    for index in range(offset, len(items)):
+        if used and used + heights[index] > room:
+            break
+        used += heights[index]
         item = items[index]
         base = REVERSE if index == selected else ""
         if item is None:
@@ -854,12 +992,14 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         dot, dot_codes = _marker(item, (item.provider, item.conversation_id) in state.pinned_keys)
         title_codes = _join_codes(BOLD, accent) if _is_current(state, item) else ""
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, title_codes)], base))
+        if heights[index] == 3:  # a body match: the sentence that matched, cut so the match shows in a narrow sidebar
+            rows.append(_line([(f"  {state.body_hits[(item.provider, item.conversation_id)]}", GRAY)], base))
         age = relative_time(item.last_modified_time, now)
         if state.desk_providers:
             glyph, glyph_codes = _glyph(state, item.provider)
-            rows.append(_line([("  ", ""), (glyph, glyph_codes), (f" {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
+            rows.append(_line([("  ", ""), (glyph, glyph_codes), (f" {age} · {_workspace_text(names, item.workspace_path)}", GRAY)], base))
         else:
-            rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
+            rows.append(_line([(f"  {age} · {_workspace_text(names, item.workspace_path)}", GRAY)], base))
     return header + rows
 
 
@@ -962,7 +1102,7 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime, view
     rule_codes = _rule_codes(state, accent)
 
     status_text, status_codes = _run_state(item)
-    info = (f"{workspace_label(item.workspace_path)} · {item.conversation_id[:8]} · ", DIM)
+    info = (f"{_workspace_text(workspace_names(state), item.workspace_path)} · {item.conversation_id[:8]} · ", DIM)
     if viewer:
         header: list[Row] = [_text(truncate_width(item.title, width), BOLD)]
     else:
@@ -982,6 +1122,11 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime, view
         lines = _transcript_rows(messages, width, accent)
 
     content_h = max(0, height - len(header) - tail_h)
+    if state.transcript_anchor is not None:
+        # A body search: the matching message goes to the top, once; the scroll is the user's after that.
+        anchor, state.transcript_anchor = state.transcript_anchor, None
+        if messages:
+            state.transcript_scroll = max(0, len(lines) - content_h - len(_transcript_rows(messages[:anchor], width, accent)))
     back = min(max(0, state.transcript_scroll), max(0, len(lines) - content_h))
     state.transcript_scroll = back
     start = max(0, len(lines) - content_h - back)
@@ -1306,14 +1451,15 @@ def _top_bar(state: ViewState, cols: int) -> list[Seg]:
     mouse = "on" if state.mouse_enabled else "off"
     parts = [
         f" {state.bin_name} {__version__}",
-        f"ws: {workspace_label(state.workspace)}",
+        f"ws: {_workspace_text(workspace_names(state), state.workspace)}",
         f"focus: {FOCUS_NAMES[state.focus]}",
         f"mouse: {mouse}",
     ]
     if state.query:
         parts.append(f"filter: /{state.query}")
-    if state.provider_filter:
-        parts.append(f"provider: {state.provider_filter}")
+    picked = selected_providers(state)
+    if picked:
+        parts.append(f"provider: {', '.join(picked)}")
     parts.append(f"[{state.interval:g}s auto-refresh]")
     left_pill, right_pill = top_pills(state)
     middle = pad_width(" │ ".join(parts) + " ", max(0, cols - display_width(left_pill) - display_width(right_pill)))

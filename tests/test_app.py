@@ -339,8 +339,8 @@ class TranscriptCacheTests(unittest.TestCase):
         for index in range(app_mod.TRANSCRIPT_CACHE_SIZE + 6):
             self.app._transcript(f"c{index}")
         self.assertEqual(len(self.app._cache), app_mod.TRANSCRIPT_CACHE_SIZE)
-        self.assertNotIn(("agy", "c0", False), self.app._cache)  # the cache key is (provider, conversation, stats_only)
-        self.assertIn(("agy", f"c{app_mod.TRANSCRIPT_CACHE_SIZE + 5}", False), self.app._cache)
+        self.assertNotIn(("agy", "c0", False, False), self.app._cache)  # the cache key is (provider, conversation, stats_only, full)
+        self.assertIn(("agy", f"c{app_mod.TRANSCRIPT_CACHE_SIZE + 5}", False, False), self.app._cache)
 
 
 class FrameAndWakeTests(unittest.TestCase):

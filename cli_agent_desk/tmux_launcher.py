@@ -1667,6 +1667,7 @@ class TmuxBridge:
         self.multi = profile is not None and profile.multi
         self.layout_path = layout_path  # the viewer's command passes it on
         self.viewer = profile is not None and profile.viewer
+        self.query = ""  # body-search query of the conversation being switched to; the viewer shows its matching part
 
     def _provider(self, name: str | None) -> Provider:
         """The provider called ``name``; an empty or unknown name means the desk's primary provider."""
@@ -1868,6 +1869,7 @@ class TmuxBridge:
                 launched_at=now_iso(),
                 known_ids=tuple(known_ids),
                 provider=target.name,
+                query=self.query,
             ),
             self.state_path,
         )
