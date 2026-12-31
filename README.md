@@ -77,13 +77,15 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
   - **Left**: conversations, workspace filter (`w`), search (`/`), `+ New Conversation`. Each entry shows a status marker, its title, and its last-modified time and workspace name in gray. The title of the conversation open in the centre is bold in the accent colour, wherever the focus is. When the list reorders, the focus follows its conversation (and moves from `+ New Conversation` to the new session once it appears).
   - **Centre**: the live session. A new conversation runs `claude --session-id <uuid>`; an older one runs `claude --resume <id>`. Claude's own input box is used, so there is no separate prompt pane.
   - **Right**: Context Monitor (model, run status, context bar, tokens, steps, last turn, quota), refreshed every `--interval` seconds (default 60) and when the active conversation changes. The conversation list also refreshes at once (at most once a second) when a live session's run marker changes (busy, waiting, idle, or a session opening or closing), so `--interval` is only a fallback.
-  - **Idle session cleanup**: switching leaves the old session running in a hidden window. A parked idle session is closed after **5 minutes** (`--idle-ttl`), and at most **4** idle ones stay parked (`--idle-cap`); beyond that the one parked longest closes first. Sessions that are working, waiting for you, or have a child process (a background job or a stdio MCP server) are never closed and do not count toward the cap. Closing loses only process state (background jobs, session-only permissions, an unsent draft); the conversation comes back with `--resume`.
+  - **Idle session cleanup**: switching leaves the old session running in a hidden window. A parked idle session is closed after **5 minutes** (`--idle-ttl`), and at most **4** idle ones stay parked (`--idle-cap`); beyond that the one parked longest closes first. Sessions that are working, waiting for you, running a background shell, pinned, or have a child process (a background job or a stdio MCP server) are never closed and do not count toward the cap. Closing loses only process state (background jobs, session-only permissions, an unsent draft); the conversation comes back with `--resume`.
 
 | Marker | State | Meaning |
 |---|---|---|
 | Green `●` | Working | Agent is actively running |
 | Amber `◆` | Waiting | Waiting for user input or permission approval (Claude only; in `desk-agy` waiting shows as green `●`) |
 | Gray `●` | Idle | Process is still open in a hidden tmux window |
+| Green `◐` | Background | Idle, but a background shell is still running (Claude only) |
+| Red `◉` / `◆` / `◐` / `●` | Pinned | desk-cli only: pinned; the shape shows running, waiting, background or idle |
 | Dim `○` | Closed | Past conversation; opens with `--resume` |
 
 - **Standalone (`--standalone`)**: one process with a transcript preview. `Enter` runs `claude` inline; `o` opens it in a detached `xfce4-terminal`. Used when tmux is missing, the terminal is under 70 columns, or stdin is not a terminal.
@@ -157,6 +159,7 @@ The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (
 `bin/desk-cli` shows the conversations of every installed agent CLI (claude and agy) in one list, newest first.
 
 - **Installed CLIs only**: a provider whose command is not on `PATH` is left out. With none installed, `desk-cli` exits with an error.
+- **Pinning**: click the marker at the start of a row (its first two columns), or press `P`, to pin or unpin the selected conversation. Only a conversation with an open pane (centre or hidden) can be pinned, so open it first. A pin is stored on that tmux pane, so it survives a sidebar restart and ends when the pane closes.
 - **Provider marks**: the second line of each row starts with the provider mark: `✻` (orange) for claude and `⋂` (blue) for agy. The `All / agy / claude` chips in the left header filter the list (click one, or press `f`); the filter combines with the workspace and search filters.
 - **Own workspace**: its own tmux socket `cli-agent-desk-cli`, session `desk-cli`, and cache and config directories under `desk-cli`, so it runs alongside `desk-claude` and `desk-agy`.
 - **New sessions**: the `+ New Conversation` row shows the provider it starts, as a selector such as `[✻ claude ▾]`. One click on the selector (or `N`) moves to the next installed CLI, and each move is saved as the default. Enter or a click on the rest of the row starts a session with the shown provider.

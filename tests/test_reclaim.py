@@ -24,7 +24,7 @@ from cli_agent_desk import app as app_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.providers import agy as agy_mod  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
-from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BACKGROUND, RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from test_tmux import WORKSPACE_OPTIONS, FakeTmux, pane_row  # noqa: E402
 from helpers import skip_state_migration  # noqa: E402
 
@@ -402,6 +402,60 @@ class ProviderLiveStateTests(unittest.TestCase):
                 "open": LiveSession(RUN_IDLE, status_since=NOW, pid=4242),
             })
 
+
+def pinned_parked(index: int, conv_id: str, last_used: int) -> tuple[str, ...]:
+    """A parked pane carrying the pin option (the seventh listing column)."""
+    return (f"%{10 + index}", "@5", "0", conv_id, str(last_used), "", "1")
+
+
+class PinAndBackgroundReclaimTests(unittest.TestCase):
+    """A background shell and a pin both keep a parked pane out of the sweep, and neither counts towards the cap."""
+
+    def setUp(self) -> None:
+        clock = mock.patch.object(tl.time, "time", return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def sweep(self, tables: list[list[tuple[str, ...]]], live: dict[str, LiveSession], idle_cap: int = 4) -> tuple[list[str], list[list[str]]]:
+        fake = _VanishingRunner(options=dict(WORKSPACE_OPTIONS), pane_tables=tables)
+        doomed = tl.reclaim_hidden(tl.Tmux(runner=fake), StubProvider(live), 5.0, idle_cap, children=lambda: {})
+        return doomed, [c for c in fake.commands() if c[0] == "kill-pane"]
+
+    def test_a_background_pane_is_neither_reclaimed_nor_counted(self) -> None:
+        background = tl.HiddenPane("%1", RUN_BACKGROUND, 0.0, 0.0)  # long hidden and idle, but a shell is running
+        four = [idle(f"%{10 + i}", NOW - 5) for i in range(4)]
+        self.assertEqual(tl.reclaim([background] + four, NOW, ttl=300, idle_cap=4), [])
+        self.assertEqual(tl.reclaim([background] + four + [idle("%20", NOW - 1)], NOW, ttl=300, idle_cap=4), ["%10"])
+
+    def test_a_pinned_pane_is_never_reclaimed_by_age_or_cap_and_is_not_counted(self) -> None:
+        pinned = tl.HiddenPane("%1", RUN_IDLE, 0.0, 0.0, pinned=True)
+        self.assertEqual(tl.reclaim([pinned], NOW, ttl=300, idle_cap=0), [])
+        four = [idle(f"%{10 + i}", NOW - 5) for i in range(4)]
+        self.assertEqual(tl.reclaim([pinned] + four, NOW, ttl=300, idle_cap=4), [])
+        self.assertEqual(tl.reclaim([pinned] + four + [idle("%20", NOW - 1)], NOW, ttl=300, idle_cap=4), ["%10"])
+
+    def test_a_background_shell_parked_conversation_is_kept_by_the_sweep(self) -> None:
+        table = layout([parked(0, "shell", NOW_INT - 3600)])
+        live = {"shell": LiveSession(RUN_BACKGROUND, status_since=NOW - 3600, pid=4242)}
+        doomed, kills = self.sweep([table], live, idle_cap=0)
+        self.assertEqual(doomed, [])
+        self.assertEqual(kills, [])
+
+    def test_a_pinned_parked_conversation_is_kept_and_not_counted_against_the_cap(self) -> None:
+        table = layout([pinned_parked(0, "kept", NOW_INT - 3600), parked(1, "c1", NOW_INT - 10), parked(2, "c2", NOW_INT - 11)])
+        live = {"kept": LiveSession(RUN_IDLE, status_since=NOW - 3600)}
+        doomed, kills = self.sweep([table], live, idle_cap=2)
+        self.assertEqual(doomed, [])  # past the TTL but pinned; the two others fit under a cap of two
+        self.assertEqual(kills, [])
+
+    def test_a_pin_added_during_the_scan_stops_the_kill(self) -> None:
+        # The first listing sees the pane unpinned; the re-read just before the kill sees the pin.
+        unpinned = layout([parked(0, "old", NOW_INT - 3600)])
+        pinned = layout([pinned_parked(0, "old", NOW_INT - 3600)])
+        live = {"old": LiveSession(RUN_IDLE, status_since=NOW - 3600)}
+        doomed, kills = self.sweep([unpinned, pinned], live)
+        self.assertEqual(doomed, [])
+        self.assertEqual(kills, [])
 
 if __name__ == "__main__":
     unittest.main()

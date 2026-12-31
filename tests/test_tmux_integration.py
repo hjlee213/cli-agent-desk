@@ -404,5 +404,34 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
         self.assertNotIn(panes.center, self.live_pane_ids())
         self.assertEqual(self.centre_pane_id(), self.bridge.center_pane)
 
+    def test_a_pinned_parked_conversation_survives_the_age_rule_on_a_real_server_until_unpinned(self) -> None:
+        base = float(int(time.time()))
+        with mock.patch.object(tl.time, "time", return_value=base):
+            panes = self.start_with("conv-a")
+            self.switch("conv-b")  # conv-a is parked and stamped at ``base``
+            provider = self.bridge.provider
+            live = {"conv-a": LiveSession(RUN_IDLE, status_since=base - 3600)}
+            with mock.patch.object(provider, "live_states", return_value=live), \
+                    mock.patch.object(provider, "reports_status_since", True), \
+                    mock.patch.object(tl.time, "time", return_value=base + 360):
+                self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), True)
+                self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset({"conv-a"}))
+                self.assertEqual(tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=0), [])  # past the TTL, kept
+                self.assertIn(panes.center, self.live_pane_ids())
+                self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), False)
+                self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset())
+                doomed = tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=0)
+        self.assertEqual(doomed, [panes.center])
+
+    def test_a_pin_is_lost_with_its_pane(self) -> None:
+        panes = self.start_with("conv-a")
+        self.switch("conv-b")  # conv-a is parked in its own window
+        provider = self.bridge.provider
+        self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), True)
+        self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset({"conv-a"}))
+        self.tmux.run("kill-pane", "-t", panes.center)
+        self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset())
+
+
 if __name__ == "__main__":
     unittest.main()

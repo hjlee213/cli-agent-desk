@@ -38,6 +38,11 @@ class ConversationSummary:
     def is_waiting(self) -> bool:
         return "WAITING" in self.status
 
+    @property
+    def is_background(self) -> bool:
+        """Idle, with a background shell of the agent still running. Not busy and not waiting on the user."""
+        return "BACKGROUND" in self.status
+
 
 @dataclass(frozen=True)
 class TranscriptMessage:

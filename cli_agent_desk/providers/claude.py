@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .._storage import APP_DIR, atomic_write_json, cache_dir, config_dir as user_config_dir
 from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
-from .base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession, TmuxNames, UiLabels
+from .base import RUN_BACKGROUND, RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession, TmuxNames, UiLabels
 
 CLAUDE_TMUX = TmuxNames(
     socket="cli-agent-desk-claude",
@@ -55,8 +55,10 @@ AI_USAGE_CACHE = cache_dir() / "ai-usage" / "claude.json"
 RUNNING_STATUS = "CLAUDE_RUN_STATUS_RUNNING"  # the UI and ``is_running`` / ``is_waiting`` only look for the status words
 IDLE_STATUS = "CLAUDE_RUN_STATUS_IDLE"
 WAITING_STATUS = "CLAUDE_RUN_STATUS_WAITING"
+BACKGROUND_STATUS = "CLAUDE_RUN_STATUS_BACKGROUND"  # idle with a background shell running; no RUNNING/WAITING words, so not busy
 WAITING_REASONS = ("input needed", "permission prompt")  # ``waitingFor`` values in a run marker
-_LISTED_STATUS = {RUN_BUSY: RUNNING_STATUS, RUN_WAITING: WAITING_STATUS}
+_LISTED_STATUS = {RUN_BUSY: RUNNING_STATUS, RUN_WAITING: WAITING_STATUS, RUN_BACKGROUND: BACKGROUND_STATUS}
+_MARKER_STATES = {"busy": RUN_BUSY, "waiting": RUN_WAITING, "shell": RUN_BACKGROUND}  # ``status`` words in a run marker
 SYNTHETIC_MODEL = "<synthetic>"  # placeholder model Claude Code writes for errors and local notices; never real usage
 TAIL_BYTES = 256 * 1024  # stats_only reads only this much from the end of a session file
 TITLE_MAX = 120
@@ -346,7 +348,7 @@ def pid_alive(pid: object) -> bool:
 
 def _run_state(status: str) -> str:
     """A marker status as a run state; anything Claude Code may add later counts as idle."""
-    return status if status in (RUN_BUSY, RUN_WAITING) else RUN_IDLE
+    return _MARKER_STATES.get(status, RUN_IDLE)
 
 
 def _status_seconds(value: object) -> float | None:
@@ -354,6 +356,9 @@ def _status_seconds(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return None
     return value / 1000
+
+
+_STATE_RANK = {RUN_IDLE: 0, RUN_BACKGROUND: 1, RUN_WAITING: 2, RUN_BUSY: 3}
 
 
 def live_sessions(claude_dir: Path) -> dict[str, LiveSession]:
@@ -374,6 +379,9 @@ def live_sessions(claude_dir: Path) -> dict[str, LiveSession]:
             continue
         state = _run_state(status)
         waiting_for = data.get("waitingFor")
+        known = live.get(session_id)
+        if known is not None and _STATE_RANK[known.status] > _STATE_RANK[state]:
+            continue  # the same conversation open twice: the busier process speaks for it, so neither is reclaimed early
         live[session_id] = LiveSession(
             status=state,
             waiting_for=waiting_for if state == RUN_WAITING and waiting_for in WAITING_REASONS else None,

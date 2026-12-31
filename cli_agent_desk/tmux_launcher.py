@@ -934,19 +934,46 @@ class ConvPane:
     conv_id: str
     last_used: int
     provider: str = ""  # provider name stamped on the pane; empty for panes made before the option existed
+    pinned: bool = False  # the user pinned this conversation (desk-cli): never reclaimed, not counted towards the cap
 
 
 def _session_panes(tmux: Tmux) -> list[ConvPane]:
     conv, last_used, provider = tmux.names.opt("conv"), tmux.names.opt("last_used"), tmux.names.opt("provider")
+    pinned = tmux.names.opt("pinned")
     out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
-                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}")
+                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{pinned}}}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
-        pane_id, window_id, dead, conv_id, last_used_text, provider_name = (line.split("\t") + [""] * 6)[:6]
+        pane_id, window_id, dead, conv_id, last_used_text, provider_name, pinned_text = (line.split("\t") + [""] * 7)[:7]
         panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id,
-                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name))
+                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name, pinned_text == "1"))
     return panes
+
+
+def pinned_conv_ids(tmux: Tmux) -> frozenset[str]:
+    """Conversation ids whose live pane carries the pin option. The pin is a pane option, so it reads back after a restart."""
+    return frozenset(pane.conv_id for pane in _session_panes(tmux) if pane.pinned and pane.conv_id and not pane.dead)
+
+
+def toggle_pin(tmux: Tmux, conv_id: str, provider: str = "") -> bool | None:
+    """Flip the pin of the live pane that runs ``conv_id`` and return the new state; None when no live pane runs it.
+
+    A conversation whose id is not known yet (empty) has no pane to pin. The option lives on the pane, so it ends with it.
+    """
+    if not conv_id:
+        return None
+    pane = next((each for each in _session_panes(tmux)
+                 if not each.dead and each.conv_id == conv_id and (not each.provider or not provider or each.provider == provider)),
+                None)
+    if pane is None:
+        return None
+    option = tmux.names.opt("pinned")
+    if pane.pinned:
+        tmux.run("set-option", "-p", "-t", pane.pane_id, "-u", option)
+        return False
+    tmux.run("set-option", "-p", "-t", pane.pane_id, option, "1")
+    return True
 
 
 def _session_option(tmux: Tmux, name: str) -> str:
@@ -967,11 +994,12 @@ class HiddenPane:
     """A parked conversation pane as the reclaim policy sees it. Times are epoch seconds."""
 
     pane_id: str
-    status: str  # RUN_BUSY, RUN_IDLE or RUN_WAITING
+    status: str  # RUN_BUSY, RUN_IDLE, RUN_WAITING or RUN_BACKGROUND
     hidden_since: float  # when the pane was last switched away from (its last_used stamp)
     status_since: float | None = None  # when the status began; None when the conversation has no live marker
     has_children: bool = False  # the agent process has a child, such as a background job
     age_rule: bool = True  # False for a provider with no status times (agy): it is only ever reclaimed by the cap
+    pinned: bool = False  # pinned by the user: never reclaimed, and not counted towards the cap
 
 
 def _parked_since(pane: HiddenPane) -> float:
@@ -982,15 +1010,15 @@ def _parked_since(pane: HiddenPane) -> float:
 def reclaim(panes: Sequence[HiddenPane], now: float, ttl: float, idle_cap: int) -> list[str]:
     """Pane ids to kill. ``now`` and ``ttl`` are seconds; a ``ttl`` of 0 turns the age rule off.
 
-    Only idle panes without child processes are candidates. Busy, waiting and guarded panes are
-    neither reclaimed nor counted towards ``idle_cap``. An idle pane goes once it has been idle
+    Only idle panes without child processes are candidates. Busy, waiting, background-shell, pinned and guarded
+    panes are neither reclaimed nor counted towards ``idle_cap``. An idle pane goes once it has been idle
     and hidden for ``ttl``, timed from the later of the two. Of the rest, the ones parked longest go
     until ``idle_cap`` remain.
     """
     doomed: list[str] = []
     kept: list[HiddenPane] = []
     for pane in panes:
-        if pane.status != RUN_IDLE or pane.has_children:
+        if pane.status != RUN_IDLE or pane.has_children or pane.pinned:
             continue
         if ttl > 0 and pane.age_rule and now - _parked_since(pane) >= ttl:
             doomed.append(pane.pane_id)
@@ -1093,11 +1121,12 @@ def reclaim_hidden(
     candidates = []
     for pane, owner, state in zip(hidden, owners, states):
         if state is None:  # no live marker: only the hidden time is known
-            candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used), age_rule=owner.reports_status_since))
+            candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used), age_rule=owner.reports_status_since,
+                                         pinned=pane.pinned))
             continue
         guarded = state.pid is not None and (table is None or state.pid in table)
         candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded,
-                                     owner.reports_status_since))
+                                     owner.reports_status_since, pane.pinned))
     doomed = reclaim(candidates, time.time(), idle_ttl * 60, idle_cap)
     snapshot = {pane.pane_id: pane.last_used for pane in hidden}
     reclaimed = []
@@ -1114,13 +1143,13 @@ def reclaim_hidden(
 
 def _still_parked(tmux: Tmux, pane_id: str, last_used: int) -> bool:
     """Re-read a pane just before reclaim kills it. False when it is now the centre or a side pane, has moved to the
-    main window, or was used again since the snapshot."""
+    main window, was pinned, or was used again since the snapshot."""
     opt = tmux.names.opt
     if any(_session_option(tmux, opt(name)) == pane_id for name in ("center", "left", "right")):
         return False
     main_window = _session_option(tmux, opt("win"))
     pane = next((p for p in _session_panes(tmux) if p.pane_id == pane_id), None)
-    return pane is not None and pane.window_id != main_window and pane.last_used == last_used
+    return pane is not None and pane.window_id != main_window and pane.last_used == last_used and not pane.pinned
 
 
 class TmuxBridge:

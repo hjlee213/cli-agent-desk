@@ -15,13 +15,14 @@ from typing import Protocol, runtime_checkable
 from ..models import ConversationSummary, ContextStats, QuotaInfo, TranscriptMessage
 
 RUN_BUSY, RUN_IDLE, RUN_WAITING = "busy", "idle", "waiting"  # ``LiveSession.status`` values
+RUN_BACKGROUND = "background"  # idle, but a background shell of the agent is still running (Claude Code writes "shell")
 
 
 @dataclass(frozen=True)
 class LiveSession:
     """Run state of a conversation whose agent process is alive (``Provider.live_states``)."""
 
-    status: str  # RUN_BUSY, RUN_IDLE or RUN_WAITING
+    status: str  # RUN_BUSY, RUN_IDLE, RUN_WAITING or RUN_BACKGROUND
     waiting_for: str | None = None  # "input needed" or "permission prompt" while waiting
     status_since: float | None = None  # epoch seconds the status began; None when the provider does not say
     pid: int | None = None  # the agent process, whose children are checked before a reclaim; None when unknown

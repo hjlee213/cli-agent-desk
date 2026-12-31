@@ -30,13 +30,13 @@ DESK_CLI_TMUX = TmuxNames(
 
 
 def desk_labels(labels: UiLabels, bin_name: str) -> UiLabels:
-    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is gray.
+    """``labels`` as the desk shows them: desk-cli belongs to no one provider, so its chrome accent is its own green.
 
     Glyph and mascot colours stay the provider's own.
     """
     if bin_name != DESK_CLI_NAME:
         return labels
-    return replace(labels, accent_sgr="38;5;245", accent_tmux="colour245")
+    return replace(labels, accent_sgr="38;5;35", accent_tmux="colour35")
 
 
 @dataclass(frozen=True, eq=False)

@@ -898,5 +898,177 @@ class SetDefaultCommandTests(unittest.TestCase):
         self.assertIn("unrecognized arguments", err.getvalue())
 
 
+class PinTmuxTests(unittest.TestCase):
+    """The pin is a pane option on the conversation's live pane: toggled there and read back from every pane listing."""
+
+    def tmux(self, panes: list[tuple[str, ...]]) -> tuple[tl.Tmux, DeskFakeTmux]:
+        fake = DeskFakeTmux(desk_options(), panes)
+        return tl.Tmux(runner=fake, names=desk_mod.DESK_CLI_TMUX), fake
+
+    def test_toggle_pins_a_parked_pane_and_unpins_it_again(self) -> None:
+        tmux, fake = self.tmux([("%1", "@0", "0", "cur", "100", "claude"), ("%11", "@5", "0", "parked", "100", "claude")])
+        self.assertIs(tl.toggle_pin(tmux, "parked", "claude"), True)
+        self.assertEqual(fake.ran("set-option")[-1], ["set-option", "-p", "-t", "%11", "@desk_cli_pinned", "1"])
+        fake.panes[1] = ("%11", "@5", "0", "parked", "100", "claude", "1")
+        self.assertIs(tl.toggle_pin(tmux, "parked", "claude"), False)
+        self.assertEqual(fake.ran("set-option")[-1], ["set-option", "-p", "-t", "%11", "-u", "@desk_cli_pinned"])
+
+    def test_the_centre_pane_can_be_pinned_as_well(self) -> None:
+        tmux, fake = self.tmux([("%1", "@0", "0", "cur", "100", "claude")])
+        self.assertIs(tl.toggle_pin(tmux, "cur", "claude"), True)
+        self.assertEqual(fake.ran("set-option")[-1][3], "%1")
+
+    def test_a_conversation_without_a_live_pane_cannot_be_pinned(self) -> None:
+        tmux, fake = self.tmux([("%1", "@0", "0", "cur", "100", "claude"), ("%12", "@5", "1", "gone", "100", "claude")])
+        self.assertIsNone(tl.toggle_pin(tmux, "gone", "claude"))  # its pane is dead
+        self.assertIsNone(tl.toggle_pin(tmux, "never-opened", "claude"))
+        self.assertEqual(fake.ran("set-option"), [])
+
+    def test_a_conversation_whose_id_is_not_known_yet_is_refused_without_touching_a_pane(self) -> None:
+        tmux, fake = self.tmux([("%1", "@0", "0", "", "100", "claude")])  # a fresh session's pane has no id yet
+        self.assertIsNone(tl.toggle_pin(tmux, "", "claude"))
+        self.assertEqual(fake.ran("set-option"), [])
+
+    def test_a_pane_of_another_provider_with_the_same_id_is_not_pinned(self) -> None:
+        tmux, fake = self.tmux([("%11", "@5", "0", "same", "100", "agy")])
+        self.assertIsNone(tl.toggle_pin(tmux, "same", "claude"))
+        self.assertEqual(fake.ran("set-option"), [])
+
+    def test_pinned_ids_are_read_back_from_live_panes_only(self) -> None:
+        tmux, _ = self.tmux([
+            ("%1", "@0", "0", "cur", "100", "claude", ""),
+            ("%11", "@5", "0", "kept", "100", "claude", "1"),
+            ("%12", "@5", "1", "dead", "100", "claude", "1"),
+            ("%13", "@5", "0", "", "100", "claude", "1"),
+            ("%14", "@5", "0", "legacy", "100", "", ""),
+        ])
+        self.assertEqual(tl.pinned_conv_ids(tmux), frozenset({"kept"}))
+
+    def test_the_pin_column_is_read_into_each_pane_record(self) -> None:
+        tmux, _ = self.tmux([
+            ("%1", "@0", "0", "cur", "100", "claude", ""),
+            ("%11", "@5", "0", "kept", "100", "claude", "1"),
+            ("%12", "@5", "0", "old-row", "100", "claude"),  # a listing row without the column reads as unpinned
+        ])
+        self.assertEqual({pane.pane_id: pane.pinned for pane in tl._session_panes(tmux)},
+                         {"%1": False, "%11": True, "%12": False})
+
+
+class PinAppTests(unittest.TestCase):
+    """In the desk-cli sidebar a click on a marker, or P, pins the conversation's pane. It never opens the conversation."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
+        env.start()
+        self.addCleanup(env.stop)
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.slave = slave
+        self.bridge = RecordingBridge()
+        size = mock.patch.object(App, "_size", return_value=(40, 30))
+        size.start()
+        self.addCleanup(size.stop)
+        self.tmux = tl.Tmux(runner=DeskFakeTmux(desk_options(), []), names=desk_mod.DESK_CLI_TMUX)
+        self.toggle = self.patch(app_mod, "toggle_pin", return_value=True)
+        self.pins = self.patch(app_mod, "pinned_conv_ids", return_value=frozenset())
+
+    def patch(self, target, name, **kwargs):
+        patcher = mock.patch.object(target, name, **kwargs)
+        mocked = patcher.start()
+        self.addCleanup(patcher.stop)
+        return mocked
+
+    def app(self, profile: desk_mod.DeskProfile | None = None) -> App:
+        app = App(interval=15.0, fd=self.slave, mode="left", bridge=self.bridge, tmux=self.tmux,
+                  profile=profile or desk_cli_profile(default="claude"), state_path=Path(self.root) / "active.json")
+        app.state.conversations = [replace(conv("c1", "claude", T0, title="Claude talk"), is_alive=True),
+                                   conv("g1", "agy", T0 - timedelta(hours=1), title="Agy talk")]
+        return app
+
+    def title_y(self, app: App, title: str) -> int:
+        """Screen row of a conversation's title line in the sidebar (the header takes three rows)."""
+        target = next(each for each in app.state.conversations if each.title == title)
+        return 3 + 2 * ui_mod.visible_items(app.state).index(target)
+
+    def test_a_click_on_the_marker_pins_without_opening_or_selecting_the_conversation(self) -> None:
+        app = self.app()
+        app.state.selected = 0  # the New row
+        app._handle_mouse(MouseEvent(0, 1, self.title_y(app, "Claude talk") + 1, True))
+        self.toggle.assert_called_once_with(self.tmux, "c1", "claude")
+        self.assertEqual(self.bridge.calls, [])
+        self.assertEqual(app.state.selected, 0)
+        self.assertEqual(app.state.message, "pinned: Claude talk")
+
+    def test_p_pins_the_selected_conversation_and_p_again_unpins_it(self) -> None:
+        app = self.app()
+        app.state.selected = ui_mod.visible_items(app.state).index(app.state.conversations[0])
+        app._handle_key("P")
+        self.toggle.assert_called_once_with(self.tmux, "c1", "claude")
+        self.toggle.return_value = False
+        app._handle_key("P")
+        self.assertEqual(app.state.message, "unpinned: Claude talk")
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_a_click_on_the_title_still_selects_and_a_double_click_still_switches(self) -> None:
+        app = self.app()
+        y = self.title_y(app, "Claude talk")
+        app._handle_mouse(MouseEvent(0, 3, y + 1, True))
+        self.assertEqual(self.bridge.calls, [])
+        self.assertEqual(app.state.selected, ui_mod.visible_items(app.state).index(app.state.conversations[0]))
+        app._handle_mouse(MouseEvent(0, 3, y + 1, True))
+        self.assertEqual(self.bridge.calls[-1][0], "c1")
+        self.toggle.assert_not_called()
+
+    def test_a_conversation_with_no_open_pane_gets_a_notice_and_no_pin(self) -> None:
+        app = self.app()
+        self.toggle.return_value = None
+        app._handle_mouse(MouseEvent(0, 1, self.title_y(app, "Claude talk") + 1, True))
+        self.assertIn("open it first", app.state.message)
+        self.assertEqual(app.state.pinned_ids, frozenset())
+
+    def test_a_tmux_failure_is_reported_not_raised(self) -> None:
+        app = self.app()
+        self.toggle.side_effect = tl.TmuxError("no server")
+        app.state.selected = ui_mod.visible_items(app.state).index(app.state.conversations[0])
+        app._handle_key("P")
+        self.assertEqual(app.state.message, "pin failed: no server")
+
+    def test_the_new_row_marker_still_starts_a_session(self) -> None:
+        app = self.app()
+        app._handle_mouse(MouseEvent(0, 1, 4, True))  # the New row's title line
+        self.assertEqual(self.bridge.calls[-1][0], None)
+        self.toggle.assert_not_called()
+
+    def test_p_with_nothing_selected_says_so(self) -> None:
+        app = self.app()
+        app.state.conversations = []
+        app._handle_key("P")
+        self.assertEqual(app.state.message, "Nothing to pin: select a conversation")
+        self.toggle.assert_not_called()
+
+    def test_pinned_panes_are_read_back_on_load_and_after_a_restart(self) -> None:
+        self.pins.return_value = frozenset({"c1"})
+        app = self.app()
+        app._reload_pins()
+        self.assertEqual(app.state.pinned_ids, frozenset({"c1"}))
+        self.assertIn("\x1b[31m● \x1b[0mClaude talk", ui_mod.render_pane("left", app.state, 40, 30))
+        restarted = self.app()  # a new sidebar process reads the same pane options
+        restarted._reload_pins()
+        self.assertEqual(restarted.state.pinned_ids, frozenset({"c1"}))
+
+    def test_a_single_provider_desk_has_no_pin_and_its_marker_is_a_plain_click(self) -> None:
+        app = self.app(profile=desk_mod.single_desk(get_provider("claude")))
+        self.assertFalse(app.state.pinning)
+        app._handle_key("P")
+        app._handle_mouse(MouseEvent(0, 1, self.title_y(app, "Claude talk") + 1, True))
+        self.toggle.assert_not_called()
+        self.pins.assert_not_called()
+        self.assertEqual(app.state.selected, ui_mod.visible_items(app.state).index(app.state.conversations[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

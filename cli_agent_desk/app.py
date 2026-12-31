@@ -48,7 +48,7 @@ from .data import (
     merge_conversations,
     workspace_label,
 )
-from .desk import DeskProfile, desk_labels, write_default_provider
+from .desk import DESK_CLI_NAME, DeskProfile, desk_labels, write_default_provider
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .providers import Provider, get_provider
@@ -60,11 +60,13 @@ from .tmux_launcher import (
     TmuxError,
     apply_saved_tmux_widths,
     current_window_width,
+    pinned_conv_ids,
     read_workspace_meta,
     reclaim_hidden,
     reset_pane_widths,
     save_current_tmux_widths,
     toggle_pane,
+    toggle_pin,
 )
 from .ui import (
     RESIZE_STEP,
@@ -161,7 +163,8 @@ def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple
 def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str) -> ViewState:
     """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider."""
     return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, bin_name), bin_name=bin_name,
-                     new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else ())
+                     new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
+                     pinning=bin_name == DESK_CLI_NAME)
 
 
 def _owner_of(providers: Mapping[str, Provider], primary: Provider, name: str | None) -> Provider:
@@ -580,11 +583,37 @@ class App:
         else:
             reload_state(self.state, self.provider, providers=self.providers)
         self._resolve_launched()
+        self._reload_pins()
         self._refresh_gen += 1
         self._last_refresh = time.monotonic()
         self._follow_focus(focus_id, focus_provider, tracking)
         if self.mode == "right" and self.reclaim:
             self._reclaim_hidden()
+
+    def _reload_pins(self) -> None:
+        """Read the pinned conversations back from the live panes' options, so a restarted sidebar shows the same pins."""
+        if not self.state.pinning or self.mode != "left":
+            return
+        try:
+            self.state.pinned_ids = pinned_conv_ids(self._tmux_client())
+        except (TmuxError, OSError):
+            self.state.pinned_ids = frozenset()  # no workspace session on this server, so no pane is pinned
+
+    def _toggle_pin(self, item: ConversationSummary | None) -> None:
+        """Pin or unpin the live pane of ``item``. Only a conversation with a live pane can be pinned; it is never opened."""
+        if item is None:
+            self._notify("Nothing to pin: select a conversation")
+            return
+        try:
+            pinned = toggle_pin(self._tmux_client(), item.conversation_id, item.provider)
+        except (TmuxError, OSError) as exc:
+            self._notify(f"pin failed: {exc}")
+            return
+        self._reload_pins()
+        if pinned is None:
+            self._notify("Only a conversation with an open pane can be pinned: open it first")
+        else:
+            self._notify(f"{'pinned' if pinned else 'unpinned'}: {item.title}")
 
     def _reclaim_hidden(self) -> None:
         """Sweep parked conversations: idle past the TTL, or above the idle cap. No workspace means nothing to sweep."""
@@ -688,6 +717,8 @@ class App:
             if key == "r":
                 self.refresh_data()
                 self._notify("refreshed")
+        elif key == "P" and self.mode == "left" and state.pinning:
+            self._toggle_pin(selected_item(state))
         elif key == "w":
             self._open_dropdown()
         elif key == "f":
@@ -1277,6 +1308,10 @@ class App:
         elif hit.kind == "new_provider_cycle":
             state.focus = "list"  # the selector only rotates; it never starts a session
             self._cycle_new_provider()
+        elif hit.kind == "item_marker":
+            state.focus = "list"
+            self._last_click = None  # a marker click is not the first half of a double click on the title
+            self._toggle_pin(visible_items(state)[hit.index])
         elif hit.kind == "item":
             self._click_item(hit.index)
         elif hit.kind in ("list_header", "list_blank"):
@@ -1316,7 +1351,7 @@ class App:
             return
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)
-        elif kind in ("item", "list_header", "list_blank", "button") and self.mode != "right":
+        elif kind in ("item", "item_marker", "list_header", "list_blank", "button") and self.mode != "right":
             self._scroll_list(step)
 
     # ----- launching -------------------------------------------------------

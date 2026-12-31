@@ -470,5 +470,70 @@ class QuotaHintTests(unittest.TestCase):
                     assert_frame_fits(self, render_pane("right", pane_state(labels, quota=None, quota_hint=hint), 24, rows), 24, rows)
 
 
+class BackgroundAndPinnedMarkerTests(unittest.TestCase):
+    """A background shell's marker, a pinned conversation's red marker, and the marker's two columns as a pin hit zone."""
+
+    BACKGROUND = "CLAUDE_RUN_STATUS_BACKGROUND"
+    NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+    def items(self) -> list:
+        return [
+            conv("bg", "/w/alpha", title="Shell", status=self.BACKGROUND, is_alive=True),
+            conv("idle", "/w/alpha", title="Open", is_alive=True),
+            conv("busy", "/w/alpha", title="Busy", status=RUNNING, is_alive=True),
+            conv("wait", "/w/alpha", title="Asking", status=WAITING, is_alive=True, waiting_for="input needed"),
+            conv("closed", "/w/alpha", title="Closed"),
+        ]
+
+    def state(self, **overrides) -> ViewState:
+        return ViewState(conversations=self.items(), now=self.NOW, **overrides)
+
+    def test_a_background_shell_is_a_green_half_circle_and_adds_no_text(self) -> None:
+        rows = [strip_ansi(line).rstrip() for line in render_pane("left", self.state(), 40, 30).split("\n")]
+        self.assertIn("◐ Shell", rows)
+        self.assertIn("\x1b[32m◐ \x1b[0mShell", render_pane("left", self.state(), 40, 30))
+
+    def test_without_a_pin_the_other_markers_keep_their_colours(self) -> None:
+        frame = render_pane("left", self.state(), 40, 30)
+        self.assertIn("\x1b[38;5;245m● \x1b[0mOpen", frame)  # gray: open, not working
+        self.assertIn("\x1b[32m● \x1b[0mBusy", frame)
+        self.assertIn("\x1b[38;5;178m◆ \x1b[0mAsking", frame)
+        self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
+
+    def test_a_pinned_pane_is_red_in_every_state_and_the_shape_tells_which(self) -> None:
+        frame = render_pane("left", self.state(pinning=True, pinned_ids=frozenset({"bg", "idle", "busy", "wait"})), 40, 30)
+        self.assertIn("\x1b[31m◐ \x1b[0mShell", frame)
+        self.assertIn("\x1b[31m● \x1b[0mOpen", frame)
+        self.assertIn("\x1b[31m◉ \x1b[0mBusy", frame)
+        self.assertIn("\x1b[31m◆ \x1b[0mAsking", frame)
+        self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
+
+    def test_a_pin_on_a_closed_conversation_changes_nothing(self) -> None:
+        frame = render_pane("left", self.state(pinning=True, pinned_ids=frozenset({"closed"})), 40, 30)
+        self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
+
+    def test_the_first_two_columns_of_a_title_line_are_the_marker_hit_zone_when_pinning(self) -> None:
+        state = self.state(pinning=True)
+        index = ui_mod.visible_items(state).index(self.items()[1])  # the "Open" conversation; index 0 is the New row
+        title_y = 3 + 2 * index  # header rows are 0-2, each conversation takes two rows
+        self.assertEqual(ui_mod.hit_test(state, 40, 30, 0, title_y, pane="left"), ui_mod.Hit("item_marker", index))
+        self.assertEqual(ui_mod.hit_test(state, 40, 30, 1, title_y, pane="left"), ui_mod.Hit("item_marker", index))
+        self.assertEqual(ui_mod.hit_test(state, 40, 30, 2, title_y, pane="left"), ui_mod.Hit("item", index))
+        self.assertEqual(ui_mod.hit_test(state, 40, 30, 0, title_y + 1, pane="left"), ui_mod.Hit("item", index))  # meta line
+
+    def test_the_marker_is_a_plain_item_click_when_the_desk_cannot_pin(self) -> None:
+        index = ui_mod.visible_items(self.state()).index(self.items()[1])
+        self.assertEqual(ui_mod.hit_test(self.state(), 40, 30, 0, 3 + 2 * index, pane="left"), ui_mod.Hit("item", index))
+        pinning = self.state(pinning=True)
+        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, 3, pane="left"), ui_mod.Hit("item", 0))  # the New row has no pin
+        standalone_y = 4 + 2 * index  # the standalone screen has a top bar above the list
+        self.assertEqual(ui_mod.hit_test(pinning, 40, 30, 0, standalone_y, pane=None), ui_mod.Hit("item", index))
+
+    def test_the_footer_names_the_pin_key_only_in_the_sidebar_of_a_pinning_desk(self) -> None:
+        self.assertIn("P Pin", strip_ansi(render_pane("left", self.state(pinning=True), 120, 16)))
+        self.assertNotIn("P Pin", strip_ansi(render_pane("left", self.state(), 120, 16)))
+        self.assertNotIn("P Pin", strip_ansi(render_pane("right", self.state(pinning=True), 120, 16)))
+
+
 if __name__ == "__main__":
     unittest.main()

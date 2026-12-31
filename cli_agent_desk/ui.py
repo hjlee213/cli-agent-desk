@@ -50,6 +50,7 @@ HLINE = "─"
 VLINE = "│"
 PROVIDER_KEY = "f Provider"  # the provider filter key; shown in the footer only when the desk has several providers
 NEXT_PROVIDER_KEY = "N Next provider"  # rotates the New row's provider; shown next to PROVIDER_KEY in a multi-provider desk
+PIN_KEY = "P Pin"  # pins the selected conversation's pane; shown in the sidebar footer only when the desk can pin (desk-cli)
 NEW_PROVIDER_MARK = "▾"  # ends the New row's provider selector, which reads as a button
 FOOTER_KEYS = (
     "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
@@ -69,6 +70,7 @@ TWO_PANEL_COLS = 60
 RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
 MIN_PANE_WIDTH = 20
 PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
+MARKER_COLS = 2  # the list marker and the space after it, at the start of a conversation's title line (the pin hit zone)
 BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -124,6 +126,8 @@ class ViewState:
     quotas: dict[str, QuotaInfo | None] = field(default_factory=dict)  # quota of every provider of the desk
     quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
     provider_labels: dict[str, UiLabels] = field(default_factory=dict)  # wording of every provider of the desk
+    pinning: bool = False  # desk-cli only: a conversation can be pinned (its marker, or P)
+    pinned_ids: frozenset[str] = frozenset()  # conversation ids whose live pane is pinned; read back from the pane options
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -447,6 +451,8 @@ def _footer_keys(state: ViewState, mode: str) -> str:
     if mode == "pane-right":
         return PANE_RIGHT_KEYS
     keys = PANE_LEFT_KEYS if mode == "pane-left" else FOOTER_KEYS
+    if state.pinning and mode == "pane-left":
+        keys = keys.replace("Switch centre", f"Switch centre  {PIN_KEY}", 1)
     if state.desk_providers:
         keys = keys.replace("/ Search", f"/ Search  {PROVIDER_KEY}  {NEXT_PROVIDER_KEY}", 1)
     return keys
@@ -603,10 +609,13 @@ def _hit_panel(
     items = visible_items(state)
     index = state.list_offset + (local_y - 3) // 2
     if index < len(items):
-        if items[index] is None and state.desk_providers and (local_y - 3) % 2 == 0:
+        title_line = (local_y - 3) % 2 == 0
+        if items[index] is None and state.desk_providers and title_line:
             start, end = _provider_selector_span(state, width)
             if start <= local_x < end:
                 return Hit("new_provider_cycle")  # the New row's provider selector steps to the next provider
+        if pane == "left" and state.pinning and title_line and items[index] is not None and local_x < MARKER_COLS:
+            return Hit("item_marker", index)  # the status marker: a click pins or unpins, it does not switch
         return Hit("item", index)
     return Hit("list_blank")
 
@@ -812,7 +821,7 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
             else:
                 rows.append(_line([(f"  in {target}", DIM)], base))
             continue
-        dot, dot_codes = _marker(item)
+        dot, dot_codes = _marker(item, item.conversation_id in state.pinned_ids)
         title_codes = _join_codes(BOLD, accent) if _is_current(state, item) else ""
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, title_codes)], base))
         age = relative_time(item.last_modified_time, now)
@@ -824,13 +833,21 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
     return header + rows
 
 
-def _marker(item: ConversationSummary) -> tuple[str, str]:
-    """The list marker: busy, waiting on the user, idle with its process still open, or closed."""
+def _marker(item: ConversationSummary, pinned: bool = False) -> tuple[str, str]:
+    """The list marker: busy, waiting on the user, idle or idle with a background shell running, or closed.
+
+    A pinned conversation whose process is open is red whatever it is doing, and the shape still tells its state:
+    running ``◉``, waiting ``◆``, background ``◐``, idle ``●``.
+    """
     if item.is_running:
-        return "●", GREEN
+        return ("◉", RED) if pinned else ("●", GREEN)
     if item.is_waiting:
-        return "◆", AMBER
-    return ("●", GRAY) if item.is_alive else ("○", DIM)
+        return "◆", RED if pinned else AMBER
+    if not item.is_alive:
+        return "○", DIM
+    if item.is_background:
+        return "◐", RED if pinned else GREEN
+    return "●", RED if pinned else GRAY
 
 
 def _run_state(item: ConversationSummary) -> tuple[str, str]:

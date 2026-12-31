@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cli_agent_desk.models import DEFAULT_WINDOW  # noqa: E402
 from cli_agent_desk.providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names  # noqa: E402
 from cli_agent_desk.providers import claude as claude_mod  # noqa: E402
-from cli_agent_desk.providers.base import RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
+from cli_agent_desk.providers.base import RUN_BACKGROUND, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from cli_agent_desk.providers.claude import AI_USAGE_CACHE, ClaudeProvider, clean_user_text, load_quota  # noqa: E402
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -418,6 +418,27 @@ class RunningStateTests(ProviderTestCase):
         write_marker(self.root, dead_pid(), SID, "busy")
         self.assertFalse(self.provider.list_conversations()[0].is_running)
         self.assertEqual(self.provider.running_ids(), set())
+
+    def test_a_shell_marker_is_a_background_run_state_not_busy_or_waiting(self) -> None:
+        write_session(self.root, [user_line("work")])
+        write_marker(self.root, os.getpid(), SID, "shell")  # Claude Code: idle, with a background shell running
+        conv = self.provider.list_conversations()[0]
+        self.assertTrue(conv.is_alive)
+        self.assertTrue(conv.is_background)
+        self.assertFalse(conv.is_running)
+        self.assertFalse(conv.is_waiting)
+        self.assertEqual(conv.status, "CLAUDE_RUN_STATUS_BACKGROUND")
+        self.assertIsNone(conv.waiting_for)
+        self.assertEqual(self.provider.running_ids(), set())
+        self.assertEqual(self.provider.live_states()[SID].status, RUN_BACKGROUND)
+
+    def test_an_idle_marker_is_not_a_background_run_state(self) -> None:
+        write_session(self.root, [user_line("work")])
+        write_marker(self.root, os.getpid(), SID, "idle")
+        conv = self.provider.list_conversations()[0]
+        self.assertFalse(conv.is_background)
+        self.assertEqual(conv.status, "CLAUDE_RUN_STATUS_IDLE")
+        self.assertEqual(self.provider.live_states()[SID].status, RUN_IDLE)
 
     def test_missing_marker_is_not_running(self) -> None:
         write_session(self.root, [user_line("work")])
@@ -869,6 +890,18 @@ class FixtureTests(unittest.TestCase):
     def test_quota(self) -> None:
         quota = load_quota(FIXTURE_ROOT / "quota-claude.json", now=NOW)
         self.assertEqual((quota.five_hour_remaining_pct, quota.weekly_remaining_pct), (92.0, 74.0))
+
+
+class DuplicateProcessTests(unittest.TestCase):
+    def test_the_busier_of_two_processes_on_one_conversation_wins_in_either_file_order(self) -> None:
+        for first, second in (("busy", "idle"), ("idle", "busy")):
+            with tempfile.TemporaryDirectory() as tmp:
+                sessions = Path(tmp) / "sessions"
+                sessions.mkdir()
+                for name, status in (("1", first), ("2", second)):
+                    record = {"sessionId": "s", "status": status, "pid": os.getpid()}
+                    (sessions / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+                self.assertEqual(claude_mod.live_sessions(Path(tmp))["s"].status, "busy")
 
 
 if __name__ == "__main__":
