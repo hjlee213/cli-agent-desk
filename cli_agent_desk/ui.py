@@ -59,6 +59,9 @@ FOOTER_KEYS = (
 PANE_LEFT_KEYS = (
     "↑/↓ Select  Enter/dbl-click Switch centre  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh"
 )
+PANE_LEFT_VIEWER_KEYS = (
+    "↑/↓ Select  click View  Enter/dbl-click Resume  w Workspace  / Search  n New  [ ] Widths  = Reset  m Mouse  r Refresh"
+)
 PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse"
 SEARCH_KEYS = "Type to filter  Enter keep  Esc clear  ↑/↓ Select"
 DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
@@ -70,6 +73,10 @@ TWO_PANEL_COLS = 60
 RESIZE_STEP = 3  # columns per [ / ] press, both standalone and tmux
 MIN_PANE_WIDTH = 20
 PILL_WIDTH = 3  # the "[«]" / "[»]" collapse buttons drawn at the right edge of a pane header
+RESUME_LABEL = "[ Resume ]"  # the viewer's bar: starts the CLI of the conversation it shows (desk-cli)
+VIEWER_HINT = "n new · ↑/↓ J/K scroll"
+VIEWER_HINT_ROWS = 4  # the viewer shows its key hint under the Resume bar only from this many rows up
+VIEWER_EMPTY = "No conversation selected. Pick one on the left, or press n for a new one."
 MARKER_COLS = 2  # the list marker and the space after it, at the start of a conversation's title line (the pin hit zone)
 BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
 
@@ -127,7 +134,8 @@ class ViewState:
     quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
     provider_labels: dict[str, UiLabels] = field(default_factory=dict)  # wording of every provider of the desk
     pinning: bool = False  # desk-cli only: a conversation can be pinned (its marker, or P)
-    pinned_ids: frozenset[str] = frozenset()  # conversation ids whose live pane is pinned; read back from the pane options
+    viewer: bool = False  # desk-cli: a click on a conversation shows it, a double click resumes it
+    pinned_keys: frozenset[tuple[str, str]] = frozenset()  # (provider, conversation id) pairs pinned in the shared pins file
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -450,9 +458,10 @@ def _footer_keys(state: ViewState, mode: str) -> str:
         return SEARCH_KEYS
     if mode == "pane-right":
         return PANE_RIGHT_KEYS
-    keys = PANE_LEFT_KEYS if mode == "pane-left" else FOOTER_KEYS
+    keys = (PANE_LEFT_VIEWER_KEYS if state.viewer else PANE_LEFT_KEYS) if mode == "pane-left" else FOOTER_KEYS
     if state.pinning and mode == "pane-left":
-        keys = keys.replace("Switch centre", f"Switch centre  {PIN_KEY}", 1)
+        anchor = "click View" if state.viewer else "Switch centre"
+        keys = keys.replace(anchor, f"{anchor}  {PIN_KEY}", 1)
     if state.desk_providers:
         keys = keys.replace("/ Search", f"/ Search  {PROVIDER_KEY}  {NEXT_PROVIDER_KEY}", 1)
     return keys
@@ -462,6 +471,8 @@ def _footer_rows(state: ViewState, cols: int, mode: str) -> list[Row]:
     rows: list[Row] = []
     if state.message:
         rows.append(_text(state.message, YELLOW))
+    if mode == "pane-center":  # the viewer's keys are in its own hint line
+        return rows
     if mode in ("two", "one"):
         rows.append(_text(f"Narrow terminal ({cols} cols): Tab switches panels; 95+ columns shows all three.", YELLOW))
     rows += [_text(line, DIM) for line in wrap_width(_footer_keys(state, mode), cols)[:2]]
@@ -491,7 +502,7 @@ def compute_geometry(state: ViewState, cols: int, rows: int, pane: str | None = 
         footer = _footer_rows(state, cols, mode)
         footer = footer[max(0, len(footer) - rows):]
         body_h = rows - len(footer)
-        panel = "list" if pane == "left" else "right"
+        panel = {"left": "list", "right": "right"}.get(pane, "center")
         return Geometry(0, 0, body_h, footer, [(panel, 0, cols)])
 
     mode = layout_mode(cols)
@@ -578,6 +589,8 @@ def _hit_panel(
 ) -> Hit:
     on_pill = _pill_fits(width) and local_x >= width - PILL_WIDTH
     if panel == "center":
+        if pane == "center" and local_y == viewer_bar_row(height):
+            return Hit("resume")  # the viewer's Resume bar: the whole row
         return Hit("center")
     if panel == "right":
         if local_y == 0 and pane == "right" and on_pill:
@@ -821,7 +834,7 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
             else:
                 rows.append(_line([(f"  in {target}", DIM)], base))
             continue
-        dot, dot_codes = _marker(item, item.conversation_id in state.pinned_ids)
+        dot, dot_codes = _marker(item, (item.provider, item.conversation_id) in state.pinned_keys)
         title_codes = _join_codes(BOLD, accent) if _is_current(state, item) else ""
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, title_codes)], base))
         age = relative_time(item.last_modified_time, now)
@@ -836,11 +849,11 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
 def _marker(item: ConversationSummary, pinned: bool = False) -> tuple[str, str]:
     """The list marker: busy, waiting on the user, idle or idle with a background shell running, or closed.
 
-    A pinned conversation whose process is open is red whatever it is doing, and the shape still tells its state:
-    running ``◉``, waiting ``◆``, background ``◐``, idle ``●``.
+    Running is ``◉`` and waiting ``◆``, background ``◐``, idle ``●``. A pinned conversation whose process is open is
+    red whatever it is doing; a closed one is ``○`` even when pinned.
     """
     if item.is_running:
-        return ("◉", RED) if pinned else ("●", GREEN)
+        return "◉", RED if pinned else GREEN
     if item.is_waiting:
         return "◆", RED if pinned else AMBER
     if not item.is_alive:
@@ -901,25 +914,47 @@ def _transcript_rows(messages: list[TranscriptMessage], width: int, accent: str)
     return rows
 
 
-def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> list[Row]:
-    item = selected_item(state)
-    accent = state.labels.accent_sgr
-    rule_codes = accent if state.focus == "center" else DIM
+def viewer_bar_row(height: int) -> int:
+    """Row of the viewer's Resume bar: the second-to-last row, or the last one when the pane is too short for a hint."""
+    return height - 2 if height >= VIEWER_HINT_ROWS else height - 1
+
+
+def _resume_bar(width: int, accent: str) -> Row:
+    """The viewer's full-width Resume bar: reverse video in the accent colour, clickable across its whole width."""
+    text = truncate_width(f"{RESUME_LABEL}  Enter", width)
+    return _text(text + " " * max(0, width - display_width(text)), _join_codes(REVERSE, BOLD, accent))
+
+
+def _rule_codes(state: ViewState, accent: str) -> str:
+    """Colour of the rule under a panel header: the accent while the panel has focus."""
+    return accent if state.focus == "center" else DIM
+
+
+def _center_panel(state: ViewState, width: int, height: int, now: datetime, viewer: bool = False) -> list[Row]:
+    """The transcript of the selected conversation (standalone centre), or of the one the state file names (``viewer``).
+
+    The viewer is the desk-cli centre pane while no CLI runs: its header holds the title and the conversation's info,
+    and its ``RESUME_LABEL`` bar is the row above the key hint at the bottom (``viewer_bar_row``).
+    """
+    item = state.pinned if viewer else selected_item(state)
     if item is None:
-        return _new_session_rows(state, width, rule_codes)[:height]
+        if viewer:
+            return [_text(line, DIM) for line in wrap_width(VIEWER_EMPTY, width)][:height]
+        return _new_session_rows(state, width, _rule_codes(state, state.labels.accent_sgr))[:height]
+    accent = (state.labels_for(item.provider) if viewer else state.labels).accent_sgr
+    rule_codes = _rule_codes(state, accent)
 
     status_text, status_codes = _run_state(item)
-    header: list[Row] = [_text(line, BOLD) for line in wrap_width(item.title, width)[:2]]
-    header.append(
-        _line(
-            [
-                (f"{workspace_label(item.workspace_path)} · {item.conversation_id[:8]} · ", DIM),
-                (status_text, status_codes),
-            ]
-        )
-    )
+    info = (f"{workspace_label(item.workspace_path)} · {item.conversation_id[:8]} · ", DIM)
+    if viewer:
+        header: list[Row] = [_text(truncate_width(item.title, width), BOLD)]
+    else:
+        header = [_text(line, BOLD) for line in wrap_width(item.title, width)[:2]]
+    header.append(_line([info, (status_text, status_codes)]))
     header.append(_text(HLINE * width, rule_codes))
-    header = header[: max(0, height - 1)]
+    show_hint = not viewer or height >= VIEWER_HINT_ROWS
+    tail_h = 2 if viewer and show_hint else 1  # the bar and its hint, or the single hint line of the standalone centre
+    header = header[: max(0, height - tail_h)]
 
     messages = state.transcript[0] if state.transcript else []
     if state.transcript is None:
@@ -929,15 +964,19 @@ def _center_panel(state: ViewState, width: int, height: int, now: datetime) -> l
     else:
         lines = _transcript_rows(messages, width, accent)
 
-    content_h = max(0, height - len(header) - 1)
+    content_h = max(0, height - len(header) - tail_h)
     back = min(max(0, state.transcript_scroll), max(0, len(lines) - content_h))
     state.transcript_scroll = back
     start = max(0, len(lines) - content_h - back)
     shown = lines[start:start + content_h]
-    hint = "Enter resume · o window · n new · J/K scroll"
+    hint = VIEWER_HINT if viewer else "Enter resume · o window · n new · J/K scroll"
     if back:
         hint += f" · ↑{back} lines"
-    return (header + shown + [_text(hint, DIM)])[:height]
+    if not viewer:
+        return (header + shown + [_text(hint, DIM)])[:height]
+    tail = [_resume_bar(width, accent)] + ([_text(hint, DIM)] if show_hint else [])
+    shown = shown + [_text("") for _ in range(content_h - len(shown))]  # the bar stays on the pane's bottom rows
+    return (header + shown + tail)[:height]
 
 
 def _usage_rows(stats: ContextStats, width: int) -> list[Row]:
@@ -1074,7 +1113,7 @@ def _build_panel(name: str, state: ViewState, width: int, height: int, now: date
     if name == "list":
         return _left_panel(state, width, height, now, collapse_pill=pane == "left")
     if name == "center":
-        return _center_panel(state, width, height, now)
+        return _center_panel(state, width, height, now, viewer=pane == "center")
     if pane == "right":
         return _right_panel(
             state, width, height, now, state.pinned,

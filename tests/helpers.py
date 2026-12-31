@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -17,11 +19,22 @@ DEFAULT_TIME = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 STANDARD_SGR = frozenset({0, 1, 2, 7, 31, 32, 33, 34, 35, 36})  # the 16-colour attributes and colours the renderer uses
 
 
+def isolate_user_config() -> None:
+    """``setUpModule`` for modules whose tests reach the shared pins file (a sweep, a switch, a pin): ``XDG_CONFIG_HOME``
+    points at a temporary directory for the module, so no test reads or writes the user's real pins.json."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp.name})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def skip_state_migration() -> None:
-    """``setUpModule`` for modules whose tests run ``main()`` on a launch path: keeps it off the real ~/.cache and ~/.config."""
+    """``setUpModule`` for modules whose tests run ``main()`` on a launch path: keeps it off the real ~/.cache, ~/.config and pins file."""
     patcher = mock.patch("cli_agent_desk.__main__.migrate_legacy_state", return_value=[])
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+    isolate_user_config()
 
 
 def palette_violations(code: str, labels: UiLabels) -> list[str]:

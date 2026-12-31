@@ -7,6 +7,8 @@ One loop serves three modes:
   which rewrites the shared state file and respawns the centre pane.
 * ``right`` - the tmux context monitor, pinned to the conversation in the shared
   state file and locking onto a brand-new conversation when one appears.
+* ``center`` - the desk-cli transcript viewer in the centre slot while no CLI runs: it shows the conversation
+  the state file names, and Enter (or ``[Resume]``) swaps its CLI in through ``bridge``.
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ from .data import (
 from .desk import DESK_CLI_NAME, DeskProfile, desk_labels, write_default_provider
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
+from .pins import flip_pin, load_pins, pins_path
 from .providers import Provider, get_provider
 from .providers.base import new_session_id
 from .tmux_launcher import (
@@ -59,14 +62,14 @@ from .tmux_launcher import (
     Tmux,
     TmuxError,
     apply_saved_tmux_widths,
+    conv_has_pane,
     current_window_width,
-    pinned_conv_ids,
     read_workspace_meta,
     reclaim_hidden,
     reset_pane_widths,
     save_current_tmux_widths,
+    stamp_centre_pane,
     toggle_pane,
-    toggle_pin,
 )
 from .ui import (
     RESIZE_STEP,
@@ -103,6 +106,7 @@ REFRESH_SECONDS = 60.0
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
+CENTRE_CHECK_SECONDS = 1.0  # how often the sidebar of a viewer desk checks that the centre pane is still there
 TRANSCRIPT_CACHE_SIZE = 64
 SCROLL_STEP = 5
 WHEEL_LINES = 3
@@ -117,10 +121,14 @@ class CenterBridge(Protocol):
     """Switches the tmux centre pane to a conversation (or a fresh session when ``item`` is None).
 
     ``provider`` names the provider of a fresh session; a conversation always uses its own provider.
+    ``resume`` starts (or swaps in) the CLI of a conversation the viewer shows. Bridges may also offer
+    ``keep_centre`` to restore the viewer after the centre pane has gone; the sidebar calls it when present.
     """
 
     def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str],
                provider: str | None = None) -> None: ...
+
+    def resume(self, item: ConversationSummary, known_ids: list[str]) -> None: ...
 
 
 def _resolve(provider: Provider | None) -> Provider:
@@ -284,6 +292,12 @@ def build_pane_snapshot(
         else:
             owner = _owner_of(providers, primary, state.pinned.provider)
             state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True, provider=owner)
+    elif pane == "center":
+        active = read_active_state(state_path or default_state_path(profile if profile is not None else primary)) or ActiveState()
+        state.pinned = pinned_for(active, state.conversations)
+        if state.pinned is not None:
+            owner = _owner_of(providers, primary, state.pinned.provider)
+            state.transcript = load_transcript(state.pinned.conversation_id, provider=owner)
     else:
         state.selected = 1 if len(visible_items(state)) > 1 else 0
     return state
@@ -313,8 +327,9 @@ class App:
         idle_ttl: float = IDLE_TTL_MINUTES,
         idle_cap: int = IDLE_CAP,
         initial_notice: str = "",
+        pins_file: Path | None = None,  # None: the shared pins file under the user config dir
     ) -> None:
-        if mode not in ("standalone", "left", "right"):
+        if mode not in ("standalone", "left", "right", "center"):
             raise ValueError(f"unknown mode: {mode}")
         self.interval = interval
         self.mode = mode
@@ -327,6 +342,7 @@ class App:
         self.reclaim = reclaim
         self.idle_ttl = idle_ttl  # minutes
         self.idle_cap = idle_cap
+        self.pins_file = pins_file
         self.state_path = state_path or default_state_path(profile if profile is not None else self.provider)
         # None keeps widths in memory only; the CLI always passes the real layout file.
         self.layout_path = layout_path
@@ -334,6 +350,7 @@ class App:
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
         self.state = _new_view(interval, self.provider, self.providers, bin_name)
+        self.state.viewer = self._viewer_desk()  # the sidebar's keys and footer differ in a viewer desk
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -363,6 +380,11 @@ class App:
         self._new_pending = False  # a session was started from New and the focus has not reached it yet
         self._current_prov = ""  # provider of ``_current``
         self._launch_state: ActiveState | None = None  # standalone agy: what resolve_new_conversation needs
+        self._last_centre_check = float("-inf")  # sidebar of a viewer desk: last check that the centre pane is in place
+        self._viewed: tuple[str, str] | None = None  # viewer: (conversation id, provider) shown last
+        self._resume_confirm: tuple[str, str] | None = None  # viewer: conversation with a "running elsewhere" warning
+        if mode == "center":
+            self.state.focus = "center"  # the viewer has no list to focus: its rule is the accent colour
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -485,8 +507,13 @@ class App:
             state.message = ""
         if self.mode == "right":
             self._sync_pinned(now)
-        if self.mode != "standalone":
+        elif self.mode == "center":
+            self._sync_viewed(now)
+        if self.mode in ("left", "right"):
             self._check_pane_drag()
+        if self.mode == "left" and now - self._last_centre_check >= CENTRE_CHECK_SECONDS:
+            self._last_centre_check = now
+            self._keep_centre()
         clamp_selection(state)
         if self.mode == "left":
             state.current_id = self._current_id()
@@ -495,6 +522,9 @@ class App:
         elif self.mode == "right":
             item = state.pinned
             state.transcript = None if item is None else self._transcript(item.conversation_id, stats_only=True, provider=item.provider)
+        elif self.mode == "center":
+            item = state.pinned
+            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider)
         else:
             item = selected_item(state)
             state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider)
@@ -540,6 +570,31 @@ class App:
                 self._last_refresh = now
         self.state.pinned = pinned_for(self._active, self.state.conversations)
         self.state.pinned_note = "" if self.state.pinned else "Waiting for a new conversation…"
+
+    def _sync_viewed(self, now: float) -> None:
+        """Viewer pane: show the conversation the state file names. A change of conversation reloads the list once."""
+        path = self.state_path
+        mtime = _mtime(path)
+        if mtime != self._state_mtime:
+            self._state_mtime = mtime
+            self._active = read_active_state(path) or ActiveState()
+            shown = (self._active.conversation_id or "", self._active.provider or "")
+            if shown != self._viewed:
+                self._viewed = shown
+                self._resume_confirm = None
+                self.state.transcript_scroll = 0
+                self.refresh_data()  # the newly shown conversation may be new to the list
+        self.state.pinned = pinned_for(self._active, self.state.conversations)
+
+    def _keep_centre(self) -> None:
+        """Sidebar of a viewer desk: put the viewer back when the centre pane has gone. Bridges without the method are skipped."""
+        keep = getattr(self.bridge, "keep_centre", None)
+        if keep is None:
+            return
+        try:
+            keep()
+        except (TmuxError, OSError):
+            pass  # no workspace on this server: the next check tries again
 
     def _provider_of(self, name: str | None) -> Provider:
         """The provider called ``name``; an empty or unknown name is the desk's primary provider."""
@@ -590,35 +645,59 @@ class App:
         if self.mode == "right" and self.reclaim:
             self._reclaim_hidden()
 
+    def _pins_file(self) -> Path:
+        return self.pins_file if self.pins_file is not None else pins_path()
+
     def _reload_pins(self) -> None:
-        """Read the pinned conversations back from the live panes' options, so a restarted sidebar shows the same pins."""
+        """Read the pins file into the sidebar's markers. Pins belong to conversations, so a restart shows the same ones."""
         if not self.state.pinning or self.mode != "left":
             return
-        try:
-            self.state.pinned_ids = pinned_conv_ids(self._tmux_client())
-        except (TmuxError, OSError):
-            self.state.pinned_ids = frozenset()  # no workspace session on this server, so no pane is pinned
+        self.state.pinned_keys = load_pins(self._pins_file())
 
     def _toggle_pin(self, item: ConversationSummary | None) -> None:
-        """Pin or unpin the live pane of ``item``. Only a conversation with a live pane can be pinned; it is never opened."""
+        """Pin or unpin ``item`` in the shared pins file. Any live conversation can be pinned, wherever it runs;
+        a closed one cannot."""
         if item is None:
             self._notify("Nothing to pin: select a conversation")
             return
+        provider = item.provider or self.provider.name
+        key = (provider, item.conversation_id)
+        path = self._pins_file()
+        if key not in load_pins(path) and not item.is_alive:
+            self._notify("closed: open it to pin")  # a pinned conversation that has since closed can still be unpinned
+            return
         try:
-            pinned = toggle_pin(self._tmux_client(), item.conversation_id, item.provider)
-        except (TmuxError, OSError) as exc:
+            pinned, moved = flip_pin(path, provider, item.conversation_id)
+        except OSError as exc:
             self._notify(f"pin failed: {exc}")
             return
+        here = pinned and self._pane_in_desk(item, provider)
         self._reload_pins()
-        if pinned is None:
-            self._notify("Only a conversation with an open pane can be pinned: open it first")
+        if moved is not None:
+            self._notify("corrupt pins.json moved aside")
+        elif not pinned:
+            self._notify(f"unpinned: {item.title}")
+        elif here:
+            self._notify(f"pinned: {item.title}")
         else:
-            self._notify(f"{'pinned' if pinned else 'unpinned'}: {item.title}")
+            self._notify("pinned: running outside desk-cli")
+
+    def _pane_in_desk(self, item: ConversationSummary, provider: str) -> bool:
+        """True when a live pane of this desk runs ``item``. The centre pane is stamped first when it shows ``item``
+        and carries no id yet."""
+        try:
+            tmux = self._tmux_client()
+            if item.conversation_id == self._current_id():
+                stamp_centre_pane(tmux, item.conversation_id, provider)
+            return conv_has_pane(tmux, item.conversation_id, provider)
+        except (TmuxError, OSError):
+            return False  # no workspace session on this server: the conversation runs elsewhere
 
     def _reclaim_hidden(self) -> None:
         """Sweep parked conversations: idle past the TTL, or above the idle cap. No workspace means nothing to sweep."""
         try:
-            reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap, providers=self.providers)
+            reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap, providers=self.providers,
+                           pins_file=self._pins_file())
         except (TmuxError, OSError):
             pass  # no workspace session on this server, or no tmux binary: the next refresh tries again
 
@@ -717,6 +796,8 @@ class App:
             if key == "r":
                 self.refresh_data()
                 self._notify("refreshed")
+        elif self.mode == "center":
+            self._handle_viewer_key(key)
         elif key == "P" and self.mode == "left" and state.pinning:
             self._toggle_pin(selected_item(state))
         elif key == "w":
@@ -1107,8 +1188,124 @@ class App:
     def _resize_key(self, key: str) -> None:
         if self.mode == "standalone":
             self._resize_standalone(key)
+        elif self.mode == "center":
+            if key == "=":  # the viewer has no border of its own to move: only the reset applies
+                self._resize_tmux_pane(key)
         else:
             self._resize_tmux_pane(key)
+
+    # ----- viewer (desk-cli centre pane while no CLI runs) -----------------
+
+    def _handle_viewer_key(self, key: str) -> None:
+        if key in ("\r", "\n"):
+            self._resume_viewed()
+        elif key == "n":
+            self._new_from_viewer()
+        elif key in ("up", "k"):
+            self._scroll_transcript(1)
+        elif key in ("down", "j"):
+            self._scroll_transcript(-1)
+        elif key == "K":
+            self._scroll_transcript(SCROLL_STEP)
+        elif key == "J":
+            self._scroll_transcript(-SCROLL_STEP)
+        elif key == "r":
+            self.refresh_data()
+            self._notify("refreshed")
+
+    def _known_ids(self) -> list[str]:
+        return [conv.conversation_id for conv in self.state.conversations]
+
+    def _viewer_desk(self) -> bool:
+        return self.profile is not None and self.profile.viewer
+
+    def _viewer_has_centre(self) -> bool:
+        """False once this viewer is parked: keys already queued in its terminal must not start anything any more."""
+        own = os.environ.get("TMUX_PANE", "")
+        owns = getattr(self.bridge, "owns_centre", None)
+        if self.mode != "center" or not own or owns is None:
+            return True
+        try:
+            return bool(owns(own))
+        except (TmuxError, OSError):
+            return False
+
+    def _resume_viewed(self) -> None:
+        """The viewer's Resume (Enter or the bar): resume the conversation it shows."""
+        if not self._viewer_has_centre():
+            return
+        self._resume_item(self.state.pinned)
+
+    def _resume_item(self, item: ConversationSummary | None) -> None:
+        """Resume ``item``: its live pane is swapped in, or its CLI starts with resume.
+
+        A conversation running outside this desk gets one warning; the next press (or double click) resumes it.
+        """
+        if item is None:
+            self._notify("nothing to resume: pick a conversation on the left")
+            return
+        provider = item.provider or self.provider.name
+        key = (item.conversation_id, provider)
+        try:
+            here = conv_has_pane(self._tmux_client(), item.conversation_id, provider)
+        except (TmuxError, OSError):
+            here = False  # no workspace on this server: nothing runs in this desk
+        if not here and item.is_alive and self._resume_confirm != key:
+            self._resume_confirm = key
+            again = "double-click again" if self.mode == "left" else "press Enter again"
+            self._notify(f"running elsewhere: {again} to resume it here")
+            return
+        self._resume_confirm = None
+        try:
+            self.bridge.resume(item, self._known_ids())  # type: ignore[union-attr]
+        except (OSError, RuntimeError) as exc:
+            self._notify(f"resume failed: {exc}")
+            return
+        self._notify(f"resumed: {item.title}")
+
+    def _click_viewed_item(self, index: int) -> None:
+        """Viewer desks: one click shows the conversation at once (its live pane swaps in, and no CLI starts). A second
+        click on the same row within the double-click window resumes it."""
+        previous = self._last_click
+        item = visible_items(self.state)[index]
+        if previous is not None and previous[1] == index and time.monotonic() - previous[0] <= DOUBLE_CLICK_SECONDS:
+            self._last_click = None
+            self._resume_item(item)
+            return
+        self._view_item(item)
+        # Stamped after showing: the second click is read only once the switch is done, so its time must not count.
+        self._last_click = (time.monotonic(), index)
+
+    def _view_item(self, item: ConversationSummary) -> None:
+        """Show ``item`` in the viewer; no CLI starts. The sidebar keeps the keyboard focus."""
+        try:
+            self.bridge.switch(item, target_workspace(self.state), self._known_ids())  # type: ignore[union-attr]
+        except (OSError, RuntimeError) as exc:
+            self._notify(f"switch failed: {exc}")
+            return
+        self._keep_sidebar_focus()
+        self._notify(f"viewing: {item.title}")
+
+    def _keep_sidebar_focus(self) -> None:
+        """A switch selects the centre pane; the sidebar selects itself again so the keys keep working here."""
+        own = os.environ.get("TMUX_PANE", "")
+        if not own:
+            return
+        try:
+            self._tmux_client().run("select-pane", "-t", own)
+        except (TmuxError, OSError):
+            pass
+
+    def _new_from_viewer(self) -> None:
+        """Start a new conversation in the folder being viewed; its CLI runs at once."""
+        if not self._viewer_has_centre():
+            return
+        item = self.state.pinned
+        workspace = str(Path.home()) if item is None else item.workspace_path
+        try:
+            self.bridge.switch(None, workspace, self._known_ids(), provider=self.provider.name)  # type: ignore[union-attr]
+        except (OSError, RuntimeError) as exc:
+            self._notify(f"could not start: {exc}")
 
     def _resize_standalone(self, key: str) -> None:
         """Adjust the 3-column side widths; ``=`` returns both to the default proportions."""
@@ -1268,7 +1465,7 @@ class App:
     # ----- mouse -----------------------------------------------------------
 
     def _pane(self) -> str | None:
-        return self.mode if self.mode in ("left", "right") else None
+        return self.mode if self.mode in ("left", "right", "center") else None
 
     def _handle_mouse(self, event: MouseEvent) -> None:
         state = self.state
@@ -1290,6 +1487,12 @@ class App:
             return
         if hit.kind == "collapse_right":
             self._toggle_side("right")
+            return
+        if self.mode == "center":
+            if hit.kind == "resume":
+                self._resume_viewed()
+            elif hit.kind == "center":
+                state.focus = "center"
             return
         if self.mode == "right":
             if hit.kind == "right_refresh":
@@ -1336,6 +1539,9 @@ class App:
             self._last_click = None
             self._activate(None)
             return
+        if self.mode == "left" and self._viewer_desk():
+            self._click_viewed_item(index)
+            return
         now = time.monotonic()
         previous = self._last_click
         self._last_click = (now, index)
@@ -1365,6 +1571,9 @@ class App:
         if item is None and provider is None and self.state.desk_providers:
             provider = self.state.new_provider or None  # the New row starts with the default as it is now, not at startup
         if self.mode == "left" and self.bridge is not None:
+            if item is not None and self._viewer_desk():
+                self._resume_item(item)  # viewer desks: Enter resumes, as a double click does
+                return
             self._switch_center(item, provider)
             return
         if item is None:

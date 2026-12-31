@@ -52,6 +52,7 @@ class DeskProfile:
     window_title: str
     wm_class: str
     icon_name: str
+    viewer: bool = False  # the centre pane shows a transcript viewer until a CLI is resumed (desk-cli only)
 
     @property
     def multi(self) -> bool:
@@ -145,4 +146,5 @@ def desk_cli_profile(default: str | None = None, which: Callable[[str], str | No
         window_title="CLI Desk",
         wm_class=DESK_CLI_NAME,
         icon_name=DESK_CLI_NAME,
+        viewer=True,
     )

@@ -30,6 +30,9 @@ from cli_agent_desk.providers.agy import AGY_LABELS, AGY_TMUX  # noqa: E402
 from cli_agent_desk.providers.base import TmuxNames, UiLabels  # noqa: E402
 from cli_agent_desk.providers.claude import CLAUDE_LABELS  # noqa: E402
 from cli_agent_desk.ui import ViewState  # noqa: E402
+from helpers import isolate_user_config  # noqa: E402
+
+setUpModule = isolate_user_config  # bridge switches sweep parked panes against the shared pins file
 from cli_agent_desk.workspace_store import default_workspaces_path  # noqa: E402
 
 FAKE_TMUX = TmuxNames(

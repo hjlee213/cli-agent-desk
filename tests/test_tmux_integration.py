@@ -21,6 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cli_agent_desk import pins as pins_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.active_state import read_active_state  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, LiveSession  # noqa: E402
@@ -31,8 +32,9 @@ from helpers import conv  # noqa: E402
 class RealTmuxWorkspaceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        # Private tmux socket dir so this never collides with a user's tmux server.
-        self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name})
+        # Private tmux socket dir so this never collides with a user's tmux server; the pins file of each test is its own.
+        self._env = mock.patch.dict(os.environ, {"TMUX_TMPDIR": self._tmp.name,
+                                                 "XDG_CONFIG_HOME": str(Path(self._tmp.name) / "config")})
         self._env.start()
         self.socket = f"desk-agy-test-{os.getpid()}"
         self.tmux = tl.Tmux(socket=self.socket)
@@ -414,23 +416,22 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
             with mock.patch.object(provider, "live_states", return_value=live), \
                     mock.patch.object(provider, "reports_status_since", True), \
                     mock.patch.object(tl.time, "time", return_value=base + 360):
-                self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), True)
-                self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset({"conv-a"}))
+                self.assertEqual(pins_mod.flip_pin(pins_mod.pins_path(), provider.name, "conv-a"), (True, None))
+                self.assertEqual(pins_mod.load_pins(pins_mod.pins_path()), frozenset({(provider.name, "conv-a")}))
                 self.assertEqual(tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=0), [])  # past the TTL, kept
                 self.assertIn(panes.center, self.live_pane_ids())
-                self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), False)
-                self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset())
+                self.assertEqual(pins_mod.flip_pin(pins_mod.pins_path(), provider.name, "conv-a"), (False, None))
+                self.assertEqual(pins_mod.load_pins(pins_mod.pins_path()), frozenset())
                 doomed = tl.reclaim_hidden(self.tmux, provider, idle_ttl=5, idle_cap=0)
         self.assertEqual(doomed, [panes.center])
 
-    def test_a_pin_is_lost_with_its_pane(self) -> None:
+    def test_a_pin_outlives_its_pane_because_it_belongs_to_the_conversation(self) -> None:
         panes = self.start_with("conv-a")
         self.switch("conv-b")  # conv-a is parked in its own window
         provider = self.bridge.provider
-        self.assertIs(tl.toggle_pin(self.tmux, "conv-a", provider.name), True)
-        self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset({"conv-a"}))
+        pins_mod.flip_pin(pins_mod.pins_path(), provider.name, "conv-a")
         self.tmux.run("kill-pane", "-t", panes.center)
-        self.assertEqual(tl.pinned_conv_ids(self.tmux), frozenset())
+        self.assertEqual(pins_mod.load_pins(pins_mod.pins_path()), frozenset({(provider.name, "conv-a")}))
 
 
 if __name__ == "__main__":

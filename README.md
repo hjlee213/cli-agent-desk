@@ -81,8 +81,8 @@ Click `[▼]` or press `w` to filter by workspace, collapse either side pane wit
 
 | Marker | State | Meaning |
 |---|---|---|
-| Green `●` | Working | Agent is actively running |
-| Amber `◆` | Waiting | Waiting for user input or permission approval (Claude only; in `desk-agy` waiting shows as green `●`) |
+| Green `◉` | Working | Agent is actively running |
+| Amber `◆` | Waiting | Waiting for user input or permission approval (Claude only; in `desk-agy` waiting shows as green `◉`) |
 | Gray `●` | Idle | Process is still open in a hidden tmux window |
 | Green `◐` | Background | Idle, but a background shell is still running (Claude only) |
 | Red `◉` / `◆` / `◐` / `●` | Pinned | desk-cli only: pinned; the shape shows running, waiting, background or idle |
@@ -150,7 +150,7 @@ The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (
 
 - **Separate workspace**: `desk-agy` uses its own tmux socket `cli-agent-desk-agy`, session `agy-desk`, cache and config directories, so it runs alongside `desk-claude`. `desk-agy --kill` stops only the agy workspace.
 - **Data it reads**: agy's own files under `~/.gemini/antigravity-cli` (conversation summaries and `brain/`), and the quota file `~/.cache/ai-usage/agy.json` (see [Quota](#quota)). Like `desk-claude`, it only reads them. Because Antigravity's GUI app and `agy` CLI do not share this conversation store, `desk-agy` lists `agy` CLI conversations only (whereas `desk-claude` shows both CLI and GUI/IDE sessions stored under `~/.claude/projects/`).
-- **Run states**: `agy` does not write a separate `WAITING` state to disk—while waiting for user input or approval, its conversation status stays `RUNNING` (or keeps an active step). `desk-agy` therefore classifies it as working (green `●`) rather than idle, so waiting sessions are not reclaimed by idle cleanup; the amber `◆` marker is Claude-only, and `desk-agy` distinguishes working (green `●`), open idle (gray `●`), and closed (dim `○`).
+- **Run states**: `agy` does not write a separate `WAITING` state to disk—while waiting for user input or approval, its conversation status stays `RUNNING` (or keeps an active step). `desk-agy` therefore classifies it as working (green `◉`) rather than idle, so waiting sessions are not reclaimed by idle cleanup; the amber `◆` marker is Claude-only, and `desk-agy` distinguishes working (green `◉`), open idle (gray `●`), and closed (dim `○`).
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
 - **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `desk-agy` for `desk-claude` and `agy` for `claude`. For `--gtk`, the default window title, WM class and icon name are `Antigravity Desk`, `desk-agy` and `desk-agy`.
 
@@ -159,13 +159,14 @@ The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (
 `bin/desk-cli` shows the conversations of every installed agent CLI (claude and agy) in one list, newest first.
 
 - **Installed CLIs only**: a provider whose command is not on `PATH` is left out. With none installed, `desk-cli` exits with an error.
-- **Pinning**: click the marker at the start of a row (its first two columns), or press `P`, to pin or unpin the selected conversation. Only a conversation with an open pane (centre or hidden) can be pinned, so open it first. A pin is stored on that tmux pane, so it survives a sidebar restart and ends when the pane closes.
+- **Pinning**: click the marker at the start of a row (its first two columns), or press `P`, to pin or unpin the selected conversation. Any live conversation (idle, background, running or waiting) can be pinned, wherever its process runs, including in another desk; a closed one (`○`) cannot. Pins are one shared file, `cli-agent-desk/pins.json` under the user config directory (`$XDG_CONFIG_HOME` or `~/.config`), so they survive restarts. A pinned conversation is never reclaimed by idle cleanup in any desk (`desk-claude`, `desk-agy`, `desk-cli`).
 - **Provider marks**: the second line of each row starts with the provider mark: `✻` (orange) for claude and `⋂` (blue) for agy. The `All / agy / claude` chips in the left header filter the list (click one, or press `f`); the filter combines with the workspace and search filters.
+- **Viewing before resuming**: a single click on a conversation shows its transcript in the centre pane (recent messages, plain text; scroll with the wheel, `J`/`K` or ↑/↓). Showing does not start a CLI. A double click, Enter, or the `[ Resume ]` bar at the bottom of the centre pane resumes it: a live conversation of this desk swaps in at once, and one running outside the desk gets one warning first, so the next resume confirms it. When the CLI exits, the centre returns to the transcript. `n` starts a new conversation at once.
 - **Own workspace**: its own tmux socket `cli-agent-desk-cli`, session `desk-cli`, and cache and config directories under `desk-cli`, so it runs alongside `desk-claude` and `desk-agy`.
 - **New sessions**: the `+ New Conversation` row shows the provider it starts, as a selector such as `[✻ claude ▾]`. One click on the selector (or `N`) moves to the next installed CLI, and each move is saved as the default. Enter or a click on the rest of the row starts a session with the shown provider.
 - **Default provider**: saved as `default_provider` in `~/.config/cli-agent-desk/desk-cli/config.json`. Without it, or when that CLI is not installed, the first installed CLI is used. `desk-cli --set-default NAME` saves it from the shell and exits.
 - **`--provider NAME`**: shows that provider for this run only and does not change the saved default. The list still shows every provider. The default is read at startup, so a desk that is already running keeps its default until it restarts.
-- **Not in this stage yet**: a bottom quota and context panel, transcript viewing, and content search.
+- **Not in this stage yet**: a bottom quota and context panel, and content search.
 
 ## Usage and CLI flags
 

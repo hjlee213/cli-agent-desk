@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli_agent_desk import __main__ as cli  # noqa: E402
 from cli_agent_desk import app as app_mod  # noqa: E402
+from cli_agent_desk import pins as pins_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.providers import agy as agy_mod  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
@@ -177,7 +178,9 @@ class _VanishingRunner(FakeTmux):
 
 
 class StubProvider:
-    """Only the two members ``reclaim_hidden`` reads: the live states and whether they carry status times."""
+    """Only the members ``reclaim_hidden`` reads: a name, the live states and whether they carry status times."""
+
+    name = "stub"
 
     def __init__(self, live: dict[str, LiveSession] | None = None, status_times: bool = True) -> None:
         self.live = live or {}
@@ -198,16 +201,25 @@ def parked(index: int, conv_id: str, last_used: int) -> tuple[str, ...]:
     return pane_row(f"%{10 + index}", "@5", conv_id=conv_id, last_used=str(last_used))
 
 
+def isolated_pins(testcase: unittest.TestCase) -> Path:
+    """A pins file in a temporary directory, so no test reads or writes the user's real pins.json."""
+    tmp = tempfile.TemporaryDirectory()
+    testcase.addCleanup(tmp.cleanup)
+    return Path(tmp.name) / "pins.json"
+
+
 class ReclaimHiddenTests(unittest.TestCase):
     def setUp(self) -> None:
         clock = mock.patch.object(tl.time, "time", return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
+        self.pins_file = isolated_pins(self)
 
     def run_sweep(self, table: list[tuple[str, ...]], provider: StubProvider | None = None, *, idle_ttl: float = 5.0,
                   idle_cap: int = 4, children=None, vanished: tuple[str, ...] = ()) -> tuple[list[str], _VanishingRunner]:
         fake = _VanishingRunner(options=dict(WORKSPACE_OPTIONS), pane_tables=[table], vanished=vanished)
-        doomed = tl.reclaim_hidden(tl.Tmux(runner=fake), provider or StubProvider(), idle_ttl, idle_cap, children=children)
+        doomed = tl.reclaim_hidden(tl.Tmux(runner=fake), provider or StubProvider(), idle_ttl, idle_cap, children=children,
+                                   pins_file=self.pins_file)
         return doomed, fake
 
     def test_an_idle_parked_conversation_past_the_ttl_is_reclaimed_and_a_recent_one_is_kept(self) -> None:
@@ -403,11 +415,6 @@ class ProviderLiveStateTests(unittest.TestCase):
             })
 
 
-def pinned_parked(index: int, conv_id: str, last_used: int) -> tuple[str, ...]:
-    """A parked pane carrying the pin option (the seventh listing column)."""
-    return (f"%{10 + index}", "@5", "0", conv_id, str(last_used), "", "1")
-
-
 class PinAndBackgroundReclaimTests(unittest.TestCase):
     """A background shell and a pin both keep a parked pane out of the sweep, and neither counts towards the cap."""
 
@@ -415,10 +422,12 @@ class PinAndBackgroundReclaimTests(unittest.TestCase):
         clock = mock.patch.object(tl.time, "time", return_value=NOW)
         clock.start()
         self.addCleanup(clock.stop)
+        self.pins_file = isolated_pins(self)
 
     def sweep(self, tables: list[list[tuple[str, ...]]], live: dict[str, LiveSession], idle_cap: int = 4) -> tuple[list[str], list[list[str]]]:
         fake = _VanishingRunner(options=dict(WORKSPACE_OPTIONS), pane_tables=tables)
-        doomed = tl.reclaim_hidden(tl.Tmux(runner=fake), StubProvider(live), 5.0, idle_cap, children=lambda: {})
+        doomed = tl.reclaim_hidden(tl.Tmux(runner=fake), StubProvider(live), 5.0, idle_cap, children=lambda: {},
+                                   pins_file=self.pins_file)
         return doomed, [c for c in fake.commands() if c[0] == "kill-pane"]
 
     def test_a_background_pane_is_neither_reclaimed_nor_counted(self) -> None:
@@ -442,18 +451,27 @@ class PinAndBackgroundReclaimTests(unittest.TestCase):
         self.assertEqual(kills, [])
 
     def test_a_pinned_parked_conversation_is_kept_and_not_counted_against_the_cap(self) -> None:
-        table = layout([pinned_parked(0, "kept", NOW_INT - 3600), parked(1, "c1", NOW_INT - 10), parked(2, "c2", NOW_INT - 11)])
+        pins_mod.flip_pin(self.pins_file, "stub", "kept")
+        table = layout([parked(0, "kept", NOW_INT - 3600), parked(1, "c1", NOW_INT - 10), parked(2, "c2", NOW_INT - 11)])
         live = {"kept": LiveSession(RUN_IDLE, status_since=NOW - 3600)}
         doomed, kills = self.sweep([table], live, idle_cap=2)
         self.assertEqual(doomed, [])  # past the TTL but pinned; the two others fit under a cap of two
         self.assertEqual(kills, [])
 
-    def test_a_pin_added_during_the_scan_stops_the_kill(self) -> None:
-        # The first listing sees the pane unpinned; the re-read just before the kill sees the pin.
-        unpinned = layout([parked(0, "old", NOW_INT - 3600)])
-        pinned = layout([pinned_parked(0, "old", NOW_INT - 3600)])
+    def test_a_pin_is_per_provider_so_the_same_id_of_another_provider_is_reclaimed(self) -> None:
+        pins_mod.flip_pin(self.pins_file, "agy", "old")
+        table = layout([parked(0, "old", NOW_INT - 3600)])
         live = {"old": LiveSession(RUN_IDLE, status_since=NOW - 3600)}
-        doomed, kills = self.sweep([unpinned, pinned], live)
+        doomed, _ = self.sweep([table], live)
+        self.assertEqual(doomed, ["%10"])
+
+    def test_a_pin_added_during_the_scan_stops_the_kill(self) -> None:
+        # The listing reads no pins; the re-read just before the kill reads the pin made in the meantime.
+        table = layout([parked(0, "old", NOW_INT - 3600)])
+        live = {"old": LiveSession(RUN_IDLE, status_since=NOW - 3600)}
+        with mock.patch.object(tl, "load_pins", side_effect=[frozenset(), frozenset({("stub", "old")})]) as read:
+            doomed, kills = self.sweep([table], live)
+        self.assertEqual(read.call_count, 2)
         self.assertEqual(doomed, [])
         self.assertEqual(kills, [])
 

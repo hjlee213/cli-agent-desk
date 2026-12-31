@@ -53,6 +53,7 @@ from .tmux_launcher import (
     attach_env,
     ensure_workspace,
     kill_workspace,
+    return_to_viewer,
     run_center_runner,
     tmux_available,
     toggle_pane,
@@ -101,8 +102,8 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     parser = argparse.ArgumentParser(prog=bin_name, description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="run the single-screen TUI instead of the tmux workspace")
-    mode.add_argument("--pane", choices=("left", "right"),
-                      help="run one tmux pane (sidebar or context monitor)")
+    mode.add_argument("--pane", choices=("left", "right", "center"),
+                      help="run one tmux pane (sidebar, context monitor, or desk-cli's transcript viewer)")
     mode.add_argument("--center-runner", action="store_true",
                       help="run the agent CLI in the centre pane and wait for Enter when it exits")
     mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
@@ -136,6 +137,7 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                         help="shared active-conversation JSON (default: active.json in the provider's state directory)")
     parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
     parser.add_argument("--conv", help="conversation id for --center-runner (omit for a new session)")
+    parser.add_argument("--back-to-viewer", action="store_true", help=argparse.SUPPRESS)  # --center-runner in a viewer desk
     parser.add_argument("--cwd", help="working directory for --center-runner")
     parser.add_argument("--layout-file", type=Path, default=DEFAULT_LAYOUT_PATH,
                         help="saved pane widths, kept across runs (default: layout.json in the provider's state directory)")
@@ -298,6 +300,9 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
                         provider=provider, profile=profile))
 
     if args.center_runner:
+        if args.back_to_viewer and profile is not None:  # a viewer desk: the runner hands the centre back when the CLI exits
+            return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider,
+                                     after_exit=_returning_to_viewer(args, identity))
         return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider)
 
     if args.gtk:
@@ -351,8 +356,13 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
             bridge = TmuxBridge(tmux, args.state_file, args.center_pane, provider=provider, idle_cap=args.idle_cap,
-                                profile=profile)
+                                profile=profile, layout_path=args.layout_file, interval=args.interval)
             workspaces_path = args.workspaces_file
+        elif args.pane == "center":
+            if profile is None or not profile.viewer:
+                parser.error("--pane center is the transcript viewer of desk-cli")
+            bridge = TmuxBridge(tmux, args.state_file, args.center_pane or "", provider=provider, idle_cap=args.idle_cap,
+                                profile=profile, layout_path=args.layout_file, interval=args.interval)
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider,
                         profile=profile, tmux=tmux, reclaim=args.pane == "right", idle_ttl=args.idle_ttl,
@@ -380,6 +390,20 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             notice = "tmux not found — standalone preview (install tmux for live 3-pane workspace)"
     return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
                     provider=provider, profile=profile, **({"initial_notice": notice} if notice else {})))
+
+
+def _returning_to_viewer(args: argparse.Namespace, identity: DeskProfile) -> Callable[[], object]:
+    """After-exit step of a viewer desk's centre runner: hand the centre back to the viewer, if this pane still holds it."""
+    tmux = Tmux(socket=args.tmux_socket, names=identity.tmux)
+    pane = os.environ.get("TMUX_PANE", "")
+
+    def back() -> None:
+        try:
+            return_to_viewer(tmux, pane)
+        except (TmuxError, OSError):
+            pass  # the runner's pane closes as it returns; the sidebar restores the viewer if the centre is still empty
+
+    return back
 
 
 def _set_default(parser: argparse.ArgumentParser, name: str, installed: Sequence[str], config_dir: Path) -> int:

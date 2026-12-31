@@ -318,7 +318,7 @@ class RenderHotPathTests(unittest.TestCase):
             conv("d", "/w/alpha", title="Closed"),
         ]
         frame = render_pane("left", ViewState(conversations=items, now=now), 40, 30)
-        self.assertIn("\x1b[32m● \x1b[0mBusy", frame)
+        self.assertIn("\x1b[32m◉ \x1b[0mBusy", frame)  # green running, same shape as a pinned one
         self.assertIn("\x1b[38;5;178m◆ \x1b[0mAsking", frame)
         self.assertIn("\x1b[38;5;245m● \x1b[0mOpen", frame)  # gray: the process is open but not working
         self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)  # dim: nothing is running
@@ -496,20 +496,28 @@ class BackgroundAndPinnedMarkerTests(unittest.TestCase):
     def test_without_a_pin_the_other_markers_keep_their_colours(self) -> None:
         frame = render_pane("left", self.state(), 40, 30)
         self.assertIn("\x1b[38;5;245m● \x1b[0mOpen", frame)  # gray: open, not working
-        self.assertIn("\x1b[32m● \x1b[0mBusy", frame)
+        self.assertIn("\x1b[32m◉ \x1b[0mBusy", frame)  # green: running, in every desk
         self.assertIn("\x1b[38;5;178m◆ \x1b[0mAsking", frame)
         self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
 
     def test_a_pinned_pane_is_red_in_every_state_and_the_shape_tells_which(self) -> None:
-        frame = render_pane("left", self.state(pinning=True, pinned_ids=frozenset({"bg", "idle", "busy", "wait"})), 40, 30)
+        pinned = frozenset(("", cid) for cid in ("bg", "idle", "busy", "wait"))  # conv() leaves the provider empty
+        frame = render_pane("left", self.state(pinning=True, pinned_keys=pinned), 40, 30)
         self.assertIn("\x1b[31m◐ \x1b[0mShell", frame)
         self.assertIn("\x1b[31m● \x1b[0mOpen", frame)
         self.assertIn("\x1b[31m◉ \x1b[0mBusy", frame)
         self.assertIn("\x1b[31m◆ \x1b[0mAsking", frame)
         self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
 
+    def test_a_pin_is_keyed_by_provider_so_the_same_id_of_another_provider_is_not_red(self) -> None:
+        items = self.items()
+        items[1] = dataclasses.replace(items[1], provider="agy")  # "idle" belongs to agy; the pin is for claude's "idle"
+        frame = render_pane("left", ViewState(conversations=items, now=self.NOW, pinning=True,
+                                              pinned_keys=frozenset({("claude", "idle")})), 40, 30)
+        self.assertIn("\x1b[38;5;245m● \x1b[0mOpen", frame)
+
     def test_a_pin_on_a_closed_conversation_changes_nothing(self) -> None:
-        frame = render_pane("left", self.state(pinning=True, pinned_ids=frozenset({"closed"})), 40, 30)
+        frame = render_pane("left", self.state(pinning=True, pinned_keys=frozenset({("", "closed")})), 40, 30)
         self.assertIn("\x1b[2m○ \x1b[0mClosed", frame)
 
     def test_the_first_two_columns_of_a_title_line_are_the_marker_hit_zone_when_pinning(self) -> None:

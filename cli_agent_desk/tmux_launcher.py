@@ -21,6 +21,7 @@ from .active_state import ActiveState, now_iso, read_active_state, write_active_
 from .data import ConversationSummary, existing_dir, merge_conversations
 from .desk import DeskProfile, desk_labels
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
+from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
 from .providers.base import RUN_IDLE, LiveSession, TmuxNames, new_session_id
@@ -43,6 +44,8 @@ PROC_ROOT = Path("/proc")
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 RESIZE_DIRECTIONS = ("L", "R", "U", "D")
 SIDE_PANES = ("left", "right")
+VIEWER_ROLE = "viewer"  # role option of the transcript viewer pane (desk-cli): it runs no conversation, so it is never reclaimed
+VIEWER_WINDOW = "viewer"  # name of the hidden window the viewer sits in while a CLI holds the centre
 COPY_MODE_TABLES = ("copy-mode", "copy-mode-vi")
 WHEEL_SCROLL_LINES = 3
 TOUCH_SCROLL_KEYS = ("F6", "M-3")
@@ -172,10 +175,12 @@ def right_args(
     return _with_layout_file(args, layout_path)
 
 
-def center_args(conv_id: str | None, cwd: str) -> list[str]:
+def center_args(conv_id: str | None, cwd: str, back_to_viewer: bool = False) -> list[str]:
     args = ["--center-runner"]
     if conv_id:
         args += ["--conv", conv_id]
+    if back_to_viewer:  # a viewer desk: when the CLI exits, the viewer takes the centre back and the runner ends
+        args.append("--back-to-viewer")
     return [*args, "--cwd", cwd]
 
 
@@ -187,8 +192,30 @@ def center_command(
     profile: DeskProfile | None = None,
 ) -> str:
     """Centre pane command. It always names the provider it runs, so no desk falls back to its default agent."""
-    return pane_shell_command(center_args(conv_id, cwd), provider=provider, socket=socket, profile=profile,
-                              explicit_provider=True)
+    back = profile is not None and profile.viewer
+    return pane_shell_command(center_args(conv_id, cwd, back_to_viewer=back), provider=provider, socket=socket,
+                              profile=profile, explicit_provider=True)
+
+
+def viewer_command(
+    state_path: Path,
+    interval: float,
+    layout_path: Path | None,
+    provider: Provider | None = None,
+    socket: str | None = None,
+    profile: DeskProfile | None = None,
+    idle_cap: int | None = None,
+) -> str:
+    """Command of the transcript viewer pane (``--pane center``): it shows the conversation the state file names.
+
+    ``provider`` is the provider a new conversation from the viewer starts (the desk's primary one); ``idle_cap``
+    is the desk's own cap, so the viewer's bridge reclaims parked conversations exactly as the desk does.
+    """
+    args = ["--pane", "center", "--state-file", str(state_path), "--interval", f"{interval:g}"]
+    if idle_cap is not None:
+        args += ["--idle-cap", str(idle_cap)]
+    return pane_shell_command(_with_layout_file(args, layout_path), provider=provider, socket=socket, profile=profile,
+                              explicit_provider=profile is not None and profile.multi)
 
 
 def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int, int]:
@@ -576,6 +603,7 @@ def create_workspace(
     idle_ttl: float = IDLE_TTL_MINUTES,
     idle_cap: int = IDLE_CAP,
     profile: DeskProfile | None = None,
+    viewer: bool = False,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -585,6 +613,7 @@ def create_workspace(
     is handed to the sidebar so its workspace list matches the saved preferences.
     ``idle_ttl`` (minutes) and ``idle_cap`` reach the right and left panes, which reclaim parked conversations.
     Every pane command names ``provider`` (the default provider when None) and the socket.
+    ``viewer`` starts the centre as the transcript viewer instead of a CLI; no CLI runs until one is resumed.
     """
     provider = get_provider() if provider is None else provider
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
@@ -604,12 +633,19 @@ def create_workspace(
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
+        if viewer:
+            centre_command = viewer_command(state_path, interval, layout_path, provider=primary, socket=tmux.socket,
+                                            profile=profile, idle_cap=idle_cap)
+        else:
+            centre_command = center_command(conv_id, start, provider=provider, socket=tmux.socket, profile=profile)
         center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
-                          "-P", "-F", "#{pane_id}",
-                          center_command(conv_id, start, provider=provider, socket=tmux.socket, profile=profile))
-        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id or "")
-        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("provider"), provider.name)
-        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
+                          "-P", "-F", "#{pane_id}", centre_command)
+        if viewer:  # no conversation and no last_used stamp: the viewer is never a conversation pane
+            tmux.run("set-option", "-p", "-t", center, tmux.names.opt("role"), VIEWER_ROLE)
+        else:
+            tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id or "")
+            tmux.run("set-option", "-p", "-t", center, tmux.names.opt("provider"), provider.name)
+            tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
         _configure_center_pane(tmux, center)
         right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
@@ -908,8 +944,11 @@ def ensure_workspace(
         ),
         state_path,
     )
+    # A viewer desk opens on the newest conversation without a CLI. With no conversation at all there is nothing
+    # to view, so a fresh session starts as before.
+    viewer = profile is not None and profile.viewer and bool(conversations)
     create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, start,
-                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile)
+                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer)
     return True
 
 
@@ -934,46 +973,46 @@ class ConvPane:
     conv_id: str
     last_used: int
     provider: str = ""  # provider name stamped on the pane; empty for panes made before the option existed
-    pinned: bool = False  # the user pinned this conversation (desk-cli): never reclaimed, not counted towards the cap
+    role: str = ""  # VIEWER_ROLE for the transcript viewer; empty for every other pane
+
+    @property
+    def viewer(self) -> bool:
+        return self.role == VIEWER_ROLE
 
 
 def _session_panes(tmux: Tmux) -> list[ConvPane]:
     conv, last_used, provider = tmux.names.opt("conv"), tmux.names.opt("last_used"), tmux.names.opt("provider")
-    pinned = tmux.names.opt("pinned")
+    role = tmux.names.opt("role")
     out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
-                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{pinned}}}")
+                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{role}}}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
-        pane_id, window_id, dead, conv_id, last_used_text, provider_name, pinned_text = (line.split("\t") + [""] * 7)[:7]
+        pane_id, window_id, dead, conv_id, last_used_text, provider_name, role_name = (line.split("\t") + [""] * 7)[:7]
         panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id,
-                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name, pinned_text == "1"))
+                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name, role_name))
     return panes
 
 
-def pinned_conv_ids(tmux: Tmux) -> frozenset[str]:
-    """Conversation ids whose live pane carries the pin option. The pin is a pane option, so it reads back after a restart."""
-    return frozenset(pane.conv_id for pane in _session_panes(tmux) if pane.pinned and pane.conv_id and not pane.dead)
+def conv_has_pane(tmux: Tmux, conv_id: str, provider: str) -> bool:
+    """True when a live pane of this desk, centre or hidden, runs ``conv_id`` of ``provider``."""
+    return any(not pane.dead and not pane.viewer and pane.conv_id == conv_id
+               and (not pane.provider or pane.provider == provider)
+               for pane in _session_panes(tmux))
 
 
-def toggle_pin(tmux: Tmux, conv_id: str, provider: str = "") -> bool | None:
-    """Flip the pin of the live pane that runs ``conv_id`` and return the new state; None when no live pane runs it.
+def stamp_centre_pane(tmux: Tmux, conv_id: str, provider: str) -> None:
+    """Stamp the centre pane with ``conv_id`` and ``provider`` when it carries no conversation yet.
 
-    A conversation whose id is not known yet (empty) has no pane to pin. The option lives on the pane, so it ends with it.
+    A new agy conversation gets its id from the Right pane after launch, and the centre pane keeps an empty ``conv``
+    until the next switch away. Pinning that conversation stamps the pane, so the pane is found and its pin protects it.
     """
-    if not conv_id:
-        return None
-    pane = next((each for each in _session_panes(tmux)
-                 if not each.dead and each.conv_id == conv_id and (not each.provider or not provider or each.provider == provider)),
-                None)
-    if pane is None:
-        return None
-    option = tmux.names.opt("pinned")
-    if pane.pinned:
-        tmux.run("set-option", "-p", "-t", pane.pane_id, "-u", option)
-        return False
-    tmux.run("set-option", "-p", "-t", pane.pane_id, option, "1")
-    return True
+    center = _session_option(tmux, tmux.names.opt("center"))
+    pane = next((each for each in _session_panes(tmux) if center and each.pane_id == center), None)
+    if pane is None or pane.dead or pane.viewer or pane.conv_id or (pane.provider and pane.provider != provider):
+        return
+    tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id)
+    tmux.run("set-option", "-p", "-t", center, tmux.names.opt("provider"), provider)
 
 
 def _session_option(tmux: Tmux, name: str) -> str:
@@ -999,7 +1038,7 @@ class HiddenPane:
     status_since: float | None = None  # when the status began; None when the conversation has no live marker
     has_children: bool = False  # the agent process has a child, such as a background job
     age_rule: bool = True  # False for a provider with no status times (agy): it is only ever reclaimed by the cap
-    pinned: bool = False  # pinned by the user: never reclaimed, and not counted towards the cap
+    pinned: bool = False  # its conversation is pinned in the shared pins file: never reclaimed, and not counted towards the cap
 
 
 def _parked_since(pane: HiddenPane) -> float:
@@ -1089,14 +1128,17 @@ def reclaim_hidden(
     idle_cap: int,
     children: Callable[[], ProcessTable | None] | None = None,
     providers: Mapping[str, Provider] | None = None,
+    pins_file: Path | None = None,
 ) -> list[str]:
     """Kill the parked conversation panes that ``reclaim`` picks, and return their pane ids.
 
     ``idle_ttl`` is in minutes. Each pane's own provider decides whether the age rule applies: agy has no status
     times, so its parked panes are only held to ``idle_cap``. ``providers`` maps names to the providers of a
     multi-provider desk; a pane names its provider in its option, and only a multi-provider desk skips panes
-    without one. The centre and side panes are never candidates. ``children`` returns the process table, or None
-    when it cannot be read, and then every live process counts as having children; it defaults to ``process_children``.
+    without one. The centre and side panes are never candidates. A pane whose (provider, conversation) is pinned in
+    the pins file (``pins_file``, default: the shared one) is never killed; the file is read again before each kill.
+    ``children`` returns the process table, or None when it cannot be read, and then every live process counts as
+    having children; it defaults to ``process_children``.
     """
     opt = tmux.names.opt
     fixed = {pane for pane in (_session_option(tmux, opt(name)) for name in ("center", "left", "right")) if pane}
@@ -1106,6 +1148,7 @@ def reclaim_hidden(
     # A pane without a last_used stamp is still being set up (the right pane sweeps while a switch creates one).
     hidden = [pane for pane in _session_panes(tmux)
               if pane.window_id != main_window and pane.pane_id not in fixed and pane.last_used > 0
+              and not pane.viewer  # the viewer runs no conversation and is never reclaimed
               and (not multi or pane.provider in desk)]  # a multi-provider desk keeps only panes of its own providers
     if not hidden:
         return []
@@ -1118,21 +1161,25 @@ def reclaim_hidden(
     table: ProcessTable | None = {}
     if any(state is not None and state.pid is not None and state.status == RUN_IDLE for state in states):
         table = (process_children if children is None else children)()
+    pins_file = pins_path() if pins_file is None else pins_file
+    pins = load_pins(pins_file)
     candidates = []
     for pane, owner, state in zip(hidden, owners, states):
+        pinned = pane.conv_id != "" and (getattr(owner, "name", ""), pane.conv_id) in pins
         if state is None:  # no live marker: only the hidden time is known
             candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used), age_rule=owner.reports_status_since,
-                                         pinned=pane.pinned))
+                                         pinned=pinned))
             continue
         guarded = state.pid is not None and (table is None or state.pid in table)
         candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded,
-                                     owner.reports_status_since, pane.pinned))
+                                     owner.reports_status_since, pinned))
     doomed = reclaim(candidates, time.time(), idle_ttl * 60, idle_cap)
-    snapshot = {pane.pane_id: pane.last_used for pane in hidden}
+    snapshot = {pane.pane_id: (pane.last_used, getattr(owner, "name", "")) for pane, owner in zip(hidden, owners)}
     reclaimed = []
     for pane_id in doomed:
-        if not _still_parked(tmux, pane_id, snapshot[pane_id]):
-            continue  # taken, moved or used since the snapshot; the scan above may have been slow
+        last_used, owner_name = snapshot[pane_id]
+        if not _still_parked(tmux, pane_id, last_used, owner_name, pins_file):
+            continue  # taken, moved, used or pinned since the snapshot; the scan above may have been slow
         try:
             tmux.run("kill-pane", "-t", pane_id)
         except TmuxError:
@@ -1141,15 +1188,103 @@ def reclaim_hidden(
     return reclaimed
 
 
-def _still_parked(tmux: Tmux, pane_id: str, last_used: int) -> bool:
-    """Re-read a pane just before reclaim kills it. False when it is now the centre or a side pane, has moved to the
-    main window, was pinned, or was used again since the snapshot."""
+def _still_parked(tmux: Tmux, pane_id: str, last_used: int, owner_name: str, pins_file: Path) -> bool:
+    """Re-read a pane and the pins file just before reclaim kills the pane. False when it is now the centre or a side
+    pane, has moved to the main window, was used again since the snapshot, or its conversation is pinned now."""
     opt = tmux.names.opt
     if any(_session_option(tmux, opt(name)) == pane_id for name in ("center", "left", "right")):
         return False
     main_window = _session_option(tmux, opt("win"))
     pane = next((p for p in _session_panes(tmux) if p.pane_id == pane_id), None)
-    return pane is not None and pane.window_id != main_window and pane.last_used == last_used and not pane.pinned
+    if pane is None or pane.window_id == main_window or pane.last_used != last_used:
+        return False
+    return not (pane.conv_id and (owner_name, pane.conv_id) in load_pins(pins_file))
+
+
+def _live_viewer(tmux: Tmux) -> str | None:
+    """Pane id of a live transcript viewer in this desk (shown or parked), or None."""
+    for pane in _session_panes(tmux):
+        if pane.viewer and not pane.dead:
+            return pane.pane_id
+    return None
+
+
+def ensure_viewer(tmux: Tmux, command: str) -> str:
+    """Pane id of the live transcript viewer; when there is none, a new one is made in a hidden window."""
+    live = _live_viewer(tmux)
+    if live is not None:
+        return live
+    pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", VIEWER_WINDOW, "-c", str(Path.home()),
+                       "-P", "-F", "#{pane_id}", command)
+    tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), VIEWER_ROLE)
+    _configure_center_pane(tmux, pane_id)
+    return pane_id
+
+
+def restore_centre(tmux: Tmux, command: str, layout_path: Path | None = None) -> bool:
+    """Put a viewer back in the centre slot when the centre pane has gone (killed, or its CLI exited without a return).
+
+    The side panes go back to their saved widths (the default proportions without a saved layout) and the viewer
+    takes the centre's columns. Returns True when it restored the slot. False when the centre is still there, the
+    workspace is not built, or neither side pane is in the window.
+    """
+    try:
+        meta = read_workspace_meta(tmux)
+        panes = _window_panes(tmux, meta.window)
+    except TmuxError:
+        return False
+    # Judged from the window, not from the centre option: a swap can land between the two reads. Any pane that is not
+    # a side pane is the centre, so the slot is not empty.
+    if any(pane_id not in (meta.left, meta.right) for pane_id in panes):
+        return False
+    sides = [side for side in SIDE_PANES if meta.pane(side) in panes]
+    if not sides:
+        return False
+    window_w = _window_width(tmux, meta.window)
+    if window_w < MIN_COLUMNS:
+        return False
+    saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
+    left_w, _centre_w, right_w = layout_widths(window_w, saved)
+    widths = _fit_widths(window_w, {side: (left_w if side == "left" else right_w) for side in sides})
+    # The viewer is split off the wider visible side, which has the columns for it; _settle then sizes all three panes.
+    anchor = max(sides, key=lambda side: panes[meta.pane(side)].width)
+    argv = ["split-window", "-d", "-h"]
+    if anchor == "right":  # the viewer goes to the left of the right pane
+        argv.append("-b")
+    argv += ["-t", meta.pane(anchor), "-c", str(Path.home()), "-P", "-F", "#{pane_id}", command]
+    centre = tmux.run(*argv)
+    for stale in _session_panes(tmux):  # a parked viewer is stateless: the new one replaces every other
+        if stale.viewer and stale.pane_id != centre:
+            try:
+                tmux.run("kill-pane", "-t", stale.pane_id)
+            except TmuxError:
+                pass
+    tmux.run("set-option", "-p", "-t", centre, tmux.names.opt("role"), VIEWER_ROLE)
+    _configure_center_pane(tmux, centre)
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("center"), centre)
+    _settle(tmux, replace(meta, center=centre), widths, window_w)
+    return True
+
+
+def return_to_viewer(tmux: Tmux, pane_id: str) -> bool:
+    """Called by a centre runner whose CLI has exited. When its pane still holds the centre and a viewer is parked,
+    the viewer takes the slot; the runner's pane moves to the viewer's old place and closes when the runner returns.
+
+    Without a parked viewer nothing is swapped: the runner's pane closes and the sidebar's next check restores the
+    viewer with the desk's own settings. The swap is conditional, so a switch made meanwhile is not undone.
+    False when ``pane_id`` is not the centre.
+    """
+    if not pane_id or _session_option(tmux, tmux.names.opt("center")) != pane_id:
+        return False
+    viewer = _live_viewer(tmux)
+    if viewer is None:
+        return False
+    center = tmux.names.opt("center")
+    session = tmux.names.session
+    # One tmux invocation, and the condition is read by tmux when it runs: the centre must still be this pane.
+    tmux.run("if-shell", "-t", session, "-F", f"#{{==:#{{{center}}},{pane_id}}}",
+             f"swap-pane -d -s {viewer} -t {pane_id} ; set-option -t {session} {center} {viewer}")
+    return True
 
 
 class TmuxBridge:
@@ -1159,6 +1294,9 @@ class TmuxBridge:
     current centre pane there and swaps the chosen pane into the centre slot, so
     its process survives. Panes carry the ``conv``, ``provider`` and ``last_used`` user
     options so a later switch can find a conversation that is still running.
+
+    In a viewer desk (``profile.viewer``) the centre shows the transcript viewer whenever no CLI
+    runs there: ``switch`` to a conversation with no live pane only shows it, and ``resume`` starts its CLI.
     """
 
     def __init__(
@@ -1169,6 +1307,8 @@ class TmuxBridge:
         provider: Provider | None = None,
         idle_cap: int = IDLE_CAP,
         profile: DeskProfile | None = None,
+        layout_path: Path | None = None,
+        interval: float = 60.0,
     ) -> None:
         self.tmux = tmux
         self.state_path = state_path
@@ -1182,6 +1322,9 @@ class TmuxBridge:
             profile.providers if profile is not None else {self.provider.name: self.provider}
         )
         self.multi = profile is not None and profile.multi
+        self.layout_path = layout_path  # the viewer's command passes it on
+        self.interval = interval
+        self.viewer = profile is not None and profile.viewer
 
     def _provider(self, name: str | None) -> Provider:
         """The provider called ``name``; an empty or unknown name means the desk's primary provider."""
@@ -1191,6 +1334,23 @@ class TmuxBridge:
         """True when ``pane`` runs ``conv_id`` of ``provider``. A pane with no provider option counts only in a single-provider desk."""
         return pane.conv_id == conv_id and (pane.provider == provider.name or (not pane.provider and not self.multi))
 
+    def _centre(self) -> str:
+        return _session_option(self.tmux, self.tmux.names.opt("center")) or self.center_pane
+
+    def _viewer_command(self) -> str:
+        return viewer_command(self.state_path, self.interval, self.layout_path, self.provider,
+                              self.tmux.socket, self.profile, idle_cap=self.idle_cap)
+
+    def keep_centre(self) -> bool:
+        """Viewer desks: put the viewer back when the centre pane has gone. True when it did; a no-op otherwise."""
+        if not self.viewer:
+            return False
+        return restore_centre(self.tmux, self._viewer_command(), self.layout_path)
+
+    def owns_centre(self, pane_id: str) -> bool:
+        """True when ``pane_id`` is the centre pane now. A viewer checks its own pane before it acts on a key."""
+        return bool(pane_id) and self._centre() == pane_id
+
     def switch(
         self,
         item: ConversationSummary | None,
@@ -1198,7 +1358,39 @@ class TmuxBridge:
         known_ids: list[str],
         provider: str | None = None,
     ) -> None:
-        """Show ``item`` in the centre; with None, start a new session of ``provider`` (the primary one when None)."""
+        """Show ``item`` in the centre; with None, start a new session of ``provider`` (the primary one when None).
+
+        In a viewer desk an ``item`` with no live pane here is only shown in the viewer; its CLI does not start.
+        """
+        if self.viewer:
+            self.keep_centre()  # the centre may have gone since the last check: restore it before anything starts
+            if item is not None:
+                self._adopt_centre_id()  # a fresh session's id must be known before the live-pane lookup
+                if self._live_pane(item) is None:
+                    self._show(item, known_ids)
+                    return
+        self._change(item, workspace, known_ids, provider)
+
+    def resume(self, item: ConversationSummary, known_ids: list[str]) -> None:
+        """Swap in the live pane of ``item``, or start its CLI with ``resume``, and park the viewer."""
+        self.keep_centre()
+        self._change(item, item.workspace_path, known_ids, None)
+
+    def _live_pane(self, item: ConversationSummary) -> ConvPane | None:
+        """A live pane of this desk that runs ``item``, or None."""
+        target = self._provider(item.provider)
+        left, right = _session_option(self.tmux, self.tmux.names.opt("left")), _session_option(self.tmux, self.tmux.names.opt("right"))
+        return next((pane for pane in _session_panes(self.tmux) if not pane.dead
+                     and pane.pane_id not in (left, right) and self._holds(pane, item.conversation_id, target)), None)
+
+    def _change(
+        self,
+        item: ConversationSummary | None,
+        workspace: str,
+        known_ids: list[str],
+        provider: str | None = None,
+    ) -> None:
+        """Swap a CLI pane into the centre: the one already running ``item``, else a new one (started with resume or as a new session)."""
         if item is not None:
             conv_id = item.conversation_id
             recorded_workspace = item.workspace_path
@@ -1212,30 +1404,14 @@ class TmuxBridge:
         cwd = existing_dir(recorded_workspace)
         now_ts = str(int(time.time()))
 
-        current_center = _session_option(self.tmux, self.tmux.names.opt("center")) or self.center_pane
+        current_center = self._centre()
         prev_active = read_active_state(self.state_path)
         panes = _session_panes(self.tmux)
         current = next((pane for pane in panes if pane.pane_id == current_center), None)
-        if prev_active is not None and prev_active.conversation_id and current is not None and not current.conv_id:
-            # A fresh session gets its id from the Right pane after it starts; remember it on the pane.
-            # Only when the pane is of that provider or has none: a pane of another CLI keeps its own provider.
-            owner = self._provider(prev_active.provider)
-            if not current.provider or current.provider == owner.name:
-                self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("conv"), prev_active.conversation_id)
-                self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("provider"), owner.name)
-                current = replace(current, conv_id=prev_active.conversation_id, provider=owner.name)
-
-        write_active_state(
-            ActiveState(
-                conversation_id=conv_id,
-                workspace_path=recorded_workspace,
-                title=title,
-                launched_at=now_iso(),
-                known_ids=tuple(known_ids),
-                provider=target.name,
-            ),
-            self.state_path,
-        )
+        if current is None and self.viewer:  # nothing to park or swap: refuse before a CLI is started in a hidden window
+            raise TmuxError("the centre pane is gone and the viewer could not be restored; no conversation was started")
+        current = self._adopt_fresh_id(current, prev_active)
+        self._write_active(conv_id, recorded_workspace, title, known_ids, target)
         left = _session_option(self.tmux, self.tmux.names.opt("left"))
         right = _session_option(self.tmux, self.tmux.names.opt("right"))
 
@@ -1254,16 +1430,83 @@ class TmuxBridge:
         else:
             new_center = self._start_background_pane(conv_id, cwd, now_ts, target)
 
-        if current is not None and not current.dead:
-            # The pane being left was in use until now; its stamp starts the hidden grace period.
-            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
-        self.tmux.run("swap-pane", "-d", "-s", new_center, "-t", current_center)
-        self.tmux.run("set-option", "-t", self.tmux.names.session, self.tmux.names.opt("center"), new_center)
+        self._park(current, current_center, now_ts)
+        self._swap_into_centre(new_center, current_center)
         self.center_pane = new_center
         if current is not None and current.dead:
             self.tmux.run("kill-pane", "-t", current_center)
         self.tmux.run("select-pane", "-t", new_center)
         reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap, providers=self.providers)
+
+    def _show(self, item: ConversationSummary, known_ids: list[str]) -> None:
+        """Show ``item`` in the viewer: the viewer takes the centre slot and no CLI starts."""
+        target = self._provider(item.provider)
+        now_ts = str(int(time.time()))
+        current_center = self._centre()
+        prev_active = read_active_state(self.state_path)
+        current = next((pane for pane in _session_panes(self.tmux) if pane.pane_id == current_center), None)
+        current = self._adopt_fresh_id(current, prev_active)
+        self._write_active(item.conversation_id, item.workspace_path, item.title, known_ids, target)
+        if current is not None and current.viewer and not current.dead:
+            return  # the viewer already holds the centre and follows the state file
+        viewer = ensure_viewer(self.tmux, self._viewer_command())
+        self._park(current, current_center, now_ts)
+        self._swap_into_centre(viewer, current_center)
+        self.center_pane = viewer
+        if current is not None and current.dead:
+            self.tmux.run("kill-pane", "-t", current_center)
+        self.tmux.run("select-pane", "-t", viewer)
+        reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap, providers=self.providers)
+
+    def _swap_into_centre(self, pane_id: str, current_center: str) -> None:
+        """Swap ``pane_id`` into the centre slot and name it the centre. In a viewer desk both go in one tmux call, so the
+        sidebar's centre check never sees the swap without the new centre id; other desks keep their two calls."""
+        swap = ["swap-pane", "-d", "-s", pane_id, "-t", current_center]
+        name = ["set-option", "-t", self.tmux.names.session, self.tmux.names.opt("center"), pane_id]
+        if self.viewer:
+            self.tmux.run(*swap, ";", *name)
+        else:
+            self.tmux.run(*swap)
+            self.tmux.run(*name)
+
+    def _adopt_centre_id(self) -> None:
+        """Stamp the centre pane with the id of a fresh session whose id the Right pane has written to the state file."""
+        current_center = self._centre()
+        current = next((pane for pane in _session_panes(self.tmux) if pane.pane_id == current_center), None)
+        self._adopt_fresh_id(current, read_active_state(self.state_path))
+
+    def _adopt_fresh_id(self, current: ConvPane | None, prev_active: ActiveState | None) -> ConvPane | None:
+        """A fresh session gets its id from the Right pane after it starts; remember it on the centre pane it runs in.
+
+        Only when that pane is of the same provider or has none: a pane of another CLI keeps its own provider.
+        The viewer never takes an id. Returns the pane, updated when it was stamped.
+        """
+        if prev_active is None or not prev_active.conversation_id or current is None or current.viewer or current.conv_id:
+            return current
+        owner = self._provider(prev_active.provider)
+        if current.provider and current.provider != owner.name:
+            return current
+        self.tmux.run("set-option", "-p", "-t", current.pane_id, self.tmux.names.opt("conv"), prev_active.conversation_id)
+        self.tmux.run("set-option", "-p", "-t", current.pane_id, self.tmux.names.opt("provider"), owner.name)
+        return replace(current, conv_id=prev_active.conversation_id, provider=owner.name)
+
+    def _park(self, current: ConvPane | None, current_center: str, now_ts: str) -> None:
+        """The pane being left was in use until now; its stamp starts the hidden grace period. The viewer is never stamped."""
+        if current is not None and not current.dead and not current.viewer:
+            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
+
+    def _write_active(self, conv_id: str | None, workspace: str, title: str, known_ids: list[str], target: Provider) -> None:
+        write_active_state(
+            ActiveState(
+                conversation_id=conv_id,
+                workspace_path=workspace,
+                title=title,
+                launched_at=now_iso(),
+                known_ids=tuple(known_ids),
+                provider=target.name,
+            ),
+            self.state_path,
+        )
 
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str, provider: Provider) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
@@ -1299,8 +1542,13 @@ def run_center_runner(
     runner: Callable[..., object] = subprocess.run,
     read_line: Callable[[], str] | None = None,
     provider: Provider | None = None,
+    after_exit: Callable[[], object] | None = None,
 ) -> int:
-    """Run the provider's CLI in the centre pane; when it exits, wait for Enter and start it again."""
+    """Run the provider's CLI in the centre pane; when it exits, wait for Enter and start it again.
+
+    With ``after_exit`` (a viewer desk) there is no restart: the function calls it once the CLI has exited and returns,
+    so the viewer can take the centre back and this pane closes.
+    """
     provider = get_provider() if provider is None else provider
     workdir = existing_dir(cwd)
     env = provider.child_env()
@@ -1313,6 +1561,9 @@ def run_center_runner(
             print(f"{provider.name} not found in PATH", flush=True)
         except KeyboardInterrupt:
             pass
+        if after_exit is not None:
+            after_exit()
+            return 0
         print(f"\n[{provider.name} exited - select a conversation on the left or press Enter to restart]", flush=True)
         if not read():
             return 0
