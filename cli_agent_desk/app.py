@@ -22,6 +22,7 @@ import sys
 import termios
 import time
 import tty
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -38,15 +39,16 @@ from .active_state import (
 )
 from .data import (
     ALL_WORKSPACES,
-    BRAIN_DIR,
     ContextStats,
     ConversationSummary,
     QuotaInfo,
     TranscriptMessage,
     discover_workspaces,
     existing_dir,
+    merge_conversations,
     workspace_label,
 )
+from .desk import DeskProfile
 from .keys import DOUBLE_CLICK_SECONDS, MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .providers import Provider, get_provider
@@ -110,9 +112,13 @@ _CacheEntry = tuple[tuple[int, int] | None, int, Transcript]
 
 
 class CenterBridge(Protocol):
-    """Switches the tmux centre pane to a conversation (or a fresh session when ``item`` is None)."""
+    """Switches the tmux centre pane to a conversation (or a fresh session when ``item`` is None).
 
-    def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str]) -> None: ...
+    ``provider`` names the provider of a fresh session; a conversation always uses its own provider.
+    """
+
+    def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str],
+               provider: str | None = None) -> None: ...
 
 
 def _resolve(provider: Provider | None) -> Provider:
@@ -144,10 +150,44 @@ def load_transcript(conv_id: str, stats_only: bool = False, *, provider: Provide
     return _resolve(provider).load_transcript(conv_id, stats_only=stats_only)
 
 
-def reload_state(state: ViewState, provider: Provider | None = None) -> None:
-    """Re-read conversations, workspaces and quota while keeping the current workspace if possible."""
+def _desk_parts(provider: Provider | None, profile: DeskProfile | None) -> tuple[Provider, dict[str, Provider], str]:
+    """Primary provider, every provider of the desk and the launcher name: from ``profile`` when given, else the one provider."""
+    if profile is not None:
+        return profile.primary, dict(profile.providers), profile.bin_name
+    primary = _resolve(provider)
+    return primary, {primary.name: primary}, primary.bin_name
+
+
+def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provider], bin_name: str) -> ViewState:
+    """An empty ViewState for a desk. The provider filter only appears when the desk shows more than one provider."""
+    return ViewState(interval=interval, refresh_in=math.ceil(interval), labels=primary.labels, bin_name=bin_name,
+                     new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else ())
+
+
+def _owner_of(providers: Mapping[str, Provider], primary: Provider, name: str | None) -> Provider:
+    """The provider called ``name``; an empty or unknown name is the primary one."""
+    return providers.get(name or "", primary)
+
+
+def _same_provider(first: str, second: str) -> bool:
+    """The provider names agree, or one of them is unknown (a record that carries no provider)."""
+    return not first or not second or first == second
+
+
+def _same_conv(conv_id: str, provider: str, other_id: str, other_provider: str) -> bool:
+    return conv_id == other_id and _same_provider(provider, other_provider)
+
+
+def reload_state(state: ViewState, provider: Provider | None = None,
+                 providers: Mapping[str, Provider] | None = None) -> None:
+    """Re-read conversations of every provider of the desk, workspaces and quotas, keeping the current workspace if possible."""
+    primary = _resolve(provider)
+    desk = dict(providers) if providers else {primary.name: primary}
     previous = state.workspace
-    state.conversations = load_conversations(provider=provider)
+    if len(desk) > 1:
+        state.conversations = merge_conversations(load_conversations(provider=each) for each in desk.values())
+    else:
+        state.conversations = load_conversations(provider=primary)
     if state.added_workspaces or state.hidden_workspaces:
         state.workspaces = discover_workspaces(
             state.conversations,
@@ -157,8 +197,13 @@ def reload_state(state: ViewState, provider: Provider | None = None) -> None:
     else:
         state.workspaces = discover_workspaces(state.conversations)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
-    state.quota = load_quota(provider=provider)
-    state.quota_hint = "" if state.quota is not None else quota_hint(provider=provider)
+    # Every provider's quota is kept, so the Right pane can switch providers without waiting for a refresh.
+    quotas = {name: load_quota(provider=each) for name, each in desk.items()}
+    hints = {name: "" if quotas[name] is not None else quota_hint(provider=each) for name, each in desk.items()}
+    state.quotas, state.quota_hints = quotas, hints
+    state.provider_labels = {name: each.labels for name, each in desk.items()}
+    state.quota = quotas.get(primary.name)
+    state.quota_hint = hints.get(primary.name, "")
 
 
 def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) -> ConversationSummary | None:
@@ -178,6 +223,7 @@ def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) ->
         project_id="",
         status="",
         parent_conversation_id="",
+        provider=active.provider or "",
     )
 
 
@@ -194,18 +240,18 @@ def build_snapshot(
     interval: float = REFRESH_SECONDS,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
+    profile: DeskProfile | None = None,
 ) -> ViewState:
     """Build a fully loaded state for a one-off standalone render, with the first conversation selected."""
-    provider = _resolve(provider)
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels,
-                      bin_name=provider.bin_name)
+    primary, providers, bin_name = _desk_parts(provider, profile)
+    state = _new_view(interval, primary, providers, bin_name)
     _load_workspace_prefs(state, workspaces_path)
-    reload_state(state, provider)
+    reload_state(state, primary, providers=providers)
     state.selected = 1 if len(visible_items(state)) > 1 else 0
     state.now = datetime.now(timezone.utc)
     item = selected_item(state)
     if item is not None:
-        state.transcript = load_transcript(item.conversation_id, provider=provider)
+        state.transcript = load_transcript(item.conversation_id, provider=_owner_of(providers, primary, item.provider))
     return state
 
 
@@ -215,25 +261,26 @@ def build_pane_snapshot(
     state_path: Path | None = None,
     workspaces_path: Path | None = None,
     provider: Provider | None = None,
+    profile: DeskProfile | None = None,
 ) -> ViewState:
     """Loaded state for a one-off tmux pane render (``--once --pane left|right``).
 
     The sidebar only lists conversations, so it reads no transcript. The context
     monitor shows only token stats, so it skips building the messages.
     """
-    provider = _resolve(provider)
-    state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=provider.labels,
-                      bin_name=provider.bin_name)
+    primary, providers, bin_name = _desk_parts(provider, profile)
+    state = _new_view(interval, primary, providers, bin_name)
     _load_workspace_prefs(state, workspaces_path)
-    reload_state(state, provider)
+    reload_state(state, primary, providers=providers)
     state.now = datetime.now(timezone.utc)
     if pane == "right":
-        active = read_active_state(state_path or default_state_path(provider)) or ActiveState()
+        active = read_active_state(state_path or default_state_path(profile if profile is not None else primary)) or ActiveState()
         state.pinned = pinned_for(active, state.conversations)
         if state.pinned is None:
             state.pinned_note = "Waiting for a new conversation…"
         else:
-            state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True, provider=provider)
+            owner = _owner_of(providers, primary, state.pinned.provider)
+            state.transcript = load_transcript(state.pinned.conversation_id, stats_only=True, provider=owner)
     else:
         state.selected = 1 if len(visible_items(state)) > 1 else 0
     return state
@@ -244,16 +291,6 @@ def _mtime(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except OSError:
         return None
-
-
-def _transcript_stat_key(conv_id: str) -> tuple[int, int] | None:
-    """``(mtime_ns, size)`` of a conversation's transcript file; None when it is missing or unreadable."""
-    path = BRAIN_DIR / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    return (st.st_mtime_ns, st.st_size)
 
 
 class App:
@@ -269,6 +306,7 @@ class App:
         workspaces_path: Path | None = None,
         provider: Provider | None = None,
         reclaim: bool = False,
+        profile: DeskProfile | None = None,
         idle_ttl: float = IDLE_TTL_MINUTES,
         idle_cap: int = IDLE_CAP,
         initial_notice: str = "",
@@ -278,20 +316,21 @@ class App:
         self.interval = interval
         self.mode = mode
         self.bridge = bridge
-        self.provider = _resolve(provider)
+        self.provider, self.providers, bin_name = _desk_parts(provider, profile)  # primary provider, all of them, launcher name
+        self.profile = profile
+        self._names = profile.tmux if profile is not None else self.provider.tmux  # tmux names of this desk
         self._tmux = tmux
         # Only the right pane sweeps parked conversations on its refresh; ``reclaim`` is off unless the launcher asks.
         self.reclaim = reclaim
         self.idle_ttl = idle_ttl  # minutes
         self.idle_cap = idle_cap
-        self.state_path = state_path or default_state_path(self.provider)
+        self.state_path = state_path or default_state_path(profile if profile is not None else self.provider)
         # None keeps widths in memory only; the CLI always passes the real layout file.
         self.layout_path = layout_path
         # None keeps added/hidden workspaces in memory only, so tests never touch the real file.
         self.workspaces_path = workspaces_path
         self.fd = sys.stdin.fileno() if fd is None else fd
-        self.state = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=self.provider.labels,
-                               bin_name=self.provider.bin_name)
+        self.state = _new_view(interval, self.provider, self.providers, bin_name)
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -299,7 +338,7 @@ class App:
             self.state.right_delta = saved.right_delta
         self._pane_width: int | None = None  # last width of this pane, to spot a border drag
         self._window_width: int | None = None  # last width of the workspace window, to tell a drag from an outer resize
-        self._cache: dict[tuple[str, bool], _CacheEntry] = {}
+        self._cache: dict[tuple[str, str, bool], _CacheEntry] = {}  # keyed by (provider, conversation id, stats_only)
         self._refresh_gen = 0  # bumped by refresh_data(); entries without a stat key are only reused within a generation
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._pending = ""
@@ -319,13 +358,14 @@ class App:
         self._last_pending_load = float("-inf")  # last time a pending Right pane read the conversation list
         self._current: str | None = None  # without the tmux bridge: the conversation opened or started here
         self._new_pending = False  # a session was started from New and the focus has not reached it yet
+        self._current_prov = ""  # provider of ``_current``
         self._launch_state: ActiveState | None = None  # standalone agy: what resolve_new_conversation needs
 
     # ----- lifecycle -------------------------------------------------------
 
     def run(self) -> None:
         if not os.isatty(self.fd):
-            raise SystemExit(f"{self.provider.bin_name} needs an interactive terminal; use --once for a static frame")
+            raise SystemExit(f"{self.state.bin_name} needs an interactive terminal; use --once for a static frame")
         self._saved_attrs = termios.tcgetattr(self.fd)
         previous = self._install_signals()
         # Signals write a byte here (via set_wakeup_fd), so select() wakes at once instead of
@@ -337,7 +377,7 @@ class App:
         self._wake_r = wake_r
         try:
             self._enter_screen()
-            self._live_stamp = self.provider.live_stamp()
+            self._live_stamp = self._live_stamp_all()
             self.refresh_data()
             self._loop()
         finally:
@@ -394,9 +434,16 @@ class App:
             if self._wake_r is not None and self._wake_r in ready:
                 os.read(self._wake_r, 64)  # a signal woke us; the next pass handles its effect
 
+    def _live_stamp_all(self) -> object | None:
+        """Run-marker stamp of every provider together, so one provider reporting None does not hide another's change."""
+        if len(self.providers) == 1:
+            return self.provider.live_stamp()
+        stamps = tuple((name, each.live_stamp()) for name, each in self.providers.items())
+        return None if all(value is None for _name, value in stamps) else stamps
+
     def _poll_live(self) -> None:
         """Refresh at once when a live session's run marker changed, at most once per LIVE_REFRESH_GAP."""
-        stamp = self.provider.live_stamp()
+        stamp = self._live_stamp_all()
         if stamp is None or stamp == self._live_stamp:
             return
         if time.monotonic() - self._last_refresh < LIVE_REFRESH_GAP:
@@ -440,13 +487,14 @@ class App:
         clamp_selection(state)
         if self.mode == "left":
             state.current_id = self._current_id()
+            state.current_provider = self._current_provider()
             state.transcript = None  # the sidebar lists conversations and never shows a transcript
         elif self.mode == "right":
             item = state.pinned
-            state.transcript = None if item is None else self._transcript(item.conversation_id, stats_only=True)
+            state.transcript = None if item is None else self._transcript(item.conversation_id, stats_only=True, provider=item.provider)
         else:
             item = selected_item(state)
-            state.transcript = None if item is None else self._transcript(item.conversation_id)
+            state.transcript = None if item is None else self._transcript(item.conversation_id, provider=item.provider)
 
     def _sync_pinned(self, now: float) -> None:
         """Follow the shared state file; resolve a fresh conversation when none is named yet."""
@@ -459,16 +507,27 @@ class App:
             self._last_refresh = now  # a switch restarts the countdown
         # Re-reading the database every pass would be wasteful while waiting; a switch in the state file re-checks at once.
         due = now - self._last_pending_load >= PENDING_LOAD_SECONDS
-        if self.provider.needs_discovery and self._active.conversation_id is None and (switched or due):
+        starter = self._provider_of(self._active.provider)
+        if starter.needs_discovery and self._active.conversation_id is None and (switched or due):
             self._last_pending_load = now
-            self.state.conversations = load_conversations(provider=self.provider)
-            found = resolve_new_conversation(self.state.conversations, self._active)
+            # Only the provider that is starting a session is read here; the merged list is refreshed by refresh_data().
+            listed = load_conversations(provider=starter)
+            if len(self.providers) == 1:
+                self.state.conversations = listed
+            found = resolve_new_conversation(listed, self._active)
+            if found is not None and (read_active_state(path) or ActiveState()) != self._active:
+                # A switch landed while the list was read: follow it rather than write the pending state back over it.
+                self._active = read_active_state(path) or ActiveState()
+                self._state_mtime = _mtime(path)
+                self._last_refresh = now
+                found = None
             if found is not None:
                 self._active = replace(
                     self._active,
                     conversation_id=found.conversation_id,
                     workspace_path=found.workspace_path or self._active.workspace_path,
                     title=found.title,
+                    provider=starter.name,
                 )
                 try:
                     write_active_state(self._active, path)
@@ -479,20 +538,29 @@ class App:
         self.state.pinned = pinned_for(self._active, self.state.conversations)
         self.state.pinned_note = "" if self.state.pinned else "Waiting for a new conversation…"
 
-    def _transcript(self, conv_id: str, stats_only: bool = False) -> Transcript:
-        """Transcript for ``conv_id``, reused while its file is unchanged.
+    def _provider_of(self, name: str | None) -> Provider:
+        """The provider called ``name``; an empty or unknown name is the desk's primary provider."""
+        return self.providers.get(name or "", self.provider)
+
+    def _provider_for(self, item: ConversationSummary | None) -> Provider:
+        """The provider that owns ``item``, or the primary one for the New row."""
+        return self._provider_of(None if item is None else item.provider)
+
+    def _transcript(self, conv_id: str, stats_only: bool = False, provider: str = "") -> Transcript:
+        """Transcript of ``conv_id`` of ``provider`` (the primary one when empty), reused while its file is unchanged.
 
         A conversation with no transcript file has no stat key, so its entry is only
         reused within the current refresh generation.
         """
-        key = (conv_id, stats_only)
-        stat_key = _transcript_stat_key(conv_id)
+        owner = self._provider_of(provider)
+        key = (owner.name, conv_id, stats_only)
+        stat_key = owner.transcript_stamp(conv_id)
         cached = self._cache.get(key)
         if cached is not None:
             cached_stat, cached_gen, transcript = cached
             if (stat_key is not None and cached_stat == stat_key) or (stat_key is None and cached_gen == self._refresh_gen):
                 return transcript
-        transcript = load_transcript(conv_id, stats_only=stats_only, provider=self.provider)
+        transcript = load_transcript(conv_id, stats_only=stats_only, provider=owner)
         self._cache.pop(key, None)  # re-inserted below so it counts as the newest entry
         self._cache[key] = (stat_key, self._refresh_gen, transcript)
         while len(self._cache) > TRANSCRIPT_CACHE_SIZE:
@@ -503,52 +571,63 @@ class App:
         # The focus is kept on its conversation, not its row number, so a reordered list does not move it.
         focus = selected_item(self.state)
         focus_id = None if focus is None else focus.conversation_id
-        tracking = self._tracks_current(focus_id)
+        focus_provider = "" if focus is None else focus.provider
+        tracking = self._tracks_current(focus_id, focus_provider)
         # Re-read the file so a change made in another pane shows up on the next refresh.
         _load_workspace_prefs(self.state, self.workspaces_path)
-        reload_state(self.state, self.provider)
+        if len(self.providers) == 1:
+            reload_state(self.state, self.provider)
+        else:
+            reload_state(self.state, self.provider, providers=self.providers)
         self._resolve_launched()
         self._refresh_gen += 1
         self._last_refresh = time.monotonic()
-        self._follow_focus(focus_id, tracking)
+        self._follow_focus(focus_id, focus_provider, tracking)
         if self.mode == "right" and self.reclaim:
             self._reclaim_hidden()
 
     def _reclaim_hidden(self) -> None:
         """Sweep parked conversations: idle past the TTL, or above the idle cap. No workspace means nothing to sweep."""
         try:
-            reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap)
+            reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap, providers=self.providers)
         except (TmuxError, OSError):
             pass  # no workspace session on this server, or no tmux binary: the next refresh tries again
 
-    def _tracks_current(self, focus_id: str | None) -> bool:
+    def _tracks_current(self, focus_id: str | None, focus_provider: str = "") -> bool:
         """True when the focus is on the current conversation, or on New while that conversation is not listed yet."""
         current_id = self._current_id()
         if focus_id is not None:
-            return focus_id == current_id
+            return current_id is not None and _same_conv(focus_id, focus_provider, current_id, self._current_provider())
         if current_id is None:
             return self._new_pending
-        return self._row_of(current_id) is None
+        return self._row_of(current_id, self._current_provider()) is None
 
-    def _follow_focus(self, focus_id: str | None, tracking: bool) -> None:
+    def _follow_focus(self, focus_id: str | None, focus_provider: str, tracking: bool) -> None:
         """Point the focus at its conversation's row in the reloaded list. A focus on New stays on row 0."""
         current_id = self._current_id()
-        if tracking and current_id is not None and (row := self._row_of(current_id)) is not None:
-            if current_id != focus_id:
+        current_provider = self._current_provider()
+        if tracking and current_id is not None and (row := self._row_of(current_id, current_provider)) is not None:
+            if focus_id is None or not _same_conv(current_id, current_provider, focus_id, focus_provider):
                 self.state.transcript_scroll = 0
             self.state.selected = row
             self._new_pending = False
-        elif focus_id is not None and (row := self._row_of(focus_id)) is not None:
+        elif focus_id is not None and (row := self._row_of(focus_id, focus_provider)) is not None:
             self.state.selected = row  # same conversation, so its scroll position is kept
         # Otherwise the row stays put (New, or a conversation that left the list); clamp_selection() keeps it in range.
 
     def _resolve_launched(self) -> None:
-        """Standalone agy: name the conversation a fresh session created, once the list shows it."""
+        """Standalone: name the conversation a fresh session created, once the list shows it."""
         launch = self._launch_state
-        if self._current is None and self._new_pending and self.provider.needs_discovery and launch is not None:
-            found = resolve_new_conversation(self.state.conversations, launch)
-            if found is not None:
-                self._current = found.conversation_id
+        if self._current is None and self._new_pending and launch is not None:
+            launcher = self._provider_of(launch.provider)
+            if launcher.needs_discovery:
+                # Only the launching provider's conversations: the merged list also holds the other CLI's.
+                # A record that names no provider is kept, as the agy resolver does.
+                own = [conv for conv in self.state.conversations if not conv.provider or conv.provider == launcher.name]
+                found = resolve_new_conversation(own, launch)
+                if found is not None:
+                    self._current = found.conversation_id
+                    self._current_prov = found.provider or launcher.name
 
     def _current_id(self) -> str | None:
         """Conversation in the centre pane: the state file under the tmux sidebar, else the one this App opened."""
@@ -557,10 +636,17 @@ class App:
             return None if active is None else active.conversation_id
         return self._current
 
-    def _row_of(self, conv_id: str) -> int | None:
-        """Row of ``conv_id`` in the list as it now stands, or None when it is not listed."""
+    def _current_provider(self) -> str:
+        """Provider of the conversation in the centre pane; empty when unknown."""
+        if self.mode == "left" and self.bridge is not None:
+            active = read_active_state(self.state_path)
+            return "" if active is None or active.provider is None else active.provider
+        return self._current_prov
+
+    def _row_of(self, conv_id: str, provider: str = "") -> int | None:
+        """Row of ``conv_id`` of ``provider`` in the list as it now stands, or None when it is not listed."""
         for row, item in enumerate(visible_items(self.state)):
-            if item is not None and item.conversation_id == conv_id:
+            if item is not None and _same_conv(item.conversation_id, item.provider, conv_id, provider):
                 return row
         return None
 
@@ -604,6 +690,8 @@ class App:
                 self._notify("refreshed")
         elif key == "w":
             self._open_dropdown()
+        elif key == "f":
+            self._cycle_provider_filter()
         elif key in ("up", "k"):
             self._move(-1)
         elif key in ("down", "j"):
@@ -766,6 +854,31 @@ class App:
         state.list_offset = 0
         state.list_follow = True
         state.transcript_scroll = 0
+
+    def _provider_filter_choices(self) -> tuple[str, ...]:
+        """Provider filter values in order, "" (all providers) first. Empty when the desk shows one provider."""
+        return ("", *self.state.desk_providers) if self.state.desk_providers else ()
+
+    def _cycle_provider_filter(self) -> None:
+        choices = self._provider_filter_choices()
+        if not choices:
+            return
+        index = choices.index(self.state.provider_filter) if self.state.provider_filter in choices else 0
+        self._set_provider_filter(choices[(index + 1) % len(choices)])
+
+    def _set_provider_filter_index(self, index: int) -> None:
+        choices = self._provider_filter_choices()
+        if 0 <= index < len(choices):
+            self._set_provider_filter(choices[index])
+
+    def _set_provider_filter(self, name: str) -> None:
+        state = self.state
+        state.provider_filter = name
+        state.selected = 0
+        state.list_offset = 0
+        state.list_follow = True
+        state.transcript_scroll = 0
+        self._notify(f"provider: {name or 'all'}")
 
     def _open_dropdown(self) -> None:
         state = self.state
@@ -1028,7 +1141,7 @@ class App:
 
     def _tmux_client(self) -> Tmux:
         if self._tmux is None:
-            self._tmux = Tmux(names=self.provider.tmux)
+            self._tmux = Tmux(names=self._names)
         return self._tmux
 
     def _resize_tmux_pane(self, key: str) -> None:
@@ -1140,6 +1253,8 @@ class App:
             self._notify("refreshed")
         elif hit.kind == "button":
             self._open_dropdown()
+        elif hit.kind == "provider_filter":
+            self._set_provider_filter_index(hit.index)
         elif hit.kind == "item":
             self._click_item(hit.index)
         elif hit.kind in ("list_header", "list_blank"):
@@ -1184,47 +1299,63 @@ class App:
 
     # ----- launching -------------------------------------------------------
 
-    def _new_session_argv(self, session_id: str | None) -> list[str]:
+    def _new_session_argv(self, session_id: str | None, provider: Provider | None = None) -> list[str]:
         """Full argv for a new session; a provider with its own session id starts it under ``session_id``."""
-        return self.provider.new_argv(session_id)
+        return (self.provider if provider is None else provider).new_argv(session_id)
 
-    def _activate(self, item: ConversationSummary | None) -> None:
-        """Resume ``item`` (or start a new session when None) in the way this mode supports."""
+    def _activate(self, item: ConversationSummary | None, provider: str | None = None) -> None:
+        """Resume ``item`` with its own provider, or start a new session of ``provider`` (the primary one when None)."""
         if self.mode == "left" and self.bridge is not None:
-            self._switch_center(item)
+            self._switch_center(item, provider)
             return
         if item is None:
-            session_id = new_session_id(self.provider)  # None for agy: refresh_data() names it once it is listed
+            launcher = self._provider_of(provider)
+            session_id = new_session_id(launcher)  # None for agy: refresh_data() names it once it is listed
             workspace = target_workspace(self.state)
             self._current = session_id
+            self._current_prov = launcher.name
             self._new_pending = True
             self._launch_state = ActiveState(
                 workspace_path=workspace,
                 launched_at=now_iso(),
                 known_ids=tuple(conv.conversation_id for conv in self.state.conversations),
+                provider=launcher.name,
             )
-            self._run_agy(_after_command(self._new_session_argv(session_id)), workspace)
+            self._run_for(launcher, _after_command(self._new_session_argv(session_id, launcher)), workspace)
         else:
+            owner = self._provider_for(item)
             self._current = item.conversation_id
+            self._current_prov = owner.name
             self._new_pending = False
-            self._run_agy(_after_command(self.provider.resume_argv(item.conversation_id)), item.workspace_path)
+            self._run_for(owner, _after_command(owner.resume_argv(item.conversation_id)), item.workspace_path)
 
-    def _switch_center(self, item: ConversationSummary | None) -> None:
+    def _run_for(self, launcher: Provider, args: list[str], workspace: str) -> None:
+        """Run ``launcher``'s CLI inline. The desk's own provider needs no argument, as before."""
+        if launcher is self.provider:
+            self._run_agy(args, workspace)
+        else:
+            self._run_agy(args, workspace, provider=launcher)
+
+    def _switch_center(self, item: ConversationSummary | None, provider: str | None = None) -> None:
         state = self.state
         known = [conv.conversation_id for conv in state.conversations]
         try:
-            self.bridge.switch(item, target_workspace(state), known)  # type: ignore[union-attr]
+            if provider is None:
+                self.bridge.switch(item, target_workspace(state), known)  # type: ignore[union-attr]
+            else:
+                self.bridge.switch(item, target_workspace(state), known, provider=provider)  # type: ignore[union-attr]
         except (OSError, RuntimeError) as exc:
             self._notify(f"switch failed: {exc}")
             return
         self._new_pending = item is None  # the bridge names a fresh session; its id is read back from the state file
-        title = item.title if item is not None else self.provider.tmux.new_title
+        title = item.title if item is not None else self._names.new_title
         self._notify(f"centre pane: {title}")
 
-    def _run_agy(self, args: list[str], workspace: str) -> None:
-        """Run the provider's CLI with ``args`` in the foreground, with the terminal restored, then resume the TUI."""
+    def _run_agy(self, args: list[str], workspace: str, provider: Provider | None = None) -> None:
+        """Run a provider's CLI (the desk's own when None) with ``args`` in the foreground, with the terminal restored, then resume the TUI."""
+        launcher = self.provider if provider is None else provider
         cwd = existing_dir(workspace)
-        env = self.provider.child_env()
+        env = launcher.child_env()
         error = ""
         self._leave_screen()
         if sys.stdout.isatty():
@@ -1232,11 +1363,11 @@ class App:
             sys.stdout.write("\x1b[2J\x1b[H")
             sys.stdout.flush()
         try:
-            subprocess.run([self.provider.command, *args], cwd=cwd, env=env, check=False)
+            subprocess.run([launcher.command, *args], cwd=cwd, env=env, check=False)
         except FileNotFoundError:
-            error = f"{self.provider.name} not found in PATH"
+            error = f"{launcher.name} not found in PATH"
         except OSError as exc:
-            error = f"{self.provider.name} failed to start: {exc.strerror or exc}"
+            error = f"{launcher.name} failed to start: {exc.strerror or exc}"
         except KeyboardInterrupt:
             pass
         finally:
@@ -1252,26 +1383,28 @@ class App:
             return
         item = selected_item(self.state)
         if item is None:
-            args = _after_command(self._new_session_argv(new_session_id(self.provider)))
+            launcher = self._provider_of(None)
+            args = _after_command(self._new_session_argv(new_session_id(launcher), launcher))
             workspace, title = target_workspace(self.state), "new session"
         else:
-            args = _after_command(self.provider.resume_argv(item.conversation_id))
+            launcher = self._provider_for(item)
+            args = _after_command(launcher.resume_argv(item.conversation_id))
             workspace, title = item.workspace_path, item.title
         cwd = existing_dir(workspace)
         command = [
             "xfce4-terminal",
             "--disable-server",
             f"--working-directory={cwd}",
-            f"--title={self.provider.name}: {title}",
+            f"--title={launcher.name}: {title}",
             "-x",
-            self.provider.command,
+            launcher.command,
             *args,
         ]
         try:
             subprocess.Popen(
                 command,
                 cwd=cwd,
-                env=self.provider.child_env(),
+                env=launcher.child_env(),
                 stdin=DEVNULL,
                 stdout=DEVNULL,
                 stderr=DEVNULL,
@@ -1280,7 +1413,7 @@ class App:
         except OSError as exc:
             self._notify(f"could not open window: {exc.strerror or exc}")
             return
-        self._notify(f"opened {self.provider.name} in a new window ({Path(cwd).name})")
+        self._notify(f"opened {launcher.name} in a new window ({Path(cwd).name})")
 
     def _notify(self, text: str) -> None:
         self.state.message = text

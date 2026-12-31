@@ -21,6 +21,7 @@ from cli_agent_desk import ui as ui_mod  # noqa: E402
 from cli_agent_desk.active_state import ActiveState, now_iso, write_active_state  # noqa: E402
 from cli_agent_desk.app import App, reload_state, tokenize_keys  # noqa: E402
 from cli_agent_desk.data import ALL_WORKSPACES, ContextStats, ConversationSummary  # noqa: E402
+from cli_agent_desk.providers.agy import AgyProvider  # noqa: E402
 from cli_agent_desk.providers.claude import ClaudeProvider  # noqa: E402
 from cli_agent_desk.ui import ViewState, clamp_selection, selected_item  # noqa: E402
 from helpers import conv  # noqa: E402
@@ -286,7 +287,7 @@ class TranscriptCacheTests(unittest.TestCase):
         self.brain = Path(self._tmp.name) / "brain"
         self.calls: list[tuple[str, bool]] = []
         patches = [
-            mock.patch.object(app_mod, "BRAIN_DIR", self.brain),
+            mock.patch.object(AgyProvider, "brain_dir", self.brain),  # transcript stamps are read through the provider now
             mock.patch.object(app_mod, "load_transcript", side_effect=fake_transcript(self.calls)),
             mock.patch.object(app_mod, "reload_state", lambda state, provider=None: None),
         ]
@@ -338,8 +339,8 @@ class TranscriptCacheTests(unittest.TestCase):
         for index in range(app_mod.TRANSCRIPT_CACHE_SIZE + 6):
             self.app._transcript(f"c{index}")
         self.assertEqual(len(self.app._cache), app_mod.TRANSCRIPT_CACHE_SIZE)
-        self.assertNotIn(("c0", False), self.app._cache)
-        self.assertIn((f"c{app_mod.TRANSCRIPT_CACHE_SIZE + 5}", False), self.app._cache)
+        self.assertNotIn(("agy", "c0", False), self.app._cache)  # the cache key is (provider, conversation, stats_only)
+        self.assertIn(("agy", f"c{app_mod.TRANSCRIPT_CACHE_SIZE + 5}", False), self.app._cache)
 
 
 class FrameAndWakeTests(unittest.TestCase):

@@ -8,7 +8,8 @@ The agy loaders (SQLite listing, transcript parsing, quota, launch environment) 
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .models import (  # noqa: F401  (re-exported)
@@ -95,14 +96,28 @@ def discover_workspaces(
     return result
 
 
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def merge_conversations(groups: Iterable[Iterable[ConversationSummary]]) -> list[ConversationSummary]:
+    """Records of every group in one list, newest activity first. A record with no time sorts last; ties keep group order."""
+    merged = [conv for group in groups for conv in group]
+    merged.sort(key=lambda conv: conv.last_modified_time or _EPOCH, reverse=True)
+    return merged
+
+
 def filter_conversations(
     conversations: list[ConversationSummary],
     workspace: str = ALL_WORKSPACES,
     query: str = "",
+    provider: str = "",
 ) -> list[ConversationSummary]:
+    """Conversations in ``workspace`` (ALL for every one) whose text holds ``query``, of ``provider`` ("" for all providers)."""
     needle = query.strip().casefold()
     matches = []
     for conv in conversations:
+        if provider and conv.provider and conv.provider != provider:
+            continue
         if workspace != ALL_WORKSPACES and conv.workspace_path != workspace:
             continue
         if needle:

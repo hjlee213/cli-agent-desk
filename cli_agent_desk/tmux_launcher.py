@@ -18,11 +18,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
-from .data import ConversationSummary, existing_dir
+from .data import ConversationSummary, existing_dir, merge_conversations
+from .desk import DeskProfile
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
-from .providers.base import RUN_IDLE, TmuxNames, new_session_id
+from .providers.base import RUN_IDLE, LiveSession, TmuxNames, new_session_id
 from .ui import RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
@@ -76,34 +77,55 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def self_command(provider: Provider | None = None) -> list[str]:
-    """Interpreter plus the provider's bin wrapper (desk-agy's when it has none), so pane commands do not depend on the caller's cwd."""
+def self_command(provider: Provider | None = None, profile: DeskProfile | None = None) -> list[str]:
+    """Interpreter plus the desk's bin wrapper (desk-agy's when it has none), so pane commands do not depend on the caller's cwd."""
     bin_dir = project_root() / "bin"
-    wrapper = bin_dir / (provider.bin_name if provider is not None else "desk-agy")
+    name = profile.bin_name if profile is not None else (provider.bin_name if provider is not None else "desk-agy")
+    wrapper = bin_dir / name
     if not wrapper.exists():
         wrapper = bin_dir / "desk-agy"
     return [sys.executable, str(wrapper)]
 
 
-def _provider_flags(provider: Provider) -> list[str]:
-    """``--provider NAME`` unless it is the default: a re-run launcher otherwise falls back to agy's wrapper default."""
+def _provider_flags(provider: Provider, multi: bool = False, explicit: bool = False) -> list[str]:
+    """``--provider NAME`` for a pane command.
+
+    ``explicit`` always names the provider: the centre runner always does, and the sidebar of a multi-provider
+    desk does, because it starts new sessions with it. Otherwise a single-provider desk names it unless it is
+    the default (a re-run launcher would fall back to agy's wrapper default), and a multi-provider desk names
+    nothing, since its wrapper default is not the agent.
+    """
+    if explicit:
+        return ["--provider", provider.name]
+    if multi:
+        return []
     return [] if provider.name == DEFAULT_PROVIDER else ["--provider", provider.name]
 
 
-def _socket_flags(provider: Provider, socket: str | None) -> list[str]:
-    """``--tmux-socket`` only for a socket other than the provider's own."""
-    return [] if socket is None or socket == provider.tmux.socket else ["--tmux-socket", socket]
+def _socket_flags(names: TmuxNames, socket: str | None) -> list[str]:
+    """``--tmux-socket`` only for a socket other than the desk's own."""
+    return [] if socket is None or socket == names.socket else ["--tmux-socket", socket]
 
 
-def pane_shell_command(args: Sequence[str], provider: Provider | None = None, socket: str | None = None) -> str:
+def pane_shell_command(
+    args: Sequence[str],
+    provider: Provider | None = None,
+    socket: str | None = None,
+    profile: DeskProfile | None = None,
+    explicit_provider: bool = False,
+) -> str:
     """Shell string for ``tmux split-window`` / ``respawn-pane``; marks the pane as tmux-owned.
 
     The provider and socket are named in the argv, not left to the environment: the tmux server
     outlives the process that started it, so the pane cannot rely on that process's defaults.
+    ``profile`` (the desk) supplies the wrapper, the tmux names and whether the desk is multi-provider;
+    without it the provider's own names are used.
     """
     provider = get_provider() if provider is None else provider
-    return shlex.join(["env", f"{provider.tmux.in_tmux_env}=1", *self_command(provider), *args,
-                       *_provider_flags(provider), *_socket_flags(provider, socket)])
+    names = profile.tmux if profile is not None else provider.tmux
+    multi = profile is not None and profile.multi
+    return shlex.join(["env", f"{names.in_tmux_env}=1", *self_command(provider, profile), *args,
+                       *_provider_flags(provider, multi=multi, explicit=explicit_provider), *_socket_flags(names, socket)])
 
 
 def _with_layout_file(args: list[str], layout_path: Path | None) -> list[str]:
@@ -157,8 +179,16 @@ def center_args(conv_id: str | None, cwd: str) -> list[str]:
     return [*args, "--cwd", cwd]
 
 
-def center_command(conv_id: str | None, cwd: str, provider: Provider | None = None, socket: str | None = None) -> str:
-    return pane_shell_command(center_args(conv_id, cwd), provider=provider, socket=socket)
+def center_command(
+    conv_id: str | None,
+    cwd: str,
+    provider: Provider | None = None,
+    socket: str | None = None,
+    profile: DeskProfile | None = None,
+) -> str:
+    """Centre pane command. It always names the provider it runs, so no desk falls back to its default agent."""
+    return pane_shell_command(center_args(conv_id, cwd), provider=provider, socket=socket, profile=profile,
+                              explicit_provider=True)
 
 
 def layout_widths(cols: int, saved: SavedLayout | None = None) -> tuple[int, int, int]:
@@ -545,6 +575,7 @@ def create_workspace(
     provider: Provider | None = None,
     idle_ttl: float = IDLE_TTL_MINUTES,
     idle_cap: int = IDLE_CAP,
+    profile: DeskProfile | None = None,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -556,6 +587,8 @@ def create_workspace(
     Every pane command names ``provider`` (the default provider when None) and the socket.
     """
     provider = get_provider() if provider is None else provider
+    primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
+    multi = profile is not None and profile.multi
     saved = read_layout(layout_path) if layout_path is not None else None
     left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
@@ -567,25 +600,26 @@ def create_workspace(
         tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
         tmux.run("set-option", "-t", tmux.names.session, "status", "off")
         tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
-        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={provider.labels.accent_tmux}")
+        tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={primary.labels.accent_tmux}")
         _configure_status_bar(tmux)
 
         start = existing_dir(cwd)
         center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
                           "-P", "-F", "#{pane_id}",
-                          center_command(conv_id, start, provider=provider, socket=tmux.socket))
+                          center_command(conv_id, start, provider=provider, socket=tmux.socket, profile=profile))
         tmux.run("set-option", "-p", "-t", center, tmux.names.opt("conv"), conv_id or "")
+        tmux.run("set-option", "-p", "-t", center, tmux.names.opt("provider"), provider.name)
         tmux.run("set-option", "-p", "-t", center, tmux.names.opt("last_used"), str(int(time.time())))
         _configure_center_pane(tmux, center)
         right = tmux.run("split-window", "-h", "-t", center, "-l", str(right_w), "-c", home,
                          "-P", "-F", "#{pane_id}",
                          pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
-                                            provider=provider, socket=tmux.socket))
+                                            provider=provider, socket=tmux.socket, profile=profile))
         _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
-                                    provider=provider, socket=tmux.socket))
-        _bind_toggles(tmux, provider)
+                                    provider=primary, socket=tmux.socket, profile=profile, explicit_provider=multi))
+        _bind_toggles(tmux, provider, profile)
         _configure_copy_mode(tmux)
         _configure_scrollbars(tmux)
         tmux.run("select-pane", "-t", center)
@@ -604,10 +638,17 @@ def _discard_session(tmux: Tmux) -> None:
         pass
 
 
-def toggle_command(target: str, socket: str, provider: Provider | None = None) -> str:
+def toggle_command(
+    target: str,
+    socket: str,
+    provider: Provider | None = None,
+    profile: DeskProfile | None = None,
+) -> str:
     """Shell command a tmux binding runs to collapse or expand a pane."""
     provider = get_provider() if provider is None else provider
-    return shlex.join([*self_command(provider), "--toggle-pane", target, "--tmux-socket", socket, *_provider_flags(provider)])
+    multi = profile is not None and profile.multi
+    return shlex.join([*self_command(provider, profile), "--toggle-pane", target, "--tmux-socket", socket,
+                       *_provider_flags(provider, multi=multi)])
 
 
 def _configure_status_bar(tmux: Tmux) -> None:
@@ -648,9 +689,9 @@ def _record_workspace(
         tmux.run("set-option", "-t", tmux.names.session, name, value)
 
 
-def _bind_toggles(tmux: Tmux, provider: Provider | None = None) -> None:
+def _bind_toggles(tmux: Tmux, provider: Provider | None = None, profile: DeskProfile | None = None) -> None:
     for key, target in TOGGLE_BINDINGS:
-        tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket, provider))
+        tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket, provider, profile))
 
 
 def detect_clipboard_command(
@@ -811,6 +852,19 @@ def initial_target(
     return newest.conversation_id, newest.workspace_path, newest.title
 
 
+def initial_pick(
+    conversations: list[ConversationSummary], default_provider: str, new_title: str = NEW_TITLE,
+) -> tuple[str | None, str, str, str]:
+    """Most recent conversation with its provider, or a fresh session of ``default_provider`` in home.
+
+    Returns ``(conversation_id, workspace, title, provider)``; ``initial_target`` is the same without the provider.
+    """
+    if not conversations:
+        return None, str(Path.home()), new_title, default_provider
+    newest = conversations[0]
+    return newest.conversation_id, newest.workspace_path, newest.title, newest.provider or default_provider
+
+
 def ensure_workspace(
     tmux: Tmux,
     cols: int,
@@ -822,15 +876,27 @@ def ensure_workspace(
     provider: Provider | None = None,
     idle_ttl: float = IDLE_TTL_MINUTES,
     idle_cap: int = IDLE_CAP,
+    profile: DeskProfile | None = None,
 ) -> bool:
-    """Create the session unless it already exists. Returns True when something was created."""
+    """Create the session unless it already exists. Returns True when something was created.
+
+    A multi-provider ``profile`` opens on the newest conversation of any of its providers; otherwise on the
+    provider's newest. With no conversations, a fresh session of the default provider starts.
+    """
     if tmux.has_session():
         return False
     provider = get_provider() if provider is None else provider
-    conversations = load_conversations(provider=provider)
-    conv_id, workspace, title = initial_target(conversations, tmux.names.new_title)
+    multi = profile is not None and profile.multi
+    if multi:
+        conversations = merge_conversations(load_conversations(provider=each) for each in profile.providers.values())
+        default = profile.primary
+    else:
+        conversations = load_conversations(provider=provider)
+        default = provider
+    conv_id, workspace, title, name = initial_pick(conversations, default.name, tmux.names.new_title)
+    start = profile.provider(name) if multi else provider
     if conv_id is None:
-        conv_id = new_session_id(provider)  # a provider with its own session id starts as the active conversation
+        conv_id = new_session_id(start)  # a provider with its own session id starts as the active conversation
     write_active_state(
         ActiveState(
             conversation_id=conv_id,
@@ -838,11 +904,12 @@ def ensure_workspace(
             title=title,
             launched_at=now_iso(),
             known_ids=tuple(conv.conversation_id for conv in conversations),
+            provider=start.name,
         ),
         state_path,
     )
-    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, provider,
-                     idle_ttl=idle_ttl, idle_cap=idle_cap)
+    create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, start,
+                     idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile)
     return True
 
 
@@ -866,17 +933,19 @@ class ConvPane:
     dead: bool
     conv_id: str
     last_used: int
+    provider: str = ""  # provider name stamped on the pane; empty for panes made before the option existed
 
 
 def _session_panes(tmux: Tmux) -> list[ConvPane]:
-    conv, last_used = tmux.names.opt("conv"), tmux.names.opt("last_used")
+    conv, last_used, provider = tmux.names.opt("conv"), tmux.names.opt("last_used"), tmux.names.opt("provider")
     out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
-                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}")
+                   f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
-        pane_id, window_id, dead, conv_id, last_used = (line.split("\t") + [""] * 5)[:5]
-        panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id, int(last_used) if last_used.isdigit() else 0))
+        pane_id, window_id, dead, conv_id, last_used_text, provider_name = (line.split("\t") + [""] * 6)[:6]
+        panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id,
+                              int(last_used_text) if last_used_text.isdigit() else 0, provider_name))
     return panes
 
 
@@ -902,6 +971,7 @@ class HiddenPane:
     hidden_since: float  # when the pane was last switched away from (its last_used stamp)
     status_since: float | None = None  # when the status began; None when the conversation has no live marker
     has_children: bool = False  # the agent process has a child, such as a background job
+    age_rule: bool = True  # False for a provider with no status times (agy): it is only ever reclaimed by the cap
 
 
 def _parked_since(pane: HiddenPane) -> float:
@@ -922,7 +992,7 @@ def reclaim(panes: Sequence[HiddenPane], now: float, ttl: float, idle_cap: int) 
     for pane in panes:
         if pane.status != RUN_IDLE or pane.has_children:
             continue
-        if ttl > 0 and now - _parked_since(pane) >= ttl:
+        if ttl > 0 and pane.age_rule and now - _parked_since(pane) >= ttl:
             doomed.append(pane.pane_id)
         else:
             kept.append(pane)
@@ -990,41 +1060,67 @@ def reclaim_hidden(
     idle_ttl: float,
     idle_cap: int,
     children: Callable[[], ProcessTable | None] | None = None,
+    providers: Mapping[str, Provider] | None = None,
 ) -> list[str]:
     """Kill the parked conversation panes that ``reclaim`` picks, and return their pane ids.
 
-    ``idle_ttl`` is in minutes. Providers without status times (agy) never get the age rule. The centre
-    and side panes are never candidates. ``children`` returns the process table, or None when it cannot
-    be read, and then every live process counts as having children; it defaults to ``process_children``.
+    ``idle_ttl`` is in minutes. Each pane's own provider decides whether the age rule applies: agy has no status
+    times, so its parked panes are only held to ``idle_cap``. ``providers`` maps names to the providers of a
+    multi-provider desk; a pane names its provider in its option, and only a multi-provider desk skips panes
+    without one. The centre and side panes are never candidates. ``children`` returns the process table, or None
+    when it cannot be read, and then every live process counts as having children; it defaults to ``process_children``.
     """
     opt = tmux.names.opt
     fixed = {pane for pane in (_session_option(tmux, opt(name)) for name in ("center", "left", "right")) if pane}
     main_window = _session_option(tmux, opt("win"))
+    desk = dict(providers) if providers is not None else {getattr(provider, "name", ""): provider}
+    multi = len(desk) > 1
     # A pane without a last_used stamp is still being set up (the right pane sweeps while a switch creates one).
     hidden = [pane for pane in _session_panes(tmux)
-              if pane.window_id != main_window and pane.pane_id not in fixed and pane.last_used > 0]
+              if pane.window_id != main_window and pane.pane_id not in fixed and pane.last_used > 0
+              and (not multi or pane.provider in desk)]  # a multi-provider desk keeps only panes of its own providers
     if not hidden:
         return []
-    live = provider.live_states()
-    states = [live.get(pane.conv_id) if pane.conv_id else None for pane in hidden]
+    owners = [desk.get(pane.provider, provider) for pane in hidden]
+    live: dict[int, Mapping[str, LiveSession]] = {}
+    for owner in owners:
+        if id(owner) not in live:
+            live[id(owner)] = owner.live_states()
+    states = [live[id(owner)].get(pane.conv_id) if pane.conv_id else None for pane, owner in zip(hidden, owners)]
     table: ProcessTable | None = {}
     if any(state is not None and state.pid is not None and state.status == RUN_IDLE for state in states):
         table = (process_children if children is None else children)()
     candidates = []
-    for pane, state in zip(hidden, states):
+    for pane, owner, state in zip(hidden, owners, states):
         if state is None:  # no live marker: only the hidden time is known
-            candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used)))
+            candidates.append(HiddenPane(pane.pane_id, RUN_IDLE, float(pane.last_used), age_rule=owner.reports_status_since))
             continue
         guarded = state.pid is not None and (table is None or state.pid in table)
-        candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded))
-    ttl = idle_ttl * 60 if provider.reports_status_since else 0.0
-    doomed = reclaim(candidates, time.time(), ttl, idle_cap)
+        candidates.append(HiddenPane(pane.pane_id, state.status, float(pane.last_used), state.status_since, guarded,
+                                     owner.reports_status_since))
+    doomed = reclaim(candidates, time.time(), idle_ttl * 60, idle_cap)
+    snapshot = {pane.pane_id: pane.last_used for pane in hidden}
+    reclaimed = []
     for pane_id in doomed:
+        if not _still_parked(tmux, pane_id, snapshot[pane_id]):
+            continue  # taken, moved or used since the snapshot; the scan above may have been slow
         try:
             tmux.run("kill-pane", "-t", pane_id)
         except TmuxError:
             pass  # the pane vanished since it was listed
-    return doomed
+        reclaimed.append(pane_id)
+    return reclaimed
+
+
+def _still_parked(tmux: Tmux, pane_id: str, last_used: int) -> bool:
+    """Re-read a pane just before reclaim kills it. False when it is now the centre or a side pane, has moved to the
+    main window, or was used again since the snapshot."""
+    opt = tmux.names.opt
+    if any(_session_option(tmux, opt(name)) == pane_id for name in ("center", "left", "right")):
+        return False
+    main_window = _session_option(tmux, opt("win"))
+    pane = next((p for p in _session_panes(tmux) if p.pane_id == pane_id), None)
+    return pane is not None and pane.window_id != main_window and pane.last_used == last_used
 
 
 class TmuxBridge:
@@ -1032,7 +1128,7 @@ class TmuxBridge:
 
     Every conversation keeps running in its own hidden window. A switch parks the
     current centre pane there and swaps the chosen pane into the centre slot, so
-    its process survives. Panes carry the ``conv`` and ``last_used`` user
+    its process survives. Panes carry the ``conv``, ``provider`` and ``last_used`` user
     options so a later switch can find a conversation that is still running.
     """
 
@@ -1043,20 +1139,45 @@ class TmuxBridge:
         center_pane: str,
         provider: Provider | None = None,
         idle_cap: int = IDLE_CAP,
+        profile: DeskProfile | None = None,
     ) -> None:
         self.tmux = tmux
         self.state_path = state_path
         self.center_pane = center_pane
-        self.provider = get_provider() if provider is None else provider
+        if provider is None:  # the desk's primary provider starts new sessions when none is named
+            provider = profile.primary if profile is not None else get_provider()
+        self.provider = provider
         self.idle_cap = idle_cap
+        self.profile = profile
+        self.providers: Mapping[str, Provider] = (
+            profile.providers if profile is not None else {self.provider.name: self.provider}
+        )
+        self.multi = profile is not None and profile.multi
 
-    def switch(self, item: ConversationSummary | None, workspace: str, known_ids: list[str]) -> None:
+    def _provider(self, name: str | None) -> Provider:
+        """The provider called ``name``; an empty or unknown name means the desk's primary provider."""
+        return self.providers.get(name or "", self.provider)
+
+    def _holds(self, pane: ConvPane, conv_id: str, provider: Provider) -> bool:
+        """True when ``pane`` runs ``conv_id`` of ``provider``. A pane with no provider option counts only in a single-provider desk."""
+        return pane.conv_id == conv_id and (pane.provider == provider.name or (not pane.provider and not self.multi))
+
+    def switch(
+        self,
+        item: ConversationSummary | None,
+        workspace: str,
+        known_ids: list[str],
+        provider: str | None = None,
+    ) -> None:
+        """Show ``item`` in the centre; with None, start a new session of ``provider`` (the primary one when None)."""
         if item is not None:
             conv_id = item.conversation_id
             recorded_workspace = item.workspace_path
             title = item.title
+            target = self._provider(item.provider)
         else:
-            conv_id = new_session_id(self.provider)  # None for agy: the Right pane finds the id after launch
+            target = self._provider(provider)
+            conv_id = new_session_id(target)  # None for agy: the Right pane finds the id after launch
             recorded_workspace = workspace
             title = self.tmux.names.new_title
         cwd = existing_dir(recorded_workspace)
@@ -1068,8 +1189,12 @@ class TmuxBridge:
         current = next((pane for pane in panes if pane.pane_id == current_center), None)
         if prev_active is not None and prev_active.conversation_id and current is not None and not current.conv_id:
             # A fresh session gets its id from the Right pane after it starts; remember it on the pane.
-            self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("conv"), prev_active.conversation_id)
-            current = replace(current, conv_id=prev_active.conversation_id)
+            # Only when the pane is of that provider or has none: a pane of another CLI keeps its own provider.
+            owner = self._provider(prev_active.provider)
+            if not current.provider or current.provider == owner.name:
+                self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("conv"), prev_active.conversation_id)
+                self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("provider"), owner.name)
+                current = replace(current, conv_id=prev_active.conversation_id, provider=owner.name)
 
         write_active_state(
             ActiveState(
@@ -1078,26 +1203,27 @@ class TmuxBridge:
                 title=title,
                 launched_at=now_iso(),
                 known_ids=tuple(known_ids),
+                provider=target.name,
             ),
             self.state_path,
         )
         left = _session_option(self.tmux, self.tmux.names.opt("left"))
         right = _session_option(self.tmux, self.tmux.names.opt("right"))
 
-        if conv_id is not None and current is not None and not current.dead and current.conv_id == conv_id:
+        if conv_id is not None and current is not None and not current.dead and self._holds(current, conv_id, target):
             self.tmux.run("set-option", "-p", "-t", current_center, self.tmux.names.opt("last_used"), now_ts)
             self.tmux.run("select-pane", "-t", current_center)
             return
 
-        target = None
+        match = None
         if conv_id is not None:
-            target = next((pane for pane in panes if not pane.dead and pane.conv_id == conv_id
-                           and pane.pane_id not in (current_center, left, right)), None)
-        if target is not None:
-            new_center = target.pane_id
+            match = next((pane for pane in panes if not pane.dead and self._holds(pane, conv_id, target)
+                          and pane.pane_id not in (current_center, left, right)), None)
+        if match is not None:
+            new_center = match.pane_id
             self.tmux.run("set-option", "-p", "-t", new_center, self.tmux.names.opt("last_used"), now_ts)
         else:
-            new_center = self._start_background_pane(conv_id, cwd, now_ts)
+            new_center = self._start_background_pane(conv_id, cwd, now_ts, target)
 
         if current is not None and not current.dead:
             # The pane being left was in use until now; its stamp starts the hidden grace period.
@@ -1108,15 +1234,18 @@ class TmuxBridge:
         if current is not None and current.dead:
             self.tmux.run("kill-pane", "-t", current_center)
         self.tmux.run("select-pane", "-t", new_center)
-        reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap)
+        reclaim_hidden(self.tmux, self.provider, idle_ttl=0, idle_cap=self.idle_cap, providers=self.providers)
 
-    def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str) -> str:
+    def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str, provider: Provider) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
         pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", bg_name, "-c", cwd,
                                 "-P", "-F", "#{pane_id}",
-                                center_command(conv_id, cwd, provider=self.provider, socket=self.tmux.socket))
-        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
+                                center_command(conv_id, cwd, provider=provider, socket=self.tmux.socket,
+                                               profile=self.profile))
+        # last_used marks the pane as set up (reclaim skips panes without it), so it is written after the identity.
         self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("conv"), conv_id or "")
+        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("provider"), provider.name)
+        self.tmux.run("set-option", "-p", "-t", pane_id, self.tmux.names.opt("last_used"), now_ts)
         _configure_center_pane(self.tmux, pane_id)
         return pane_id
 

@@ -41,6 +41,8 @@ CLAUDE_LABELS = UiLabels(
     cache_read="Cache read",
     accent_sgr=_ORANGE,
     accent_tmux="colour173",
+    glyph="✻",
+    glyph_sgr=_ORANGE,
     brand_name="claude",
     brand_art=(  # an X of five blocks
         (_ORANGE, "", _ORANGE),
@@ -452,6 +454,7 @@ def load_conversations(
                 parent_conversation_id="",
                 waiting_for=None if state is None else state.waiting_for,
                 is_alive=state is not None,
+                provider="claude",
             )
         )
     return conversations

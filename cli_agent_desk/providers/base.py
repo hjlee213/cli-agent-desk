@@ -51,6 +51,8 @@ class UiLabels:
     accent_tmux: str = "cyan"  # tmux colour name for the active pane border, e.g. "colour173"
     brand_name: str = ""  # caption under the Right pane mascot, e.g. "claude"
     brand_art: tuple[tuple[str, ...], ...] = ()  # 3x3 mascot: SGR code per filled 2-column block, "" for an empty cell
+    glyph: str = ""  # one character marking the provider in the merged conversation list, e.g. "✻"
+    glyph_sgr: str = ""  # SGR code of ``glyph``, e.g. "38;5;173"
 
     @property
     def new_session_title(self) -> str:

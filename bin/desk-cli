@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""``desk-cli``: one desk for every installed agent CLI, run straight from the project checkout.
+
+It shows the conversations of all providers together. ``--provider`` picks the provider for new sessions in this run.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from cli_agent_desk.__main__ import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main(desk="desk-cli"))

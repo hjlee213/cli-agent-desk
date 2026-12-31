@@ -152,6 +152,16 @@ The same code drives the **Google Antigravity CLI (`agy`)** via `bin/desk-agy` (
 - **Prompt box stays at the bottom**: the centre pane runs `agy` itself and there is no separate composer. By default `agy` draws inline, so scrolling the pane also scrolls its prompt away. In `agy`, open `/config` and set **Rendering Mode** to `full screen (altscreen)`: the prompt bar stays pinned and the wheel scrolls the conversation, as in Claude Code.
 - **Flags, keys and paths**: everything under [Usage and CLI flags](#usage-and-cli-flags), [Controls](#controls) and [State and config paths](#state-and-config-paths) applies; read `desk-agy` for `desk-claude` and `agy` for `claude`. For `--gtk`, the default window title, WM class and icon name are `Antigravity Desk`, `desk-agy` and `desk-agy`.
 
+## Using desk-cli
+
+`bin/desk-cli` shows the conversations of every installed agent CLI (claude and agy) in one list, newest first.
+
+- **Installed CLIs only**: a provider whose command is not on `PATH` is left out. With none installed, `desk-cli` exits with an error.
+- **Provider marks**: the second line of each row starts with the provider mark: `✻` (orange) for claude and `⋂` (blue) for agy. The `All / agy / claude` chips in the left header filter the list (click one, or press `f`); the filter combines with the workspace and search filters.
+- **Own workspace**: its own tmux socket `cli-agent-desk-cli`, session `desk-cli`, and cache and config directories under `desk-cli`, so it runs alongside `desk-claude` and `desk-agy`.
+- **New sessions**: `--provider NAME` picks the provider for new sessions in this run (default: the first installed CLI). The list still shows every provider.
+- **Not in this stage yet**: a provider picker or saved default for new sessions, a bottom quota and context panel, transcript viewing, and content search.
+
 ## Usage and CLI flags
 
 ```text

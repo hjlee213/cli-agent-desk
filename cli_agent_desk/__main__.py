@@ -10,7 +10,10 @@
 ``desk-agy --restart``             shut down any running desk-agy tmux workspace and start a fresh one
 ``desk-agy --install-statusline``  print the statusLine entry that feeds the quota block
 
+``desk-cli`` is the multi-provider desk: the conversations of every installed agent CLI in one list.
+
 ``--provider NAME`` picks the agent CLI (default: the registry default, see ``cli_agent_desk.providers``).
+For ``desk-cli`` it picks the provider for new sessions in this run, and the list always shows every provider.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from pathlib import Path
 
 from . import __version__
 from .active_state import DEFAULT_STATE_PATH, default_state_path
+from .desk import DESK_CLI_NAME, DeskProfile, desk_cli_profile, installed_provider_names
 from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import App, build_pane_snapshot, build_snapshot
@@ -61,6 +65,17 @@ def _requested_provider(argv: Sequence[str]) -> str:
     return name
 
 
+def _explicit_provider(argv: Sequence[str]) -> str | None:
+    """Provider named by ``--provider`` in ``argv`` (the last one wins), or None when the flag is absent."""
+    name = None
+    for position, token in enumerate(argv):
+        if token == "--provider" and position + 1 < len(argv):
+            name = argv[position + 1]
+        elif token.startswith("--provider="):
+            name = token.partition("=")[2]
+    return name
+
+
 def _bin_name_for(argv: Sequence[str]) -> str:
     """Launcher name for help, ``--version`` and messages. It is needed before argparse has parsed ``--provider``."""
     try:
@@ -69,7 +84,8 @@ def _bin_name_for(argv: Sequence[str]) -> str:
         return get_provider().bin_name
 
 
-def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PROVIDER) -> argparse.ArgumentParser:
+def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PROVIDER, *,
+                 desk_cli: bool = False) -> argparse.ArgumentParser:
     bin_name = get_provider().bin_name if bin_name is None else bin_name
     parser = argparse.ArgumentParser(prog=bin_name, description="Three-pane launcher for agent CLI conversations.")
     mode = parser.add_mutually_exclusive_group()
@@ -96,8 +112,11 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                         help="keep at most this many parked idle conversations, longest idle reclaimed first (default: 4)")
     parser.add_argument("--cols", type=int, help="frame width for --once (default: terminal width or 120)")
     parser.add_argument("--rows", type=int, help="frame height for --once (default: terminal height or 35)")
-    parser.add_argument("--provider", choices=provider_names(), default=default_provider,
-                        help=f"agent CLI to run (default: {default_provider})")
+    provider_help = (
+        "provider for new sessions in this run (default: the first installed CLI); the list shows every provider"
+        if desk_cli else f"agent CLI to run (default: {default_provider})"
+    )
+    parser.add_argument("--provider", choices=provider_names(), default=default_provider, help=provider_help)
     parser.add_argument("--state-file", type=Path, default=DEFAULT_STATE_PATH,
                         help="shared active-conversation JSON (default: active.json in the provider's state directory)")
     parser.add_argument("--center-pane", help="tmux pane id of the centre pane (required with --pane left)")
@@ -141,6 +160,7 @@ def launch_tmux_workspace(
     args: argparse.Namespace,
     tmux: Tmux | None = None,
     exec_fn: Callable[[str, list[str], dict[str, str]], None] = os.execvpe,
+    profile: DeskProfile | None = None,
 ) -> bool:
     """Create the workspace if needed and replace this process with ``tmux attach``.
 
@@ -148,13 +168,14 @@ def launch_tmux_workspace(
     """
     cols, rows = _frame_size(args)
     provider = get_provider(args.provider)
-    tmux = tmux or Tmux(socket=args.tmux_socket, names=provider.tmux)
+    identity = provider if profile is None else profile
+    tmux = tmux or Tmux(socket=args.tmux_socket, names=identity.tmux)
     try:
         ensure_workspace(tmux, cols, rows, args.interval, args.state_file, layout_path=args.layout_file,
                          workspaces_path=args.workspaces_file, provider=provider,
-                         idle_ttl=args.idle_ttl, idle_cap=args.idle_cap)
+                         idle_ttl=args.idle_ttl, idle_cap=args.idle_cap, profile=profile)
     except (TmuxError, ValueError) as exc:
-        print(f"{provider.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
+        print(f"{identity.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
     argv = attach_argv(socket=tmux.socket, session=tmux.names.session)
     exec_fn(argv[0], argv, attach_env())
@@ -177,10 +198,24 @@ def _migrate_state(provider: Provider) -> None:
                   file=sys.stderr)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
+    """Entry point of every launcher. ``desk`` names a desk that is not a single-provider one (``desk-cli``)."""
     argv_list = list(sys.argv[1:] if argv is None else argv)
-    parser = build_parser(_bin_name_for(argv_list), _requested_provider(argv_list))
-    args = parser.parse_args(argv_list)
+    profile: DeskProfile | None = None
+    if desk == DESK_CLI_NAME:
+        installed = installed_provider_names()
+        if not installed:
+            print(f"{DESK_CLI_NAME}: no agent CLI found on PATH (install claude or agy)", file=sys.stderr)
+            return 1
+        explicit = _explicit_provider(argv_list)
+        parser = build_parser(DESK_CLI_NAME, explicit if explicit in installed else installed[0], desk_cli=True)
+        args = parser.parse_args(argv_list)
+        if args.provider not in installed:
+            parser.error(f"--provider {args.provider}: its CLI is not installed (installed: {', '.join(installed)})")
+        profile = desk_cli_profile(default=args.provider)
+    else:
+        parser = build_parser(_bin_name_for(argv_list), _requested_provider(argv_list))
+        args = parser.parse_args(argv_list)
     if args.interval < 1:
         parser.error("--interval must be at least 1 second")
     if not math.isfinite(args.idle_ttl) or args.idle_ttl < 0:
@@ -188,65 +223,67 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.idle_cap < 0:
         parser.error("--idle-cap must be 0 or more")
     provider = get_provider(args.provider)
-    _apply_provider_paths(args, provider)
+    identity = provider if profile is None else profile  # names, directories and window labels of this desk
+    _apply_provider_paths(args, identity)
     # Only commands that open the workspace move state; pane, toggle, kill and one-frame runs only read it.
-    if not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
+    if profile is None and not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
         _migrate_state(provider)
 
     if args.install_statusline:
-        print(install_instructions(provider.name))
+        providers_here = [provider] if profile is None else list(profile.providers.values())
+        print("\n\n".join(install_instructions(each.name) for each in providers_here))
         return 0
 
     if args.toggle_pane:
         try:
-            toggle_pane(Tmux(socket=args.tmux_socket, names=provider.tmux), args.toggle_pane)
+            toggle_pane(Tmux(socket=args.tmux_socket, names=identity.tmux), args.toggle_pane)
         except (TmuxError, ValueError) as exc:
-            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
+            print(f"{identity.bin_name}: {exc}", file=sys.stderr)
             return 1
         return 0
 
     if args.kill:
         if not tmux_available():
-            print(f"{provider.bin_name}: tmux is not installed", file=sys.stderr)
+            print(f"{identity.bin_name}: tmux is not installed", file=sys.stderr)
             return 1
         try:
-            stopped = kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
+            stopped = kill_workspace(Tmux(socket=args.tmux_socket, names=identity.tmux))
         except TmuxError as exc:
-            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
+            print(f"{identity.bin_name}: {exc}", file=sys.stderr)
             return 1
-        print(f"{provider.bin_name}: workspace stopped" if stopped else f"{provider.bin_name}: no running workspace")
+        print(f"{identity.bin_name}: workspace stopped" if stopped else f"{identity.bin_name}: no running workspace")
         return 0
 
     if args.restart:
-        if os.environ.get(provider.tmux.in_tmux_env):
+        if os.environ.get(identity.tmux.in_tmux_env):
             print(
-                f"{provider.bin_name}: cannot --restart from inside the workspace; "
-                f"run '{provider.bin_name} --kill' first or run '{provider.bin_name} --restart' from an external terminal",
+                f"{identity.bin_name}: cannot --restart from inside the workspace; "
+                f"run '{identity.bin_name} --kill' first or run '{identity.bin_name} --restart' from an external terminal",
                 file=sys.stderr,
             )
             return 1
         if not tmux_available():
-            print(f"{provider.bin_name}: --restart requires tmux", file=sys.stderr)
+            print(f"{identity.bin_name}: --restart requires tmux", file=sys.stderr)
             return 1
         if not _stdin_is_tty():
-            print(f"{provider.bin_name}: --restart needs an interactive terminal", file=sys.stderr)
+            print(f"{identity.bin_name}: --restart needs an interactive terminal", file=sys.stderr)
             return 1
         try:
-            kill_workspace(Tmux(socket=args.tmux_socket, names=provider.tmux))
+            kill_workspace(Tmux(socket=args.tmux_socket, names=identity.tmux))
         except TmuxError as exc:
-            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
+            print(f"{identity.bin_name}: {exc}", file=sys.stderr)
             return 1
-        if launch_tmux_workspace(args):
+        if launch_tmux_workspace(args, **_profile_kwargs(profile)):
             return 0
         return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
-                        provider=provider))
+                        provider=provider, profile=profile))
 
     if args.center_runner:
         return run_center_runner(args.conv or None, args.cwd or str(Path.home()), provider=provider)
 
     if args.gtk:
-        if os.environ.get(provider.tmux.in_tmux_env):
-            print(f"{provider.bin_name}: cannot --gtk from inside the workspace", file=sys.stderr)
+        if os.environ.get(identity.tmux.in_tmux_env):
+            print(f"{identity.bin_name}: cannot --gtk from inside the workspace", file=sys.stderr)
             return 1
         child_args: list[str] = []
         if args.interval != 60.0:
@@ -255,13 +292,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             child_args += ["--idle-ttl", f"{args.idle_ttl:g}"]
         if args.idle_cap != IDLE_CAP:
             child_args += ["--idle-cap", str(args.idle_cap)]
-        if args.provider != DEFAULT_PROVIDER:
+        if profile is not None or args.provider != DEFAULT_PROVIDER:  # the desk's wrapper default is not the agent
             child_args += ["--provider", args.provider]
-        if args.state_file != default_state_path(provider):
+        if args.state_file != default_state_path(identity):
             child_args += ["--state-file", str(args.state_file)]
-        if args.layout_file != default_layout_path(provider):
+        if args.layout_file != default_layout_path(identity):
             child_args += ["--layout-file", str(args.layout_file)]
-        if args.workspaces_file != default_workspaces_path(provider):
+        if args.workspaces_file != default_workspaces_path(identity):
             child_args += ["--workspaces-file", str(args.workspaces_file)]
         if args.tmux_socket is not None:
             child_args += ["--tmux-socket", args.tmux_socket]
@@ -275,53 +312,60 @@ def main(argv: Sequence[str] | None = None) -> int:
                 fg=args.fg,
                 icon=args.icon,
                 wm_class=args.wm_class,
-                provider=provider,
+                provider=identity,
             )
         except RuntimeError as exc:
-            print(f"{provider.bin_name}: {exc}", file=sys.stderr)
+            print(f"{identity.bin_name}: {exc}", file=sys.stderr)
             return 1
 
     if args.pane:
         if args.once:
             cols, rows = _frame_size(args)
             state = build_pane_snapshot(args.pane, args.interval, args.state_file,
-                                        workspaces_path=args.workspaces_file, provider=provider)
+                                        workspaces_path=args.workspaces_file, provider=provider, profile=profile)
             sys.stdout.write(render_pane(args.pane, state, cols, rows) + "\n")
             return 0
         bridge = None
         workspaces_path = None
-        tmux = Tmux(socket=args.tmux_socket, names=provider.tmux)
+        tmux = Tmux(socket=args.tmux_socket, names=identity.tmux)
         if args.pane == "left":
             if not args.center_pane:
                 parser.error("--pane left needs --center-pane")
-            bridge = TmuxBridge(tmux, args.state_file, args.center_pane, provider=provider, idle_cap=args.idle_cap)
+            bridge = TmuxBridge(tmux, args.state_file, args.center_pane, provider=provider, idle_cap=args.idle_cap,
+                                profile=profile)
             workspaces_path = args.workspaces_file
         return _run(App(interval=args.interval, mode=args.pane, bridge=bridge, state_path=args.state_file,
-                         layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider,
-                         tmux=tmux, reclaim=args.pane == "right", idle_ttl=args.idle_ttl, idle_cap=args.idle_cap))
+                        layout_path=args.layout_file, workspaces_path=workspaces_path, provider=provider,
+                        profile=profile, tmux=tmux, reclaim=args.pane == "right", idle_ttl=args.idle_ttl,
+                        idle_cap=args.idle_cap))
 
     if args.once:
         cols, rows = _frame_size(args)
-        state = build_snapshot(args.interval, workspaces_path=args.workspaces_file, provider=provider)
+        state = build_snapshot(args.interval, workspaces_path=args.workspaces_file, provider=provider, profile=profile)
         sys.stdout.write(render_screen(state, cols, rows) + "\n")
         return 0
 
-    in_workspace = bool(os.environ.get(provider.tmux.in_tmux_env))
+    in_workspace = bool(os.environ.get(identity.tmux.in_tmux_env))
     notice = ""
     if not args.standalone and not in_workspace and _stdin_is_tty():
         if tmux_available():
-            if launch_tmux_workspace(args):
+            if launch_tmux_workspace(args, **_profile_kwargs(profile)):
                 return 0
             notice = "tmux workspace unavailable — standalone preview (check tmux for live 3-pane)"
         else:
             print(
-                f"{provider.bin_name}: tmux is not installed; starting standalone preview "
+                f"{identity.bin_name}: tmux is not installed; starting standalone preview "
                 f"(install tmux for the 3-pane workspace)",
                 file=sys.stderr,
             )
             notice = "tmux not found — standalone preview (install tmux for live 3-pane workspace)"
     return _run(App(interval=args.interval, layout_path=args.layout_file, workspaces_path=args.workspaces_file,
-                    provider=provider, **({"initial_notice": notice} if notice else {})))
+                    provider=provider, profile=profile, **({"initial_notice": notice} if notice else {})))
+
+
+def _profile_kwargs(profile: DeskProfile | None) -> dict[str, DeskProfile]:
+    """Keyword argument naming a multi-provider desk; single-provider launches pass nothing extra."""
+    return {} if profile is None else {"profile": profile}
 
 
 def _stdin_is_tty() -> bool:

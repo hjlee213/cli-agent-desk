@@ -47,6 +47,8 @@ AGY_LABELS = UiLabels(
     cache_read="Cache read",
     accent_sgr="38;5;39",  # blue
     accent_tmux="colour39",
+    glyph="⋂",
+    glyph_sgr="38;5;39",
     brand_name="agy",
     brand_art=(  # an arch of seven blocks; the gradient runs blue -> green -> red along the path
         ("38;5;43", "38;5;41", "38;5;148"),
@@ -321,6 +323,7 @@ def load_conversations(
                 status=effective_status,
                 parent_conversation_id=str(row[8] or ""),
                 is_alive=is_locked or is_busy,
+                provider="agy",
             )
         )
     return conversations
@@ -511,6 +514,8 @@ def resolve_new_conversation(
     known = set(state.known_ids)
     candidates = []
     for conv in conversations:
+        if state.provider and conv.provider and conv.provider != state.provider:
+            continue  # another provider's conversation cannot be the one this session created
         if conv.conversation_id in known or conv.parent_conversation_id:
             continue
         if launched is not None and (conv.last_modified_time is None or conv.last_modified_time < launched):
@@ -578,6 +583,7 @@ class AgyProvider:
     needs_discovery = True
     reports_status_since = True  # status_since is the conversation's last-modified time, see live_states
     db_path = DB_PATH
+    brain_dir = BRAIN_DIR  # per-conversation transcripts, read through transcript_stamp
     presence_dir = PRESENCE_DIR
     conversations_dir: Path | None = None
     proc_root = Path("/proc")
@@ -619,7 +625,7 @@ class AgyProvider:
         return load_transcript(conv_id, stats_only=stats_only)
 
     def transcript_stamp(self, conv_id: str) -> tuple[int, int] | None:
-        return transcript_stamp(conv_id)
+        return transcript_stamp(conv_id, self.brain_dir)
 
     def load_quota(self) -> QuotaInfo | None:
         return load_quota()

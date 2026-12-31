@@ -28,6 +28,7 @@ class ConversationSummary:
     parent_conversation_id: str
     waiting_for: str | None = None  # "input needed" or "permission prompt" while the conversation waits on the user
     is_alive: bool = False  # a live agent process holds the conversation, whatever it is doing
+    provider: str = ""  # name of the provider that owns the conversation ("claude", "agy"); set by each list_conversations()
 
     @property
     def is_running(self) -> bool:

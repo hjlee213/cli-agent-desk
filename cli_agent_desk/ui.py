@@ -48,6 +48,7 @@ RESET = "\x1b[0m"
 ELLIPSIS = "…"
 HLINE = "─"
 VLINE = "│"
+PROVIDER_KEY = "f Provider"  # the provider filter key; shown in the footer only when the desk has several providers
 FOOTER_KEYS = (
     "↑/↓ Select  Tab Focus  ←/→ Workspace  w Menu  / Search  Enter Launch  "
     "o NewWin  n NewChat  m Mouse  r Refresh"
@@ -114,6 +115,23 @@ class ViewState:
     show_right: bool = True  # standalone: False collapses the context monitor likewise
     labels: UiLabels = LABELS  # wording for the provider in use; set from the provider by the app layer
     bin_name: str = "desk-agy"  # launcher name in the top bar; set from the provider by the app layer
+    current_provider: str = ""  # provider of ``current_id``
+    new_provider: str = ""  # provider a New row starts a session with
+    provider_filter: str = ""  # "" shows every provider; otherwise only conversations of this provider
+    desk_providers: tuple[str, ...] = ()  # providers the desk shows, in order; empty for a single-provider desk
+    quotas: dict[str, QuotaInfo | None] = field(default_factory=dict)  # quota of every provider of the desk
+    quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
+    provider_labels: dict[str, UiLabels] = field(default_factory=dict)  # wording of every provider of the desk
+
+    def labels_for(self, provider: str) -> UiLabels:
+        """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
+        return self.provider_labels.get(provider, self.labels) if provider else self.labels
+
+    def quota_for(self, provider: str) -> tuple[QuotaInfo | None, str]:
+        """Quota and hint of ``provider``; the desk's own block when that provider has none recorded."""
+        if provider and provider in self.quotas:
+            return self.quotas[provider], self.quota_hints.get(provider, "")
+        return self.quota, self.quota_hint
 
     @property
     def workspace(self) -> str:
@@ -300,7 +318,7 @@ def _compose(columns: list[tuple[list[Row], int]], height: int) -> list[str]:
 
 def visible_items(state: ViewState) -> list[ConversationSummary | None]:
     """Left-panel items: ``None`` is the ``[+ New Conversation]`` entry at index 0."""
-    return [None, *filter_conversations(state.conversations, state.workspace, state.query)]
+    return [None, *filter_conversations(state.conversations, state.workspace, state.query, state.provider_filter)]
 
 
 def _clamp_to(state: ViewState, count: int) -> int:
@@ -424,11 +442,12 @@ def _footer_keys(state: ViewState, mode: str) -> str:
         return DROPDOWN_KEYS
     if state.search_mode:
         return SEARCH_KEYS
-    if mode == "pane-left":
-        return PANE_LEFT_KEYS
     if mode == "pane-right":
         return PANE_RIGHT_KEYS
-    return FOOTER_KEYS
+    keys = PANE_LEFT_KEYS if mode == "pane-left" else FOOTER_KEYS
+    if state.desk_providers:
+        keys = keys.replace("/ Search", f"/ Search  {PROVIDER_KEY}", 1)
+    return keys
 
 
 def _footer_rows(state: ViewState, cols: int, mode: str) -> list[Row]:
@@ -572,6 +591,11 @@ def _hit_panel(
                 return Hit("dropdown_edge")
             return Hit("dropdown", state.dropdown_offset + local_y - 2)
         return Hit("outside")
+    if local_y == 1 and state.desk_providers:
+        _segs, spans = _provider_row(state, width, _workspace_label_text(state))
+        for start, end, index in spans:
+            if start <= local_x < end:
+                return Hit("provider_filter", index)
     if local_y <= 2:
         return Hit("list_header")
     items = visible_items(state)
@@ -665,6 +689,50 @@ def _dropdown_rows(state: ViewState, width: int, room: int) -> list[Row]:
     return rows
 
 
+def _provider_row(state: ViewState, width: int, label: str) -> tuple[list[Seg], list[tuple[int, int, int]]]:
+    """Header row of a multi-provider desk: the workspace label on the left, the provider filter chips on the right.
+
+    Returns the segments and each chip's ``(start, end, index)`` columns, which hit testing reads too.
+    """
+    choices = ("", *state.desk_providers)
+    names = ["All" if not choice else choice for choice in choices]
+    widths = [display_width(name) + 2 for name in names]  # each chip is " name "
+    chips_w = sum(widths) + len(names) - 1
+    left_text = truncate_width(label, max(0, width - chips_w - 1))
+    segs: list[Seg] = [(left_text, DIM)]
+    x = display_width(left_text)
+    gap = max(0, width - chips_w - x)
+    segs.append((" " * gap, ""))
+    x += gap
+    spans: list[tuple[int, int, int]] = []
+    for index, name in enumerate(names):
+        if index:
+            segs.append((" ", ""))
+            x += 1
+        active = state.provider_filter == choices[index]
+        segs.append((f" {name} ", REVERSE if active else state.labels.accent_sgr))
+        spans.append((x, x + widths[index], index))
+        x += widths[index]
+    return segs, spans
+
+
+def _workspace_label_text(state: ViewState) -> str:
+    return "all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace
+
+
+def _glyph(state: ViewState, provider: str) -> tuple[str, str]:
+    """The provider's one-character marker and its colour."""
+    labels = state.labels_for(provider)
+    return labels.glyph or provider[:1], labels.glyph_sgr
+
+
+def _is_current(state: ViewState, item: ConversationSummary) -> bool:
+    return (
+        state.current_id == item.conversation_id
+        and (not state.current_provider or not item.provider or state.current_provider == item.provider)
+    )
+
+
 def _left_panel(state: ViewState, width: int, height: int, now: datetime, collapse_pill: bool = False) -> list[Row]:
     items = visible_items(state)
     selected = clamp_selection(state)
@@ -678,10 +746,12 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
     if state.dropdown_open:
         return ([button] + _dropdown_rows(state, width, height - 1))[:height]
 
-    header: list[Row] = [
-        button,
-        _text("all workspaces" if state.workspace == ALL_WORKSPACES else state.workspace, DIM),
-    ]
+    if state.desk_providers:
+        second_segs, _spans = _provider_row(state, width, _workspace_label_text(state))
+        second: Row = (second_segs, "")
+    else:
+        second = _text(_workspace_label_text(state), DIM)
+    header: list[Row] = [button, second]
     if state.search_mode:
         header.append(_line([("/ ", accent), (state.query + "_", "")]))
     else:
@@ -705,13 +775,21 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
         base = REVERSE if index == selected else ""
         if item is None:
             rows.append(_line([("+ New Conversation", accent)], base))
-            rows.append(_line([(f"  in {target}", DIM)], base))
+            if state.desk_providers:
+                glyph, glyph_codes = _glyph(state, state.new_provider)
+                rows.append(_line([("  ", ""), (glyph, glyph_codes), (f" {state.new_provider} · in {target}", DIM)], base))
+            else:
+                rows.append(_line([(f"  in {target}", DIM)], base))
             continue
         dot, dot_codes = _marker(item)
-        title_codes = _join_codes(BOLD, accent) if item.conversation_id == state.current_id else ""
+        title_codes = _join_codes(BOLD, accent) if _is_current(state, item) else ""
         rows.append(_line([(f"{dot} ", dot_codes), (item.title, title_codes)], base))
         age = relative_time(item.last_modified_time, now)
-        rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
+        if state.desk_providers:
+            glyph, glyph_codes = _glyph(state, item.provider)
+            rows.append(_line([("  ", ""), (glyph, glyph_codes), (f" {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
+        else:
+            rows.append(_line([(f"  {age} · {workspace_label(item.workspace_path)}", GRAY)], base))
     return header + rows
 
 
@@ -881,7 +959,9 @@ def _right_panel(
     empty_text: str = "No conversation selected. Pick one to see its context.",
     collapse_pill: bool = False,
 ) -> list[Row]:
-    accent = state.labels.accent_sgr
+    # The provider of the conversation shown decides the wording, the mascot and the quota block.
+    labels = state.labels if item is None else state.labels_for(item.provider)
+    accent = labels.accent_sgr
     rule_codes = accent if state.focus == "right" else DIM
     title: Row = (
         _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, accent))
@@ -900,7 +980,7 @@ def _right_panel(
         stats = state.transcript[1] if state.transcript else None
         body.append(_line([("Model: ", ""), ((stats.model if stats and stats.model else "unknown"), BOLD)]))
         run_text, run_codes = _run_state(item)
-        body.append(_line([(f"{state.labels.run_status}: ", ""), (run_text, run_codes)]))
+        body.append(_line([(f"{labels.run_status}: ", ""), (run_text, run_codes)]))
         if item.is_waiting and item.waiting_for:
             body.append(_text(f"  {item.waiting_for}", DIM))
         body.append(_text(""))
@@ -909,7 +989,7 @@ def _right_panel(
             body.append(_text(""))
             labelled = [
                 ("Input tokens", format_tokens(stats.input_tokens)),
-                (state.labels.cache_read, format_tokens(stats.cache_read_tokens)),
+                (labels.cache_read, format_tokens(stats.cache_read_tokens)),
                 ("Output tokens", format_tokens(stats.output_tokens)),
                 ("Context total", format_tokens(stats.context_tokens)),
             ]
@@ -926,12 +1006,13 @@ def _right_panel(
         body += [_text(f"{label:<14}{value}") for label, value in labelled]
 
     # Priority: head and body, then the quota (with a blank row above it), then the mascot. Each block is all or nothing.
-    quota = _quota_rows(state.quota, now, state.labels, state.quota_hint)
+    quota_figures, quota_hint = state.quota_for("" if item is None else item.provider)
+    quota = _quota_rows(quota_figures, now, labels, quota_hint)
     room = height - len(head) - len(body)
     if quota and room < len(quota) + 1:
         quota = []  # no room for the quota block, so it is left out
     bottom = quota
-    brand = _brand_rows(state.labels, width)
+    brand = _brand_rows(labels, width)
     if brand:
         mascot = brand + [_text("")] + quota  # 4 rows, a blank separator, then the quota
         if room >= len(mascot) + (1 if quota else 0):
@@ -987,6 +1068,8 @@ def _top_bar(state: ViewState, cols: int) -> list[Seg]:
     ]
     if state.query:
         parts.append(f"filter: /{state.query}")
+    if state.provider_filter:
+        parts.append(f"provider: {state.provider_filter}")
     parts.append(f"[{state.interval:g}s auto-refresh]")
     left_pill, right_pill = top_pills(state)
     middle = pad_width(" │ ".join(parts) + " ", max(0, cols - display_width(left_pill) - display_width(right_pill)))

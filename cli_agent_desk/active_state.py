@@ -34,6 +34,7 @@ class ActiveState:
     title: str = ""
     launched_at: str = ""
     known_ids: tuple[str, ...] = field(default_factory=tuple)
+    provider: str | None = None  # provider of ``conversation_id``; desk-cli always writes it, older files may omit it
 
 
 def now_iso() -> str:
@@ -50,12 +51,14 @@ def read_active_state(path: Path = DEFAULT_STATE_PATH) -> ActiveState | None:
         return None
     conv = data.get("conversation_id")
     known = data.get("known_ids")
+    prov = data.get("provider")
     return ActiveState(
         conversation_id=conv if isinstance(conv, str) and conv else None,
         workspace_path=data["workspace_path"] if isinstance(data.get("workspace_path"), str) else "",
         title=data["title"] if isinstance(data.get("title"), str) else "",
         launched_at=data["launched_at"] if isinstance(data.get("launched_at"), str) else "",
         known_ids=tuple(item for item in known if isinstance(item, str)) if isinstance(known, list) else (),
+        provider=prov if isinstance(prov, str) and prov else None,
     )
 
 
@@ -63,4 +66,6 @@ def write_active_state(state: ActiveState, path: Path = DEFAULT_STATE_PATH) -> N
     """Atomically replace the state file (see ``atomic_write_json``)."""
     payload = asdict(state)
     payload["known_ids"] = list(state.known_ids)
+    if state.provider is None:
+        del payload["provider"]  # a record made without a provider stays in the old format
     atomic_write_json(Path(path), payload, prefix=".active-", replace_fn=os.replace)
