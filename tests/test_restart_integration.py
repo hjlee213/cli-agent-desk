@@ -77,7 +77,9 @@ class DeskRestartTests(unittest.TestCase):
         """Desk panes run the real commands (with their environment named in the command); the centre is a stand-in
         ``sleep`` unless ``stand_in_centre`` is False, which keeps the real transcript viewer."""
         real = tl.pane_shell_command
-        env = f"env XDG_CONFIG_HOME={os.environ['XDG_CONFIG_HOME']} XDG_CACHE_HOME={os.environ['XDG_CACHE_HOME']}"
+        claude_home = os.path.join(os.environ["XDG_CACHE_HOME"], "claude-home")  # empty: never the user's transcripts
+        env = (f"env XDG_CONFIG_HOME={os.environ['XDG_CONFIG_HOME']} XDG_CACHE_HOME={os.environ['XDG_CACHE_HOME']} "
+               f"CLAUDE_CONFIG_DIR={claude_home}")
         patches = [mock.patch.object(tl, "pane_shell_command",
                                      side_effect=lambda args, **kw: f"{env} {real(args, **kw)}")]
         if stand_in_centre:
@@ -365,7 +367,10 @@ class DeskRestartTests(unittest.TestCase):
     # ----- Ctrl+C detaches the client and touches no pane ----------------------------------------------------
 
     def ctrl_c_detaches(self, pane_id: str) -> None:
-        self.pump(3.0)  # the pane's process has started and reads its keys
+        # A drawn screen means the process has its signal handler and has flushed early input; on a loaded phone that
+        # takes far longer than a fixed pause.
+        self.assertTrue(self.wait_until(lambda: self.tmux.run("capture-pane", "-p", "-t", pane_id).strip() != "",
+                                        timeout=60.0), "the pane never drew its screen")
         pids = self.pane_pids()
         server = self.server_pid()
         self.attach_client()

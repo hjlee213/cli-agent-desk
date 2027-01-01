@@ -304,7 +304,9 @@ class AppSettingsTests(ConfigTempMixin, unittest.TestCase):
         app = self.make_app()
         self.save({"interval": 120})
         app._sync_settings()
+        read_at = os.stat(self.config_dir / desk_mod.CONFIG_FILE)
         self.save({"interval": 300})
+        os.utime(self.config_dir / desk_mod.CONFIG_FILE, ns=(read_at.st_atime_ns, read_at.st_mtime_ns))  # same mtime
         with mock.patch.object(app_mod, "read_settings", wraps=app_mod.read_settings) as read:
             app._sync_settings()
             read.assert_not_called()  # the file has not changed since the last pass
