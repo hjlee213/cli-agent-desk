@@ -837,6 +837,8 @@ def _hit_panel(
             return Hit("collapse_right")
         if local_y == 0 and pane == "right" and state.layout == LAYOUT_BOTTOM and _on_settings(state, width, local_x):
             return Hit("settings")
+        if local_y == 0 and pane == "right" and state.layout == LAYOUT_BOTTOM and height <= 1 and _on_quota(state, width, local_x):
+            return Hit("right_refresh")  # the one-row strip: its quota part refreshes, as the quota row of the two-row strip does
         return Hit("right_refresh") if local_y == 1 else Hit("right")
     if local_y == 0:
         if pane == "left" and on_pill:
@@ -1439,16 +1441,24 @@ def _build_panel(name: str, state: ViewState, width: int, height: int, now: date
 def _join_fit(parts: list[list[Seg]], width: int, sep: str = " · ") -> list[Seg]:
     """The leading ``parts`` that fit in ``width`` columns, joined by ``sep``. The first part is always kept (``fit_line`` cuts it
     if it is too wide); after it, the first part that does not fit ends the row."""
+    return _join_spans(parts, width, sep)[0]
+
+
+def _join_spans(parts: list[list[Seg]], width: int, sep: str = " · ") -> tuple[list[Seg], list[tuple[int, int]]]:
+    """``_join_fit`` and the columns each kept part covers, as ``(start, end)`` pairs in part order."""
     segs: list[Seg] = []
+    spans: list[tuple[int, int]] = []
     used = 0
     for index, part in enumerate(parts):
         lead: list[Seg] = [(sep, DIM)] if index else []
-        size = sum(display_width(text) for text, _codes in lead + part)
-        if index and used + size > width:
+        lead_width = sum(display_width(text) for text, _codes in lead)
+        size = sum(display_width(text) for text, _codes in part)
+        if index and used + lead_width + size > width:
             break
+        spans.append((used + lead_width, used + lead_width + size))
         segs += lead + part
-        used += size
-    return segs
+        used += lead_width + size
+    return segs, spans
 
 
 def _bottom_conversation(state: ViewState, now: datetime, age: bool = True) -> tuple[list[list[Seg]], list[list[Seg]]]:
@@ -1529,18 +1539,48 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
         room = budget - display_width(state.message) - len(sep)
         talk = _join_fit(core + detail, room) if room > 0 and width >= BOTTOM_ONE_ROW_COLS else []
         rows = [_join_fit([talk, notice] if talk else [notice], budget, sep=sep)]
-    elif height <= 1 and width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota
-        talk = _join_fit(core + detail, budget)
-        room = budget - sum(display_width(text) for text, _codes in talk) - len(sep)
-        rows = [_join_fit([talk] + _quota_parts(state, names, now, room, sep), budget, sep=sep)]
-    elif height <= 1:  # one short row: the quota comes before the token counts, which are the first thing to go
-        used = sum(display_width(text) for part in core for text, _codes in part) + 3 * len(core)
-        quota = _quota_parts(state, names, now, budget - used, " · ")
-        rows = [_join_fit(core + quota + detail, budget)]
+    elif height <= 1:  # one row: the conversation, then each provider's quota (the token counts go first when narrow)
+        rows = [_strip_row(state, now, width)[0]]
     else:
         rows = [_join_fit(core + detail, budget), _join_fit(_quota_parts(state, names, now, width, sep), width, sep=sep)]
     first = _header_with_pill(rows[0], width, BOTTOM_PILL, _join_codes(BOLD, state.labels.accent_sgr), settings_codes=settings)
     return [first] + [(segs, "") for segs in rows[1:]]
+
+
+def _strip_row(state: ViewState, now: datetime, width: int) -> tuple[list[Seg], tuple[int, int] | None]:
+    """The one row of the bottom strip (no notice in its place) and the columns its quota part covers, None when it has none.
+
+    A wide strip holds everything. A narrow one keeps the quota before the token counts, which are the first thing to go.
+    """
+    budget = width - _header_reserve(state, width)
+    names = state.desk_providers or ((state.new_provider,) if state.new_provider else ())
+    core, detail = _bottom_conversation(state, now)
+    if sum(display_width(text) for part in core for text, _codes in part) + 3 * (len(core) - 1) > budget:
+        core, detail = _bottom_conversation(state, now, age=False)  # the age goes before the context does
+    detail = detail if width >= BOTTOM_WIDE_COLS else []
+    if width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota
+        sep = f"  {VLINE}  "
+        talk = _join_fit(core + detail, budget)
+        room = budget - sum(display_width(text) for text, _codes in talk) - len(sep)
+        quota = _quota_parts(state, names, now, room, sep)
+        segs, spans = _join_spans([talk] + quota, budget, sep)
+        first = 1  # the quota parts follow the conversation
+    else:
+        used = sum(display_width(text) for part in core for text, _codes in part) + 3 * len(core)
+        quota = _quota_parts(state, names, now, budget - used, " · ")
+        segs, spans = _join_spans(core + quota + detail, budget)
+        first = len(core)
+    if not quota or first + len(quota) > len(spans):
+        return segs, None
+    return segs, (spans[first][0], spans[first + len(quota) - 1][1])
+
+
+def _on_quota(state: ViewState, width: int, x: int) -> bool:
+    """True when column ``x`` of the one-row bottom strip is on its quota part. A notice in that place is not a quota."""
+    if state.message:
+        return False
+    span = _strip_row(state, state.now or datetime.now(timezone.utc), width)[1]
+    return span is not None and span[0] <= x < span[1]
 
 
 def _header_reserve(state: ViewState, width: int) -> int:

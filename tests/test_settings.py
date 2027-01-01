@@ -188,7 +188,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
         wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 16)).split("\n")
-        self.assertEqual(len(wide), 15)  # eleven rows, the Help row, a blank, the keys and the message
+        self.assertEqual(len(wide), 16)  # twelve rows, the Help row, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
         self.assertIn("120 s", wide[1])
         self.assertIn("■ red", wide[3])
@@ -196,10 +196,10 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.assertTrue(wide[7].startswith("Pin lifetime") and "always" in wide[7] and "new pins only" in wide[7])
         self.assertTrue(wide[9].startswith("Show full path") and "off" in wide[9])
         self.assertTrue(wide[10].startswith("Scrollbar") and "on" in wide[10])
-        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 14)).split("\n")
-        self.assertEqual(len(narrow), 14)
+        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 15)).split("\n")
+        self.assertEqual(len(narrow), 15)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[13])  # the eleven rows, the Help row and the blank line come first
+        self.assertIn("Esc Close", narrow[14])  # the twelve rows, the Help row and the blank line come first
 
     def test_the_pin_lifetime_row_toggles_between_always_and_while_running_and_is_saved(self) -> None:
         self.item("pin_lifetime")
@@ -240,6 +240,21 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.assertIs(self.saved()["scrollbar"], False)
         self.assertEqual(self.screen.message, "Scrollbar: saved")
         self.assertIs(desk_mod.read_settings(self.config_dir).scrollbar, False)
+
+    def test_the_auto_exit_row_is_off_by_default_and_saves_on_and_off(self) -> None:
+        self.item("auto_exit")
+        self.assertEqual(self.screen.values()["auto_exit"], False)  # the default: off, nothing saved yet
+        self.screen.change(1)
+        self.assertIs(self.saved()["auto_exit"], True)
+        self.assertIs(desk_mod.read_settings(self.config_dir).auto_exit, True)
+        self.assertIn("stops this desk", ui.strip_ansi(settings_mod.render_settings(self.screen, 90, 30)))
+        self.screen.change(1)
+        self.assertIs(self.saved()["auto_exit"], False)
+
+    def test_an_auto_exit_value_that_is_not_a_boolean_reads_as_missing_and_stays_off(self) -> None:
+        self.save({"auto_exit": "yes"})
+        self.assertIsNone(desk_mod.read_settings(self.config_dir).auto_exit)
+        self.assertEqual(self.screen.values()["auto_exit"], False)
 
     def test_a_scrollbar_value_that_is_not_a_boolean_reads_as_missing_and_stays_on(self) -> None:
         self.save({"scrollbar": "no"})
@@ -343,6 +358,13 @@ class AppSettingsTests(ConfigTempMixin, unittest.TestCase):
         self.save({"show_full_path": True, "scrollbar": False})
         app._sync_settings()
         self.assertEqual((app.state.show_full_path, app.state.scrollbar), (True, False))
+
+    def test_the_auto_exit_setting_reaches_the_running_desk_at_once(self) -> None:
+        app = self.make_app()
+        self.assertFalse(app.auto_exit)  # the default: off
+        self.save({"auto_exit": True})
+        app._sync_settings()
+        self.assertTrue(app.auto_exit)
 
     def test_nothing_is_read_again_until_the_file_changes(self) -> None:
         app = self.make_app()

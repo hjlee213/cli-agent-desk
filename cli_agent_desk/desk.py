@@ -139,6 +139,7 @@ class DeskSettings:
     show_full_path: bool | None = None  # the workspace dropdown shows each workspace's full path under its name
     workspace_sort: str | None = None  # WORKSPACE_SORTS: the order of the workspace selector
     scrollbar: bool | None = None  # the scrollbars of the workspace selector and the conversation list; on unless false
+    auto_exit: bool | None = None  # the desk stops itself after 5 min with no live conversation pane and no input; off unless true
 
 
 def read_config(config_dir: Path) -> dict[str, object]:
@@ -163,7 +164,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
     data = read_config(config_dir)
     layout, accent, provider = data.get("layout"), data.get("accent"), data.get("default_provider")
     mascot, lifetime, full_path = data.get("mascot"), data.get("pin_lifetime"), data.get("show_full_path")
-    sort, scroll = data.get("workspace_sort"), data.get("scrollbar")
+    sort, scroll, auto = data.get("workspace_sort"), data.get("scrollbar"), data.get("auto_exit")
     return DeskSettings(
         layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
         interval=_number(data, "interval", 1),
@@ -176,6 +177,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         show_full_path=full_path if isinstance(full_path, bool) else None,
         workspace_sort=sort if isinstance(sort, str) and sort in WORKSPACE_SORTS else None,
         scrollbar=scroll if isinstance(scroll, bool) else None,
+        auto_exit=auto if isinstance(auto, bool) else None,
     )
 
 

@@ -102,7 +102,7 @@ VIEWER_KEYS = (  # the transcript viewer: App._handle_viewer_key (centre mode)
 )
 CONTEXT_KEYS = (  # the context pane: App._handle_key (right mode) and its mouse hits
     ("r", "Refresh now, and fetch the current quota (at most every 30 s)"),
-    ("Click", "Refresh now: the Refresh row, or the quota row in the bottom strip"),
+    ("Click", "Refresh now: the Refresh row, or the quota in the bottom strip (its row, or the quota part of a one-row strip)"),
 )
 CONTEXT_RESIZE_KEYS = (
     ("[ ]", "Narrow or widen this pane (bottom layout: use [ ] in the sidebar)"),

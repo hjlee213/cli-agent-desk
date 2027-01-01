@@ -428,7 +428,7 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
                                 profile=profile, layout_path=args.layout_file, interval=_pane_value(args, "interval"),
                                 pane_idle_cap=_pane_value(args, "idle_cap"), provider_given=_given(args, "provider"))
             workspaces_path = args.workspaces_file
-        elif args.pane == "center":
+        elif args.pane in ("center", "right"):  # the Right pane builds the bridge too: it reclaims the centre and puts the viewer back
             bridge = TmuxBridge(tmux, args.state_file, args.center_pane or "", provider=provider, idle_cap=args.idle_cap,
                                 profile=profile, layout_path=args.layout_file, interval=_pane_value(args, "interval"),
                                 pane_idle_cap=_pane_value(args, "idle_cap"), provider_given=_given(args, "provider"))

@@ -79,6 +79,9 @@ from .tmux_launcher import (
     Tmux,
     TmuxError,
     apply_saved_tmux_widths,
+    auto_exit_due,
+    kill_workspace,
+    last_input_time,
     open_folder_browser,
     pane_shell_command,
     conv_has_pane,
@@ -87,6 +90,7 @@ from .tmux_launcher import (
     read_workspace_meta,
     reclaim_hidden,
     reset_pane_widths,
+    running_agent_panes,
     save_current_tmux_widths,
     stamp_centre_pane,
     toggle_pane,
@@ -133,6 +137,7 @@ QUOTA_NOTICE_SECONDS = 3.0  # a quota refresh's result (or why it did not run) s
 SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
 CENTRE_CHECK_SECONDS = 1.0  # how often the sidebar of a viewer desk checks that the centre pane is still there
+AUTO_EXIT_CHECK_SECONDS = 10.0  # how often the Right pane of a desk with Auto exit on checks for it
 TRANSCRIPT_CACHE_SIZE = 64
 SCROLL_STEP = 5
 WHEEL_LINES = 3
@@ -419,6 +424,9 @@ class App:
         self.reclaim = reclaim
         self.idle_ttl = idle_ttl  # minutes
         self.idle_cap = idle_cap
+        self.auto_exit = False  # the Auto exit setting: see _auto_exit_pass
+        self._live_seen = time.time()  # last time a conversation pane was alive here (Auto exit)
+        self._auto_exit_next = 0.0  # monotonic time of the next Auto exit check
         self.explicit = explicit
         self.pins_file = pins_file
         self.state_path = state_path or default_state_path(profile if profile is not None else self.provider)
@@ -548,6 +556,7 @@ class App:
             self._poll_quota()
             self._poll_quota_file()
             self._poll_search()
+            self._auto_exit_pass()
             self._sync()
             self._draw()
             wait = self._last_refresh + self.interval - time.monotonic()
@@ -752,6 +761,7 @@ class App:
         state.mascot = saved.mascot is not False
         state.show_full_path = saved.show_full_path is True
         state.scrollbar = saved.scrollbar is not False
+        self.auto_exit = saved.auto_exit is True
         sort = saved.workspace_sort or "recent"
         if sort != state.workspace_sort:
             state.workspace_sort = sort
@@ -908,12 +918,39 @@ class App:
             return False  # no workspace session on this server: the conversation runs elsewhere
 
     def _reclaim_hidden(self) -> None:
-        """Sweep parked conversations: idle past the TTL, or above the idle cap. No workspace means nothing to sweep."""
+        """Sweep parked conversations: idle past the TTL, or above the idle cap. Then the centre's idle conversation, when
+        it is due by the TTL; its pane is replaced by the transcript viewer. No workspace means nothing to sweep."""
         try:
             reclaim_hidden(self._tmux_client(), self.provider, self.idle_ttl, self.idle_cap, providers=self.providers,
                            pins_file=self._pins_file())
+            reclaim_centre = getattr(self.bridge, "reclaim_centre", None)
+            if reclaim_centre is not None and self.idle_ttl > 0:
+                reclaim_centre(self.idle_ttl, pins_file=self._pins_file())
         except (TmuxError, OSError):
             pass  # no workspace session on this server, or no tmux binary: the next refresh tries again
+
+    def _auto_exit_pass(self) -> None:
+        """Right pane of a desk with Auto exit on: stop the desk once no conversation pane is alive and no client has
+        given input for AUTO_EXIT_SECONDS. A live pane restarts the clock, so the clock counts from the later of the last
+        input and the last time a pane was alive; a desk left untouched from its start stops after that long.
+        """
+        now = time.monotonic()
+        if not (self.auto_exit and self.mode == "right" and self.reclaim) or now < self._auto_exit_next:
+            return
+        self._auto_exit_next = now + AUTO_EXIT_CHECK_SECONDS
+        wall = time.time()
+        try:
+            tmux = self._tmux_client()
+            live = running_agent_panes(tmux)
+            if live:
+                self._live_seen = wall
+            last_input = last_input_time(tmux, wall)
+            if live or not auto_exit_due(wall, max(last_input, self._live_seen)):
+                return
+            kill_workspace(tmux)  # this desk's own private server: the pane that runs this code goes with it
+        except (TmuxError, OSError):
+            return  # no workspace on this server: nothing to stop
+        self._running = False
 
     def _tracks_current(self, focus_id: str | None, focus_provider: str = "") -> bool:
         """True when the focus is on the current conversation, or on New while that conversation is not listed yet."""

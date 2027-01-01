@@ -21,6 +21,7 @@ from .active_state import ActiveState, now_iso, read_active_state, write_active_
 from .data import ConversationSummary, existing_dir, merge_conversations
 from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
 from .folder_browser import FOLDER_POPUP_SIZE
+from .input_box import input_box_empty
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
@@ -45,6 +46,7 @@ BOTTOM_ROWS_FROM = 16  # window rows from which the bottom pane has BOTTOM_ROWS;
 NEW_TITLE = AGY_TMUX.new_title
 IDLE_TTL_MINUTES = 5.0  # a parked conversation idle this long is reclaimed; 0 turns the age rule off
 IDLE_CAP = 4  # parked idle conversations kept beyond the centre; the longest idle go first
+AUTO_EXIT_SECONDS = 300.0  # Auto exit: the desk stops after this long with no live conversation pane and no client input
 PROC_ROOT = Path("/proc")
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
@@ -1573,6 +1575,124 @@ def _still_parked(tmux: Tmux, pane_id: str, last_used: int, owner_name: str, pin
     return not (pane.conv_id and (owner_name, pane.conv_id) in load_pins(pins_file))
 
 
+def capture_screen(tmux: Tmux, pane_id: str) -> str:
+    """The visible screen of ``pane_id`` with its escape sequences, or "" when it cannot be read."""
+    try:
+        return tmux.run("capture-pane", "-p", "-e", "-t", pane_id, raw=True)
+    except TmuxError:
+        return ""
+
+
+def _session_number(tmux: Tmux, name: str) -> float | None:
+    text = _session_option(tmux, name)
+    return float(text) if text.isdigit() else None
+
+
+def last_input_time(tmux: Tmux, now: float) -> float:
+    """Epoch seconds of the latest client input the desk has seen.
+
+    The newest ``client_activity`` of any attached client is merged into a session option, so the time survives the
+    client's detach. The first look with no stored time starts the clock at ``now``. Raises TmuxError without a session.
+    """
+    name = tmux.names.opt("input")
+    stored = _session_number(tmux, name)
+    try:
+        activity = tmux.run("list-clients", "-F", "#{client_activity}")
+    except TmuxError:
+        activity = ""
+    seen = max((float(text) for text in activity.split() if text.isdigit()), default=0.0)
+    latest = max(now if stored is None else stored, seen)
+    if stored is None or latest != stored:
+        tmux.run("set-option", "-t", tmux.names.session, name, str(int(latest)))
+    return latest
+
+
+def _centre_idle(owner: Provider, conv_id: str, children: Callable[[], ProcessTable | None] | None) -> LiveSession | None:
+    """The live state of the centre's conversation when it is idle (grey) with no child process; else None.
+
+    An unreadable process table counts as a child, so the pane is kept.
+    """
+    state = owner.live_states().get(conv_id)
+    if state is None or state.status != RUN_IDLE:
+        return None
+    if state.pid is not None:
+        table = (process_children if children is None else children)()
+        if table is None or state.pid in table:
+            return None
+    return state
+
+
+def reclaim_centre_pane(
+    tmux: Tmux,
+    provider: Provider,
+    idle_ttl: float,
+    providers: Mapping[str, Provider] | None = None,
+    pins_file: Path | None = None,
+    children: Callable[[], ProcessTable | None] | None = None,
+) -> bool:
+    """Kill the centre's conversation pane when it is due by the rule of ``reclaim_hidden``; True when it did.
+
+    The centre is due when it runs a known conversation that is idle (grey), has no child process, is not pinned, and has
+    been idle for ``idle_ttl`` minutes, timed from the later of the status change and when it was put in view (its
+    ``last_used``). The idle cap does not count it, and ``idle_ttl`` 0 turns it off. Before the kill the pane is read
+    again (``_still_centre``). The caller puts a transcript viewer in the centre afterwards.
+    """
+    if idle_ttl <= 0:
+        return False
+    center = _session_option(tmux, tmux.names.opt("center"))
+    pane = next((each for each in _session_panes(tmux) if center and each.pane_id == center), None)
+    if pane is None or pane.dead or pane.viewer or not pane.conv_id or pane.last_used <= 0:
+        return False  # no conversation yet, or a viewer, which runs none
+    desk = dict(providers) if providers is not None else {getattr(provider, "name", ""): provider}
+    owner = desk.get(pane.provider, provider)
+    state = _centre_idle(owner, pane.conv_id, children)
+    if state is None:
+        return False
+    if (getattr(owner, "name", ""), pane.conv_id) in load_pins(pins_path() if pins_file is None else pins_file):
+        return False
+    candidate = HiddenPane(center, RUN_IDLE, float(pane.last_used), state.status_since, age_rule=owner.reports_status_since)
+    if not reclaim([candidate], time.time(), idle_ttl * 60, idle_cap=0):
+        return False
+    snapshot = (pane.conv_id, pane.last_used, getattr(owner, "name", ""))
+    if not _still_centre(tmux, center, snapshot, owner, idle_ttl, pins_file, children):
+        return False
+    _kill_pane(tmux, center)
+    return True
+
+
+def _still_centre(
+    tmux: Tmux,
+    center: str,
+    snapshot: tuple[str, int, str],
+    owner: Provider,
+    idle_ttl: float,
+    pins_file: Path | None,
+    children: Callable[[], ProcessTable | None] | None,
+) -> bool:
+    """Read the centre again just before ``reclaim_centre_pane`` kills it. False unless it is still the same idle
+    conversation in the same pane, not pinned, with no client input within ``idle_ttl`` and an input box seen empty.
+    """
+    conv_id, last_used, owner_name = snapshot
+    if _session_option(tmux, tmux.names.opt("center")) != center:
+        return False
+    pane = next((each for each in _session_panes(tmux) if each.pane_id == center), None)
+    if pane is None or pane.dead or pane.viewer or pane.conv_id != conv_id or pane.last_used != last_used:
+        return False
+    now = time.time()
+    if now - last_input_time(tmux, now) < idle_ttl * 60:
+        return False  # someone typed or clicked within the TTL
+    if not input_box_empty(capture_screen(tmux, center), owner_name):
+        return False  # unsent text, or a box this code cannot read
+    if (owner_name, conv_id) in load_pins(pins_path() if pins_file is None else pins_file):
+        return False  # pinned since the first look
+    return _centre_idle(owner, conv_id, children) is not None
+
+
+def auto_exit_due(now: float, idle_since: float, timeout: float = AUTO_EXIT_SECONDS) -> bool:
+    """True when the desk has gone ``timeout`` seconds since ``idle_since`` with no live conversation pane and no input."""
+    return now - idle_since >= timeout
+
+
 def _live_viewer(tmux: Tmux) -> str | None:
     """Pane id of a live transcript viewer in this desk (shown or parked), or None."""
     for pane in _session_panes(tmux):
@@ -1737,6 +1857,14 @@ class TmuxBridge:
         if not self.viewer:
             return False
         return restore_centre(self.tmux, self._viewer_command(), self.layout_path)
+
+    def reclaim_centre(self, idle_ttl: float, pins_file: Path | None = None) -> bool:
+        """The right pane's sweep: when the centre's idle conversation is due (``reclaim_centre_pane``), the transcript
+        viewer takes its place, as in a viewer desk. True when the centre was reclaimed."""
+        if not reclaim_centre_pane(self.tmux, self.provider, idle_ttl, providers=self.providers, pins_file=pins_file):
+            return False
+        restore_centre(self.tmux, self._viewer_command(), self.layout_path)
+        return True
 
     def owns_centre(self, pane_id: str) -> bool:
         """True when ``pane_id`` is the centre pane now. A viewer checks its own pane before it acts on a key."""

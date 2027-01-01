@@ -284,9 +284,9 @@ class SettingsHelpRowTests(unittest.TestCase):
 
     def test_the_help_row_comes_after_the_settings_and_shows_a_button(self) -> None:
         lines = ui.strip_ansi(settings_mod.render_settings(self.screen, 40, 30)).split("\n")
-        self.assertEqual(len(settings_mod.ITEMS), 11)
-        self.assertIn("Help", lines[11])
-        self.assertIn("[ Show shortcuts ]", lines[11])
+        self.assertEqual(len(settings_mod.ITEMS), 12)
+        self.assertIn("Help", lines[12])
+        self.assertIn("[ Show shortcuts ]", lines[12])
 
     def test_enter_on_the_help_row_shows_the_list_tab(self) -> None:
         self.screen.cursor = self.screen.help_row()
@@ -332,7 +332,7 @@ class PopupSizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             screen = settings_mod.SettingsScreen(Path(tmp), ("claude", "agy"))
             frame = ui.strip_ansi(settings_mod.render_settings(screen, 38, 16)).split("\n")
-        self.assertEqual(len(frame), 15)  # eleven settings, the Help row, a blank, the hint, the message
+        self.assertEqual(len(frame), 16)  # twelve settings, the Help row, a blank, the hint, the message: exactly the 16 rows
 
     def test_every_tab_fits_the_help_inside_the_settings_popup(self) -> None:
         for tab in sc.TAB_ROLES:

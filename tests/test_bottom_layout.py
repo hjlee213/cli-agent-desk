@@ -203,6 +203,41 @@ class BottomStripRenderTests(unittest.TestCase):
         self.assertIn("5h 71%", quota)
 
 
+class BottomStripQuotaClickTests(unittest.TestCase):
+    """The one-row strip: a click on its quota part refreshes, as a click on the quota row of the two-row strip does."""
+
+    def line(self, state: ViewState, width: int) -> str:
+        return _strip(render_pane("right", state, width, 1))
+
+    def kind(self, state: ViewState, width: int, x: int, rows: int = 1, y: int = 0) -> str:
+        return hit_test(state, width, rows, x, y, pane="right").kind
+
+    def test_a_click_on_the_quota_of_a_one_row_strip_refreshes_in_the_wide_and_the_narrow_form(self) -> None:
+        for width in (200, 120):
+            state = _strip_state()
+            text = self.line(state, width)
+            self.assertIn("5h", text, width)
+            self.assertEqual(self.kind(state, width, text.index("5h")), "right_refresh", width)
+            self.assertEqual(self.kind(state, width, text.index("wk")), "right_refresh", width)
+
+    def test_clicks_elsewhere_on_the_one_row_strip_keep_their_meaning(self) -> None:
+        state = _strip_state()
+        self.assertEqual(self.kind(state, 200, 0), "right")  # the conversation part
+        text = self.line(state, 200)
+        self.assertEqual(self.kind(state, 200, text.index("│")), "right")  # the separator between the two parts
+
+    def test_a_notice_in_place_of_the_quota_is_not_a_refresh(self) -> None:
+        state = _strip_state()
+        state.message = "refreshing quota…"
+        text = self.line(state, 200)
+        self.assertEqual(self.kind(state, 200, text.index("refreshing")), "right")
+
+    def test_the_two_row_strip_keeps_its_quota_row_click(self) -> None:
+        state = _strip_state()
+        self.assertEqual(self.kind(state, 200, 5, rows=2, y=1), "right_refresh")
+        self.assertEqual(self.kind(state, 200, 5, rows=2, y=0), "right")
+
+
 class BottomLayoutCommandTests(unittest.TestCase):
     """What ``create_workspace`` asks tmux for, with a runner that only records the commands."""
 

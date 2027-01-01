@@ -38,7 +38,7 @@ from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_key
 from .providers import get_provider
 from .providers.base import UiLabels
 from .shortcuts import LEFT, show_shortcuts
-from .tmux_launcher import IDLE_CAP, IDLE_TTL_MINUTES
+from .tmux_launcher import AUTO_EXIT_SECONDS, IDLE_CAP, IDLE_TTL_MINUTES
 from .ui import DIM, REVERSE, YELLOW, Row, _line, _text, emit, fit_line
 
 ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, see ``screen_items`` for the others
@@ -53,6 +53,7 @@ ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, s
     ("workspace_sort", "Workspace sort"),
     ("show_full_path", "Show full path"),
     ("scrollbar", "Scrollbar"),
+    ("auto_exit", "Auto exit"),
 )
 LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
@@ -84,6 +85,7 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
         "workspace_sort": saved.workspace_sort or WORKSPACE_SORTS[0],
         "show_full_path": saved.show_full_path is True,
         "scrollbar": saved.scrollbar is not False,
+        "auto_exit": saved.auto_exit is True,
     }
 
 
@@ -100,6 +102,7 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
         "workspace_sort": WORKSPACE_SORTS,
         "show_full_path": (True, False),
         "scrollbar": (True, False),
+        "auto_exit": (True, False),
     }[key]
 
 
@@ -108,7 +111,7 @@ def value_text(key: str, value: object) -> str:
         return "bottom" if value == LAYOUT_BOTTOM else "columns"
     if key == "interval":
         return f"{value:g} s"
-    if key in ("mascot", "show_full_path", "scrollbar"):
+    if key in ("mascot", "show_full_path", "scrollbar", "auto_exit"):
         return "on" if value else "off"
     if key == "accent":
         return f"■ {value}"
@@ -126,6 +129,8 @@ def _note(key: str, values: dict[str, object]) -> str:
         return "columns only"  # the bottom strip has no mascot
     if key == "pin_lifetime":
         return "new pins only"  # a pin keeps the lifetime it was made with
+    if key == "auto_exit" and values["auto_exit"]:
+        return f"stops this desk after {AUTO_EXIT_SECONDS / 60:g} min with no input"
     return ""
 
 
