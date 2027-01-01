@@ -53,6 +53,7 @@ from .desk import (
 from .folder_browser import run_folder_browser
 from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .settings import run_settings
+from .shortcuts import run_shortcuts
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
 from .app import REFRESH_SECONDS, App, build_pane_snapshot, build_snapshot
 from .tmux_launcher import (
@@ -65,6 +66,7 @@ from .tmux_launcher import (
     attach_env,
     detach_pane_client,
     ensure_workspace,
+    focused_pane_role,
     kill_workspace,
     return_to_viewer,
     running_agent_panes,
@@ -145,6 +147,7 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
     mode.add_argument("--settings", action="store_true",
                       help="change this desk's saved settings in a small screen (the , key or the Set button opens it inside the desk)")
     mode.add_argument("--folder-browser", nargs="?", const="", metavar="START", help=argparse.SUPPRESS)  # the add-workspace popup
+    mode.add_argument("--shortcuts", nargs="?", const="", metavar="ROLE", help=argparse.SUPPRESS)  # the F1 help popup
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     # Left None when not given, so the saved setting (config.json) or the built-in default applies
     parser.add_argument("--interval", type=float, default=None,
@@ -299,6 +302,12 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             print(f"{profile.bin_name}: --folder-browser needs an interactive terminal", file=sys.stderr)
             return 1
         return run_folder_browser(args.folder_browser or None, args.workspaces_file)
+    if args.shortcuts is not None:  # the F1 help popup: the role is the focused pane's unless the flag names one
+        if not _stdin_is_tty():
+            print(f"{profile.bin_name}: --shortcuts needs an interactive terminal", file=sys.stderr)
+            return 1
+        role = args.shortcuts or _focused_role(profile, args.tmux_socket)
+        return run_shortcuts(role)
     # Only commands that open the workspace move state; pane, toggle, kill and one-frame runs only read it.
     if not multi and not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
         _migrate_state(provider)
@@ -501,6 +510,14 @@ def _settings_screen(installed: Sequence[str], config_dir: Path, single: bool) -
         print("--settings needs an interactive terminal", file=sys.stderr)
         return 1
     return run_settings(config_dir, installed, single)
+
+
+def _focused_role(profile: DeskProfile, socket: str | None) -> str:
+    """The focused pane's role for the F1 help; "" (every pane) when no desk is running on the server."""
+    try:
+        return focused_pane_role(Tmux(socket=socket, names=profile.tmux))
+    except (TmuxError, OSError):
+        return ""
 
 
 def _stdin_is_tty() -> bool:

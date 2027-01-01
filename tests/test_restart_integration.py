@@ -232,6 +232,7 @@ class DeskRestartTests(unittest.TestCase):
         self.assertIn(meta.left, self.pane_pids())
         self.assertIn(meta.right, self.pane_pids())
         self.assertIn("F2", self.tmux.run("list-keys", "-T", "root"))  # bindings applied again
+        self.assertIn(" F1 ", self.tmux.run("list-keys", "-T", "root"))  # and the F1 help popup
 
     def test_restart_upgrades_an_old_style_workspace_without_losing_its_sessions(self) -> None:
         self.stand_in_panes()

@@ -188,7 +188,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
         wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 16)).split("\n")
-        self.assertEqual(len(wide), 14)  # eleven rows, a blank, the keys and the message
+        self.assertEqual(len(wide), 15)  # eleven rows, the Help row, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
         self.assertIn("120 s", wide[1])
         self.assertIn("■ red", wide[3])
@@ -196,10 +196,10 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.assertTrue(wide[7].startswith("Pin lifetime") and "always" in wide[7] and "new pins only" in wide[7])
         self.assertTrue(wide[9].startswith("Show full path") and "off" in wide[9])
         self.assertTrue(wide[10].startswith("Scrollbar") and "on" in wide[10])
-        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 13)).split("\n")
-        self.assertEqual(len(narrow), 13)
+        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 14)).split("\n")
+        self.assertEqual(len(narrow), 14)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[12])  # the eleven rows and the blank line come first
+        self.assertIn("Esc Close", narrow[13])  # the eleven rows, the Help row and the blank line come first
 
     def test_the_pin_lifetime_row_toggles_between_always_and_while_running_and_is_saved(self) -> None:
         self.item("pin_lifetime")
@@ -261,7 +261,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.screen.move(-1)
         self.assertEqual(self.screen.cursor, 0)
         self.screen.move(99)
-        self.assertEqual(self.screen.cursor, len(settings_mod.ITEMS) - 1)
+        self.assertEqual(self.screen.cursor, len(settings_mod.ITEMS))  # the Help row comes after the last setting
         self.assertEqual(settings_mod.row_index(2), 2)
         self.assertIsNone(settings_mod.row_index(len(settings_mod.ITEMS)))
 
@@ -453,7 +453,7 @@ class SettingsButtonTests(unittest.TestCase):
         popups = [argv for argv in calls if argv[3:4] == ["display-popup"]]
         self.assertEqual(len(popups), 2)  # the key and the click
         for argv in popups:
-            self.assertEqual(argv[4:11], ["-E", "-w", "40", "-h", "16", "-T", " Settings "])  # the popup fits all eleven rows
+            self.assertEqual(argv[4:11], ["-E", "-w", "90%", "-h", "90%", "-T", " Settings "])  # a share of the client: it fits a small one
             self.assertIn("--settings", argv[11])
 
     def test_standalone_desk_cli_only_says_where_settings_open(self) -> None:

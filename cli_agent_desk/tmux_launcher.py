@@ -26,6 +26,7 @@ from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
 from .providers.base import RUN_IDLE, LiveSession, TmuxNames, new_session_id
+from .shortcuts import CENTER, CLI, LEFT, RIGHT
 from .ui import BOTTOM_ONE_ROW_COLS, RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
@@ -57,6 +58,7 @@ TOUCH_SCROLL_KEYS = ("F6", "M-3")
 CENTER_SCROLLBAR_STYLE = "bg=themedarkgrey,fg=themelightgrey,width=2,pad=0"
 SCROLLBAR_TIMEOUT_MS = "2000"
 STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen · C-b d Detach"
+SHORTCUTS_POPUP_SIZE = ("90%", "90%")  # the F1 help: a share of the window, so it fits a narrow screen (shortcuts.py scrolls it)
 # Root-table keys (no prefix) and status-bar clicks that drive toggle_pane.
 TOGGLE_BINDINGS = (
     ("F2", "left"),
@@ -925,6 +927,27 @@ def _record_workspace(
 def _bind_toggles(tmux: Tmux, provider: Provider | None = None, profile: DeskProfile | None = None) -> None:
     for key, target in TOGGLE_BINDINGS:
         tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket, provider, profile))
+    # F1 shows the help of the focused pane in a popup. display-popup does not expand formats in its command, so the popup
+    # asks tmux for the focused pane itself (focused_pane_role).
+    cols, rows = SHORTCUTS_POPUP_SIZE
+    command = pane_shell_command(["--shortcuts"], provider=provider, socket=tmux.socket, profile=profile)
+    tmux.run("bind-key", "-n", "F1", "display-popup", "-E", "-w", cols, "-h", rows, "-T", " Shortcuts ", command)
+
+
+def focused_pane_role(tmux: Tmux) -> str:
+    """Role of the pane the client has focused, for the shortcut help: left, right, center (the viewer) or cli (an agent's pane).
+
+    Raises ``TmuxError`` when the session has no desk panes recorded.
+    """
+    pane = tmux.run("display-message", "-p", "-t", tmux.names.session, "#{pane_id}")
+    meta = read_workspace_meta(tmux)
+    if pane == meta.left:
+        return LEFT
+    if pane == meta.right:
+        return RIGHT
+    if tmux.run("display-message", "-p", "-t", pane, "#{" + tmux.names.opt("role") + "}") == VIEWER_ROLE:
+        return CENTER
+    return CLI
 
 
 def detect_clipboard_command(

@@ -125,7 +125,7 @@ __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "toke
 ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 REFRESH_SECONDS = 60.0
-SETTINGS_POPUP_SIZE = (40, 16)  # columns and rows of the settings popup (see _open_settings): eleven rows, a blank, the hint, the message, and the border
+SETTINGS_POPUP_SIZE = ("90%", "90%")  # the settings popup's width and height: a share of the client, so it fits a small one too (tmux refuses a fixed size larger than the client); the F1 help is the same
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
@@ -766,7 +766,7 @@ class App:
         command = pane_shell_command(["--settings"], provider=self.provider, socket=self._tmux.socket, profile=self.profile)
         cols, rows = SETTINGS_POPUP_SIZE
         try:
-            self._tmux.run("display-popup", "-E", "-w", str(cols), "-h", str(rows), "-T", " Settings ", command)
+            self._tmux.run("display-popup", "-E", "-w", cols, "-h", rows, "-T", " Settings ", command)
         except (TmuxError, OSError) as exc:
             self._notify(f"settings: {exc}")  # e.g. a tmux without display-popup (3.2 or later)
 

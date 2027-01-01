@@ -22,12 +22,14 @@ ESC_SEQUENCES = {
     "\x1bOB": "down",
     "\x1bOC": "right",
     "\x1bOD": "left",
+    "\x1bOP": "f1",
     "\x1bOQ": "f2",
     "\x1bOR": "f3",
     "\x1bOS": "f4",
 }
 # Function keys sent as CSI "~" sequences are longer than three characters.
 LONG_SEQUENCES = {
+    "\x1b[11~": "f1",
     "\x1b[12~": "f2",
     "\x1b[13~": "f3",
     "\x1b[14~": "f4",

@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .app import ENTER_SCREEN, LEAVE_SCREEN, REFRESH_SECONDS, SETTINGS_POPUP_SIZE
+from .app import ENTER_SCREEN, LEAVE_SCREEN, REFRESH_SECONDS
 from .data import WORKSPACE_SORTS
 from .desk import (
     ACCENTS,
@@ -37,6 +37,7 @@ from .desk import (
 from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_keys
 from .providers import get_provider
 from .providers.base import UiLabels
+from .shortcuts import LEFT, show_shortcuts
 from .tmux_launcher import IDLE_CAP, IDLE_TTL_MINUTES
 from .ui import DIM, REVERSE, YELLOW, Row, _line, _text, emit, fit_line
 
@@ -58,6 +59,9 @@ INTERVALS = (15, 30, 60, 120, 300)  # seconds
 IDLE_TTLS = (0, 1, 2, 5, 10, 30)  # minutes; 0 leaves the age rule off
 IDLE_CAPS = (0, 2, 4, 8, 12)
 HINT = "↑/↓ Move  Enter Change  Esc Close"
+HELP_LABEL = "Help"
+HELP_VALUE = "[ Show shortcuts ]"  # the row under the settings: Enter, a click or F1 shows the shortcut help (shortcuts.py)
+SETTINGS_FALLBACK_SIZE = (60, 30)  # columns and rows when the input is not a terminal (the popup itself is a share of the client)
 
 
 def screen_items(single: bool = False) -> tuple[tuple[str, str], ...]:
@@ -148,6 +152,10 @@ class SettingsScreen:
     def items(self) -> tuple[tuple[str, str], ...]:
         return screen_items(self.single)
 
+    def help_row(self) -> int:
+        """Index of the Help row, the one after the last setting."""
+        return len(self.items())
+
     def values(self) -> dict[str, object]:
         return current_values(self.config_dir, self.installed, self.single)
 
@@ -160,10 +168,12 @@ class SettingsScreen:
         return get_provider(self.installed[0]).labels
 
     def move(self, step: int) -> None:
-        self.cursor = min(max(0, self.cursor + step), len(self.items()) - 1)
+        self.cursor = min(max(0, self.cursor + step), self.help_row())
 
     def change(self, step: int) -> None:
-        """Step the highlighted value ``step`` places through its options (wrapping), and save it."""
+        """Step the highlighted value ``step`` places through its options (wrapping), and save it. The Help row has none."""
+        if self.cursor >= self.help_row():
+            return
         key, label = self.items()[self.cursor]
         options = list(_options(key, self.installed, self.single))
         current = self.values()[key]
@@ -192,6 +202,7 @@ def screen_rows(screen: SettingsScreen) -> list[Row]:
         if note:
             segs.append((f"  {note}", DIM))
         rows.append(_line(segs, REVERSE if index == screen.cursor else ""))
+    rows.append(_line([(f"{HELP_LABEL:<15}", ""), (HELP_VALUE, "")], REVERSE if screen.cursor == screen.help_row() else ""))
     rows.append(_text(""))
     rows.append(_text(HINT, DIM))
     rows.append(_text(screen.message, YELLOW if screen.message else DIM))
@@ -213,7 +224,7 @@ def _size(fd: int) -> tuple[int, int]:
     try:
         size = os.get_terminal_size(fd)
     except OSError:
-        return SETTINGS_POPUP_SIZE
+        return SETTINGS_FALLBACK_SIZE
     return size.columns, size.lines
 
 
@@ -253,10 +264,17 @@ def _event_loop(fd: int, screen: SettingsScreen) -> None:
         pending = text[cut:]
         for key in tokenize_keys(text[:cut]):
             if isinstance(key, MouseEvent):
-                index = row_index(key.row - 1, len(screen.items()))
+                index = row_index(key.row - 1, screen.help_row() + 1)
                 if key.is_left_press and index is not None:
                     screen.cursor = index
-                    screen.change(1)
+                    if index == screen.help_row():
+                        show_shortcuts(fd, LEFT)
+                        last = ""
+                    else:
+                        screen.change(1)
+            elif key == "f1":
+                show_shortcuts(fd, LEFT)
+                last = ""
             elif key in ("esc", "q", "\x03"):
                 return
             elif key in ("up", "k"):
@@ -264,6 +282,10 @@ def _event_loop(fd: int, screen: SettingsScreen) -> None:
             elif key in ("down", "j"):
                 screen.move(1)
             elif key in ("\r", "\n", " ", "right", "l"):
-                screen.change(1)
+                if screen.cursor == screen.help_row():
+                    show_shortcuts(fd, LEFT)
+                    last = ""
+                else:
+                    screen.change(1)
             elif key in ("left", "h"):
                 screen.change(-1)

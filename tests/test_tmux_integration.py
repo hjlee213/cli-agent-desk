@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli_agent_desk import pins as pins_mod  # noqa: E402
+from cli_agent_desk import shortcuts as sc  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.active_state import read_active_state  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, LiveSession  # noqa: E402
@@ -63,6 +64,22 @@ class RealTmuxWorkspaceTests(unittest.TestCase):
 
     def test_no_session_before_creation(self) -> None:
         self.assertFalse(self.tmux.has_session())
+
+    def test_f1_is_bound_to_the_shortcut_popup_on_the_real_server(self) -> None:
+        tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
+        line = next(each for each in self.tmux.run("list-keys", "-T", "root").splitlines() if " F1 " in each)
+        self.assertIn("display-popup", line)  # the command is stubbed here; test_shortcuts checks it names --shortcuts
+
+    def test_the_focused_pane_has_its_role_on_the_real_server(self) -> None:
+        panes = tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
+        for pane, role in ((panes.left, sc.LEFT), (panes.center, sc.CLI), (panes.right, sc.RIGHT)):
+            self.tmux.run("select-pane", "-t", pane)
+            self.assertEqual(tl.focused_pane_role(self.tmux), role)
+
+    def test_a_viewer_centre_is_named_center_on_the_real_server(self) -> None:
+        panes = tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15, viewer=True)
+        self.tmux.run("select-pane", "-t", panes.center)
+        self.assertEqual(tl.focused_pane_role(self.tmux), sc.CENTER)
 
     def test_three_panes_have_the_brief_widths_at_120_columns(self) -> None:
         tl.create_workspace(self.tmux, 120, 35, None, str(Path.home()), self.state_path, 15)
