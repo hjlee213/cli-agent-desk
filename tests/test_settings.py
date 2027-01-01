@@ -153,7 +153,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
 
     def test_a_single_installed_cli_has_nothing_to_pick(self) -> None:
         screen = settings_mod.SettingsScreen(self.config_dir, ("agy",))
-        screen.cursor = 5
+        screen.cursor = [key for key, _label in settings_mod.screen_items(("agy",))].index("default_provider")
         screen.change(1)
         self.assertEqual(screen.message, "New provider: only agy is installed")
         self.assertFalse(self.config_dir.exists())
@@ -195,19 +195,18 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
         wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 19)).split("\n")
-        self.assertEqual(len(wide), 19)  # fifteen rows, the Help row, a blank, the keys and the message
+        self.assertEqual(len(wide), 18)  # fourteen rows, the Help row, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
-        self.assertIn("off", wide[1])  # the centre margin, unset
-        self.assertIn("120 s", wide[2])
-        self.assertIn("■ red", wide[4])
-        self.assertIn("claude", wide[5])
-        self.assertTrue(wide[8].startswith("Pin lifetime") and "always" in wide[8] and "new pins only" in wide[8])
-        self.assertTrue(wide[10].startswith("Show full path") and "off" in wide[10])
-        self.assertTrue(wide[11].startswith("Scrollbar") and "on" in wide[11])
+        self.assertIn("120 s", wide[1])
+        self.assertIn("■ red", wide[3])
+        self.assertIn("claude", wide[4])
+        self.assertTrue(wide[7].startswith("Pin lifetime") and "always" in wide[7] and "new pins only" in wide[7])
+        self.assertTrue(wide[9].startswith("Show full path") and "off" in wide[9])
+        self.assertTrue(wide[10].startswith("Scrollbar") and "on" in wide[10])
         narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 19)).split("\n")
-        self.assertEqual(len(narrow), 19)
+        self.assertEqual(len(narrow), 18)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[17])  # the fifteen rows, the Help row and the blank line come first
+        self.assertIn("Esc Close", narrow[16])  # the fourteen rows, the Help row and the blank line come first
 
     def test_the_quota_rows_are_shown_only_for_the_installed_clis(self) -> None:
         both = [key for key, _label in settings_mod.screen_items(("agy", "claude"))]
@@ -220,8 +219,8 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
 
     def test_the_quota_rows_show_their_state_under_the_label(self) -> None:
         lines = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 30)).split("\n")
-        self.assertTrue(lines[13].startswith("Claude quota hook") and lines[13].rstrip().endswith("off"), lines[13])
-        self.assertTrue(lines[14].startswith("agy quota hook") and lines[14].rstrip().endswith("off"), lines[14])
+        self.assertTrue(lines[12].startswith("Claude quota hook") and lines[12].rstrip().endswith("off"), lines[12])
+        self.assertTrue(lines[13].startswith("agy quota hook") and lines[13].rstrip().endswith("off"), lines[13])
 
     def test_a_quota_row_turns_the_hook_on_and_off_in_the_cli_settings_and_not_in_config_json(self) -> None:
         settings_file = Path(self.root) / "claude" / "settings.json"
@@ -494,13 +493,13 @@ class SettingsButtonTests(unittest.TestCase):
         state = self.state()
         self.assertEqual(ui.hit_test(state, 30, 6, 7, ui.AGENTS_ROW, pane="left"), ui.Hit("agents"))
 
-    def test_the_bottom_pane_puts_the_pill_before_its_collapse_pill(self) -> None:
+    def test_the_bottom_list_pane_puts_the_settings_pill_before_its_collapse_pill(self) -> None:
         state = self.state(layout=desk_mod.LAYOUT_BOTTOM)
-        first = ui.strip_ansi(ui.render_pane("right", state, 30, 2)).split("\n")[0]
-        self.assertTrue(first.endswith("[Set][▼]"), first)
-        kinds = [ui.hit_test(state, 30, 2, x, 0, pane="right").kind for x in range(30)]
+        first = ui.strip_ansi(ui.render_pane("left", state, 30, 12)).split("\n")[0]
+        self.assertTrue(first.endswith("[Set][«]"), first)
+        kinds = [ui.hit_test(state, 30, 12, x, 0, pane="left").kind for x in range(30)]
         self.assertEqual(kinds[22:27], ["settings"] * 5)
-        self.assertEqual(kinds[27:30], ["collapse_right"] * 3)
+        self.assertEqual(kinds[27:30], ["collapse_left"] * 3)
 
     def test_the_columns_context_pane_has_no_settings_pill(self) -> None:
         state = self.state(layout=desk_mod.LAYOUT_COLUMNS)

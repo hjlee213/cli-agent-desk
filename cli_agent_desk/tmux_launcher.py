@@ -19,10 +19,10 @@ from pathlib import Path
 
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
-from .desk import ACCENTS, BRAND_ACCENT, DEFAULT_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
+from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
 from .folder_browser import FOLDER_POPUP_SIZE
 from .input_box import input_box_empty
-from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
+from .layout_store import SavedLayout, clear_layout, read_layout, with_tool_width, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
 from .providers.agy import AGY_TMUX
@@ -31,44 +31,111 @@ from .shortcuts import CENTER, CLI, LEFT, RIGHT
 from .ui import BOTTOM_ONE_ROW_COLS, RESIZE_STEP
 
 # Module aliases of the agy names, kept for callers and tests. Code that has a Tmux uses ``tmux.names`` instead.
+
 TMUX_SOCKET = AGY_TMUX.socket
+
+
 SESSION_NAME = AGY_TMUX.session
+
+
 PANE_ENV = AGY_TMUX.in_tmux_env
+
+
 LEFT_PCT = 26
+
+
 RIGHT_PCT = 26
+
+
 SIDE_MIN = 24
+
+
 CENTER_MIN = 20
+
+
 MIN_COLUMNS = 2 * SIDE_MIN + CENTER_MIN + 2  # two separator columns
+
+
 BOTTOM_LEFT_PCT = 30  # bottom layout: the sidebar's default share of the top row, which no longer has a context column
+
+
 BOTTOM_MIN_COLUMNS = SIDE_MIN + CENTER_MIN + 1  # sidebar, one separator, centre
+
+
 BOTTOM_ROWS = 2  # rows of the bottom pane (conversation, quota) when the window is tall enough and too narrow for one
+
+
 BOTTOM_ROWS_FROM = 16  # window rows from which the bottom pane has BOTTOM_ROWS; a shorter window (touch keyboard up) gets one
+
+
 NEW_TITLE = AGY_TMUX.new_title
+
+
 IDLE_TTL_MINUTES = 5.0  # a parked conversation idle this long is reclaimed; 0 turns the age rule off
+
+
 IDLE_CAP = 4  # parked idle conversations kept beyond the centre; the longest idle go first
+
+
 AUTO_EXIT_SECONDS = 300.0  # Auto exit: the desk stops after this long with no live conversation pane and no client input
+
+
 PROC_ROOT = Path("/proc")
 
+
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
+
+
 RESIZE_DIRECTIONS = ("L", "R", "U", "D")
+
+
 SIDE_PANES = ("left", "right")
+
+
 VIEWER_ROLE = "viewer"  # role option of the transcript viewer pane: it runs no conversation, so it is never reclaimed
+
+
 VIEWER_WINDOW = "viewer"  # name of the hidden window the viewer sits in while a CLI holds the centre
-MARGIN_LEFT_ROLE = "margin-left"  # role option of the blank pane left of the centre (centre margin): never a conversation
-MARGIN_RIGHT_ROLE = "margin-right"  # the same, right of the centre
-MARGIN_ROLES = (MARGIN_LEFT_ROLE, MARGIN_RIGHT_ROLE)
-MARGIN_SIDES = {MARGIN_LEFT_ROLE: "left", MARGIN_RIGHT_ROLE: "right"}
-SEPARATOR_TITLE_COLUMNS = 1000  # width of the blank title of a top pane in the bottom layout: wide enough for any window
-MARGIN_COMMAND = "trap '' INT QUIT TSTP HUP; stty -echo 2>/dev/null; printf '\\033[?25l'; while :; do sleep 3600; done"
-CENTRE_KEEP = 100  # columns the centre keeps before its margins give way: they shrink to 0 first, and only then does the centre shrink
+
+
+TOOL_ROLE = "tool"  # role option of a shell panel pane: never a conversation, never reclaimed
+
+
+TOOL_WINDOW = "hidden-tool"  # name of the hidden window a closed shell panel waits in, alive
+
+
+TOOL_KEY = "F8"  # shows or hides the shell panel (the [>_] button runs the same toggle)
+
+
+TOOL_MIN = 50  # the tool panel's share of the room beside the centre: at least this, or half the room when that is less
+
+
+TOOL_MAX = 100  # and at most this
+TOOL_CENTRE_KEEP = 100  # bottom layout: columns the centre keeps before the shell panel takes the rest
+
+
 COPY_MODE_TABLES = ("copy-mode", "copy-mode-vi")
+
+
 WHEEL_SCROLL_LINES = 3
+
+
 TOUCH_SCROLL_KEYS = ("F6", "M-3")
+
+
 CENTER_SCROLLBAR_STYLE = "bg=themedarkgrey,fg=themelightgrey,width=2,pad=0"
+
+
 SCROLLBAR_TIMEOUT_MS = "2000"
+
+
 STATUS_HINT = "F2/M-1 Sidebar · F3/M-2 Context · F4/M-0 Zen · C-b d Detach"
+
+
 SHORTCUTS_POPUP_SIZE = ("90%", "90%")  # the F1 help: a share of the window, so it fits a narrow screen (shortcuts.py scrolls it)
 # Root-table keys (no prefix) and status-bar clicks that drive toggle_pane.
+
+
 TOGGLE_BINDINGS = (
     ("F2", "left"),
     ("M-1", "left"),
@@ -86,6 +153,8 @@ class TmuxError(RuntimeError):
 
 
 @dataclass(frozen=True)
+
+
 class WorkspacePanes:
     left: str
     center: str
@@ -376,15 +445,24 @@ def reset_pane_widths(
     whatever their pane ids are. Left and right are set first so the centre
     absorbs the remainder and lands exactly on its target width. A given
     ``layout_path`` is cleared too, so the defaults stick on the next launch.
+    With the shell panel shown in the columns layout, the shell takes the right side at the default width.
     """
     session = tmux.names.session if session is None else session
     if _session_option(tmux, tmux.names.opt("layout")) == LAYOUT_BOTTOM:
         return _reset_bottom_widths(tmux, total_cols, layout_path)
-    if _session_option(tmux, tmux.names.opt("margin")) not in ("", "0"):  # margin panes: the three-pane count below does not hold
+    win = _session_option(tmux, tmux.names.opt("win"))
+    if win and _tool_pane_in(tmux, win):
         meta = read_workspace_meta(tmux)
         window_w = _window_width(tmux, meta.window) if total_cols is None else total_cols
         left_w, _centre_w, right_w = layout_widths(window_w)
-        centre_w = _settle(tmux, meta, {"left": left_w, "right": right_w}, window_w)
+        panes = _window_panes(tmux, meta.window)
+        widths = {"right": right_w}
+        tmux.run("set-option", "-t", session, tmux.names.opt("right_w"), str(right_w))
+        if meta.pane("left") in panes:
+            widths["left"] = left_w
+        else:  # collapsed: the default is kept for when it returns
+            tmux.run("set-option", "-t", session, tmux.names.opt("left_w"), str(left_w))
+        centre_w = _settle(tmux, meta, widths, window_w)
         if layout_path is not None:
             clear_layout(layout_path)
         return left_w, centre_w, right_w
@@ -412,11 +490,15 @@ def _reset_bottom_widths(tmux: Tmux, total_cols: int | None, layout_path: Path |
     meta = read_workspace_meta(tmux)
     window_w = _window_width(tmux, meta.window) if total_cols is None else total_cols
     left_w, centre_w = bottom_layout_widths(window_w)
+    if layout_path is not None:
+        clear_layout(layout_path)
+        tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_w"))
+    if _tool_pane_in(tmux, meta.window):
+        centre_w = _settle(tmux, meta, {"left": left_w, "right": bottom_height(_window_height(tmux, meta.window), window_w)}, window_w)
+        return left_w, centre_w, window_w
     tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
     tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
     tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
-    if layout_path is not None:
-        clear_layout(layout_path)
     return left_w, centre_w, window_w
 
 
@@ -428,29 +510,51 @@ def save_current_tmux_widths(
 ) -> bool:
     """Persist the side-pane widths currently on screen; returns True when they were saved.
 
-    Nothing is written unless all three panes are in the main window (a
-    collapsed side pane has no width worth keeping) and the terminal is wide
-    enough for the layout. Standalone deltas already stored are preserved.
+    Nothing is written unless the side panes are all in the main window (a collapsed side pane has no width worth
+    keeping) and the terminal is wide enough for the layout. With the shell panel holding the right side (columns layout),
+    the shell's width is the context pane's: it is saved as the right width and kept as the ``right_w`` option, so closing
+    the panel brings the context pane back at that width. Standalone deltas already stored are preserved.
     """
     if layout_path is None:
         return False
     meta = meta or read_workspace_meta(tmux)
     panes = _window_panes(tmux, meta.window)
-    if not {meta.left, meta.center, meta.right} <= panes.keys():
+    shell = _shell_on_right(tmux, meta, panes)
+    right = shell or meta.right
+    if not {meta.left, meta.center, right} <= panes.keys():
         return False
     window_w = _window_width(tmux, meta.window) if window_w is None else window_w
+    left_w = panes[meta.left].width
+    existing = read_layout(layout_path)
+    # A panel is only saved when the sidebar did not move in this save: when it did, tmux may have taken the panel's columns.
     if meta.layout == LAYOUT_BOTTOM:
-        return _save_bottom_width(panes[meta.left].width, layout_path, window_w)
+        if window_w < BOTTOM_MIN_COLUMNS:
+            return False
+        tool = _tool_pane_in(tmux, meta.window)
+        tool_w = panes[tool].width if tool in panes else None
+        previous_left = existing.left_width if existing.left_width is not None else bottom_layout_widths(window_w)[0]
+        if tool_w is not None and (left_w != previous_left or tool_w == tool_panel_width(window_w - left_w - 2, _tool_wanted(tmux))):
+            tool_w = None  # the sidebar moved, or the panel is only fitted to a narrow window: the saved width stands
+        elif tool_w is not None:
+            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_w"), str(tool_w))
+        return _save_bottom_width(left_w, layout_path, window_w, tool_w)
     if window_w < MIN_COLUMNS:
         return False
-    left_w = panes[meta.left].width
-    right_w = panes[meta.right].width
-    if not layout_path.exists() and layout_widths(window_w)[::2] == (left_w, right_w):
+    right_w = panes[right].width
+    file_right = right_w
+    if shell:  # the panel was dragged when it is not the width it was fitted to; a fitted one keeps the saved context width
+        wanted = meta.right_w if meta.right_w is not None else right_w
+        previous_left = existing.left_width if existing.left_width is not None else layout_widths(window_w)[0]
+        if left_w != previous_left or right_w == _shell_width(window_w, left_w, wanted):
+            file_right = existing.right_width
+        else:
+            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("right_w"), str(right_w))
+    centre_w = window_w - left_w - right_w - 2
+    if not layout_path.exists() and layout_widths(window_w) == (left_w, centre_w, right_w):
         return False  # the defaults are already in force and nothing is saved: keep it that way
-    existing = read_layout(layout_path)
-    if layout_path.exists() and (existing.left_width, existing.right_width) == (left_w, right_w):
+    if layout_path.exists() and (existing.left_width, existing.right_width) == (left_w, file_right):
         return False
-    write_layout(with_widths(existing, left_w, right_w), layout_path)
+    write_layout(with_widths(existing, left_w, file_right), layout_path)
     return True
 
 
@@ -462,46 +566,56 @@ def apply_saved_tmux_widths(
 ) -> tuple[int, int, int] | None:
     """Re-apply saved side-pane widths after an outer terminal resize; returns the new widths or None.
 
-    The centre margins are fitted again on every call: tmux's own proportional resize would shrink the centre.
+    With the shell panel holding the right side (columns layout) the left pane and the shell are fitted together: the shell
+    takes the context pane's width, kept in the ``right_w`` option, and the centre the rest.
     """
     meta = meta or read_workspace_meta(tmux)
     panes = _window_panes(tmux, meta.window)
-    if not {meta.left, meta.center, meta.right} <= panes.keys():
+    shell = _shell_on_right(tmux, meta, panes)
+    if not {meta.left, meta.center} <= panes.keys() or (not shell and meta.right not in panes):
         return None
     window_w = _window_width(tmux, meta.window) if window_w is None else window_w
     if meta.layout == LAYOUT_BOTTOM:
         return _apply_bottom_widths(tmux, layout_path, meta, window_w)
-    margined = bool(meta.margin or meta.margins_shown)
     if window_w < MIN_COLUMNS:
-        if margined:  # too narrow for three panes: the margins go, the sides stay as they are
-            _settle(tmux, meta, {"left": panes[meta.left].width, "right": panes[meta.right].width}, window_w)
         return None
     saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
-    if saved.left_width is None and saved.right_width is None and not margined:
+    if saved.left_width is None and saved.right_width is None and not shell:
         if meta.win_w is not None and meta.win_w != window_w:
             tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
         return None
+    if shell:
+        left_w, _centre_w, right_w = layout_widths(window_w, SavedLayout(left_width=saved.left_width, right_width=meta.right_w))
+        if meta.win_w != window_w:
+            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
+        centre_w = _settle(tmux, meta, {"left": left_w, "right": right_w}, window_w)
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("left_w"), str(left_w))
+        return left_w, centre_w, right_w
     left_w, centre_w, right_w = layout_widths(window_w, saved)
     if meta.win_w != window_w:
         tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
-    if not margined and (panes[meta.left].width, panes[meta.right].width) == (left_w, right_w):
+    if (panes[meta.left].width, panes[meta.right].width) == (left_w, right_w):
         return left_w, centre_w, right_w
-    centre_w = _settle(tmux, meta, {"left": left_w, "right": right_w}, window_w)
+    tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
+    tmux.run("resize-pane", "-t", meta.right, "-x", str(right_w))
+    tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
     tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("left_w"), str(left_w))
     tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("right_w"), str(right_w))
     return left_w, centre_w, right_w
 
 
-def _save_bottom_width(left_w: int, layout_path: Path | None, window_w: int) -> bool:
-    """Bottom layout of ``save_current_tmux_widths``: keep the sidebar width. The bottom height follows the window and is not kept."""
+def _save_bottom_width(left_w: int, layout_path: Path | None, window_w: int, tool_w: int | None = None) -> bool:
+    """Bottom layout of ``save_current_tmux_widths``: keep the sidebar width and, when given, the shell panel's width.
+    The bottom height follows the window and is not kept."""
     if layout_path is None or window_w < BOTTOM_MIN_COLUMNS:
         return False
-    if not layout_path.exists() and bottom_layout_widths(window_w)[0] == left_w:
-        return False  # the default is already in force and nothing is saved: keep it that way
     existing = read_layout(layout_path)
-    if layout_path.exists() and existing.left_width == left_w:
+    if not layout_path.exists() and bottom_layout_widths(window_w)[0] == left_w and tool_w is None:
+        return False  # the defaults are already in force and nothing is saved: keep it that way
+    tool = existing.tool_width if tool_w is None else tool_w
+    if layout_path.exists() and (existing.left_width, existing.tool_width) == (left_w, tool):
         return False
-    write_layout(with_widths(existing, left_w, existing.right_width), layout_path)
+    write_layout(with_tool_width(with_widths(existing, left_w, existing.right_width), tool), layout_path)
     return True
 
 
@@ -511,21 +625,24 @@ def _apply_bottom_widths(
     meta: WorkspaceMeta,
     window_w: int,
 ) -> tuple[int, int, int] | None:
-    """Bottom layout of ``apply_saved_tmux_widths``: sidebar at its saved width, bottom pane at this window's height.
+    """Bottom layout of ``apply_saved_tmux_widths``: the sidebar's width and the bottom strip's height are re-fixed.
 
-    Runs on every size change, not only on an outer resize, because a drag of the top/bottom border is put back too.
-    Returns (sidebar, centre, window width), the width of the bottom pane being the window's.
+    Returns (sidebar, centre, window width), the width of the bottom pane being the window's. With the shell panel shown
+    beside the centre, ``_settle`` gives the centre and the panel their share.
     """
     if window_w < BOTTOM_MIN_COLUMNS:
-        if meta.margin or meta.margins_shown:  # too narrow for the margins: they go
-            _settle(tmux, meta, {"left": _window_panes(tmux, meta.window)[meta.left].width}, window_w)
         return None
     saved = read_layout(layout_path) if layout_path is not None else SavedLayout()
-    left_w, _centre_w = bottom_layout_widths(window_w, saved)
+    left_w, centre_w = bottom_layout_widths(window_w, saved)
     bottom_h = bottom_height(_window_height(tmux, meta.window), window_w)
     if meta.win_w != window_w:
         tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("win_w"), str(window_w))
-    centre_w = _settle(tmux, meta, {"left": left_w, "right": bottom_h}, window_w)
+    if _tool_pane_in(tmux, meta.window):
+        centre_w = _settle(tmux, meta, {"left": left_w, "right": bottom_h}, window_w)
+    else:
+        tmux.run("resize-pane", "-t", meta.left, "-x", str(left_w))
+        tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_h))
+        tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
     tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("left_w"), str(left_w))
     tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("right_w"), str(bottom_h))
     return left_w, centre_w, window_w
@@ -538,6 +655,8 @@ def current_window_width(tmux: Tmux, meta: WorkspaceMeta | None = None) -> int:
 
 
 @dataclass(frozen=True)
+
+
 class WorkspaceMeta:
     window: str
     left: str
@@ -547,8 +666,6 @@ class WorkspaceMeta:
     right_w: int  # the context pane's last size: columns, or rows in the bottom layout
     win_w: int | None = None
     layout: str = LAYOUT_COLUMNS  # sessions made before the option existed are columns
-    margin: int = 0  # the centre margin setting: columns per side at most, 0 for none
-    margins_shown: bool = False  # the margin panes are in the main window (see ``_settle``)
 
     def pane(self, side: str) -> str:
         return self.left if side == "left" else self.right
@@ -558,6 +675,8 @@ class WorkspaceMeta:
 
 
 @dataclass(frozen=True)
+
+
 class PaneInfo:
     width: int
     active: bool
@@ -567,7 +686,7 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
     """All workspace options in one tmux call; an unset option is a clear error naming the first one missing."""
     opt = tmux.names.opt
     required = (opt("win"), opt("left"), opt("center"), opt("right"), opt("left_w"), opt("right_w"))
-    optional = (opt("win_w"), opt("layout"), opt("margin"), opt("margin_on"))
+    optional = (opt("win_w"), opt("layout"))
     options = (*required, *optional)
     fmt = "\t".join("#{" + name + "}" for name in options)
     # raw keeps empty edge fields, which run() would otherwise strip and shift the rest.
@@ -586,8 +705,6 @@ def read_workspace_meta(tmux: Tmux) -> WorkspaceMeta:
         right_w=int(values[opt("right_w")]),
         win_w=int(raw_win_w) if raw_win_w.isdigit() else None,
         layout=values[opt("layout")] or LAYOUT_COLUMNS,
-        margin=int(values[opt("margin")]) if values[opt("margin")].isdigit() else 0,
-        margins_shown=values[opt("margin_on")] == "1",
     )
 
 
@@ -627,208 +744,94 @@ def _fit_widths(window_w: int, wanted: dict[str, int], fixed: Sequence[str] = ()
     return {side: fitted[side] for side in sides}
 
 
-def centre_margin_width(room: int, setting: int) -> int:
-    """Width of each centre margin: ``setting`` at most, shrunk until the centre keeps ``CENTRE_KEEP`` columns.
+def _shell_width(window_w: int, left: int | None, wanted: int) -> int:
+    """Columns of the shell panel that holds the right side in the columns layout: the context pane's width ``wanted``, fitted
+    beside the left pane (which keeps its width) so the centre keeps ``CENTER_MIN`` columns."""
+    sides = {"right": wanted} if left is None else {"left": left, "right": wanted}
+    return _fit_widths(window_w, sides, fixed=("left",) if left is not None else ())["right"]
 
-    ``room`` is what the centre, both margins and the two borders beside the margins share: the window less the side
-    panes and the borders between them. Zero when no margin leaves the centre its columns.
+
+def tool_panel_width(shared: int, wanted: int | None = None) -> int:
+    """Width of the tool panel in the bottom layout when the centre and the panel share ``shared`` columns (the border between
+    them not counted).
+
+    The centre keeps ``TOOL_CENTRE_KEEP`` columns when it can: the panel takes what is over that, but at least ``TOOL_MIN`` (or
+    half the shared columns, when that is less) and at most ``TOOL_MAX``. On a narrow window the two split the columns.
+    A ``wanted`` width (the user's drag, kept in the layout file) replaces that rule. It is kept as dragged until the centre
+    would go below ``CENTER_MIN`` columns, the same limit the columns layout's shell uses; the saved value itself is not cut.
     """
-    return max(0, min(setting, (room - 2 - CENTRE_KEEP) // 2))
+    low = max(1, min(TOOL_MIN, shared // 2))
+    if wanted is None:
+        return min(TOOL_MAX, max(low, shared - TOOL_CENTRE_KEEP))
+    return max(low, min(wanted, max(low, shared - CENTER_MIN)))
+
+
+def _tool_wanted(tmux: Tmux) -> int | None:
+    """Bottom layout: the shell panel's width the user dragged to (the ``tool_w`` option), or None for the rule."""
+    value = _session_option(tmux, tmux.names.opt("tool_w"))
+    return int(value) if value else None
+
+
+def _record_tool_wanted(tmux: Tmux, saved: SavedLayout | None) -> None:
+    """Set the ``tool_w`` option to the bottom layout's saved shell width, or unset it when none is saved."""
+    if saved is None or saved.tool_width is None:
+        tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_w"))
+    else:
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_w"), str(saved.tool_width))
 
 
 def _settle(tmux: Tmux, meta: WorkspaceMeta, widths: dict[str, int], window_w: int) -> int:
-    """Give each visible side pane its width, the centre margins theirs and the centre whatever remains; returns the centre's width.
+    """Give each visible side pane its width and the centre whatever remains; returns the centre's width.
 
-    In the bottom layout the bottom pane's entry only says it is visible: its height comes from the window. The margins are
-    made, resized or removed here (``centre_margin_width``), so every layout step leaves them right for the window.
+    In the bottom layout the bottom pane's entry only says it is visible: its height comes from the window. With the shell
+    panel shown it sits beside the centre. In the columns layout it takes the context pane's place, at the width ``widths``
+    gives "right" (else the context pane's saved width), fitted by ``_shell_width``; the centre takes the rest. In the bottom
+    layout it takes ``tool_panel_width`` of the top row's room beside the centre.
     """
-    bottom = meta.layout == LAYOUT_BOTTOM
-    row_sides = [side for side in SIDE_PANES if side in widths and not (bottom and side == "right")]
-    room = window_w - sum(widths[side] for side in row_sides) - len(row_sides)
-    margin = centre_margin_width(room, meta.margin)
-    margined = bool(meta.margin or meta.margins_shown)
-    centre_w = max(1, room - 2 * margin - (2 if margin else 0))
-    margins = _sync_margins(tmux, meta, margin) if margined else {}
-    if bottom and "right" in widths:
-        tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
-    # tmux gives a resize's difference to the pane on its right, so the sides and the left margin are set first and the
-    # centre after them. The right margin is not set: it takes what the others leave, which is exactly its width.
-    if "left" in widths:
-        tmux.run("resize-pane", "-t", meta.left, "-x", str(widths["left"]))
-    if "right" in widths and not bottom:
-        tmux.run("resize-pane", "-t", meta.right, "-x", str(widths["right"]))
-    if "left" in margins:
-        tmux.run("resize-pane", "-t", margins["left"], "-x", str(margin))
-    tmux.run("resize-pane", "-t", meta.center, "-x", str(centre_w))
-    if margined:
-        if margin:
-            tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("margin_on"), "1")
-        else:
-            tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("margin_on"))
-        if bottom:
-            _set_separator(tmux, meta, bool(margin) and "right" in widths)
-        _write_border_styles(tmux, bool(margin), bottom)
-    return centre_w
-
-
-def _margin_panes(tmux: Tmux, window: str) -> dict[str, str]:
-    """Side ("left" or "right") -> pane id of each centre margin pane in ``window``."""
-    out = tmux.run("list-panes", "-t", window, "-F", "#{pane_id} #{" + tmux.names.opt("role") + "}")
-    found: dict[str, str] = {}
-    for line in out.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and fields[1] in MARGIN_SIDES:
-            found[MARGIN_SIDES[fields[1]]] = fields[0]
-    return found
-
-
-def _sync_margins(tmux: Tmux, meta: WorkspaceMeta, margin: int) -> dict[str, str]:
-    """Make the missing margin panes when ``margin`` is on, and remove them all when it is off; returns the panes there are."""
-    present = _margin_panes(tmux, meta.window)
-    if not margin:
-        for pane_id in present.values():
-            _kill_pane(tmux, pane_id)
-        return {}
+    tool = _tool_pane_in(tmux, meta.window)
+    left = widths.get("left")
+    left_border = left + 1 if left is not None else 0
+    if meta.layout == LAYOUT_BOTTOM:
+        if left is not None:
+            tmux.run("resize-pane", "-t", meta.left, "-x", str(left))
+        if "right" in widths:
+            tmux.run("resize-pane", "-t", meta.right, "-y", str(bottom_height(_window_height(tmux, meta.window), _window_width(tmux, meta.window))))
+        centre = window_w - left_border
+        if tool:
+            shared = centre - 1  # the centre and the panel, the border between them not counted
+            centre = shared - tool_panel_width(shared, _tool_wanted(tmux))
+        tmux.run("resize-pane", "-t", meta.center, "-x", str(max(1, centre)))
+        return max(1, centre)
+    if tool:
+        panel = _shell_width(window_w, left, widths.get("right", meta.right_w))
+        if left is not None:
+            # tmux gives a resize's difference to the pane on its right: the left pane first, then the centre takes the shell's share.
+            tmux.run("resize-pane", "-t", meta.left, "-x", str(left))
+        centre = window_w - left_border - panel - 1
+        tmux.run("resize-pane", "-t", meta.center, "-x", str(max(1, centre)))
+        return max(1, centre)
     for side in SIDE_PANES:
-        if side not in present:
-            present[side] = _make_margin(tmux, meta.center, side)
-    return present
+        if side in widths:
+            tmux.run("resize-pane", "-t", meta.pane(side), "-x", str(widths[side]))
+    centre = window_w - sum(widths.values()) - len(widths)
+    tmux.run("resize-pane", "-t", meta.center, "-x", str(max(1, centre)))
+    return max(1, centre)
 
 
-def _make_margin(tmux: Tmux, centre: str, side: str) -> str:
-    """A blank margin pane beside the centre, on ``side``. It runs MARGIN_COMMAND, draws nothing and is never a conversation."""
-    role = MARGIN_LEFT_ROLE if side == "left" else MARGIN_RIGHT_ROLE
-    before = ["-b"] if side == "left" else []
-    pane_id = tmux.run("split-window", "-d", "-h", *before, "-t", centre, "-l", "1", "-c", str(Path.home()),
-                       "-P", "-F", "#{pane_id}", MARGIN_COMMAND)
-    tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), role)
-    return pane_id
+def _tool_pane_in(tmux: Tmux, window: str) -> str:
+    """Pane id of the tool panel shown in ``window``, or "" when none is shown."""
+    for line in tmux.run("list-panes", "-t", window, "-F", "#{pane_id} #{" + tmux.names.opt("role") + "}").splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == TOOL_ROLE:
+            return fields[0]
+    return ""
 
 
-def _beside_centre(names: TmuxNames, right_margin: bool = False) -> str:
-    """Format condition, true for the border cells beside the centre: the cell's owner is the centre or the left margin
-    (and the right margin too when ``right_margin``).
-
-    tmux evaluates a border's style for the pane that owns the cell (the one on its left), or for the active pane.
-    """
-    centre = "#{==:#{pane_id},#{" + names.opt("center") + "}}"
-    left_margin = "#{==:#{" + names.opt("role") + "}," + MARGIN_LEFT_ROLE + "}"
-    if right_margin:
-        left_margin = "#{||:" + left_margin + ",#{==:#{" + names.opt("role") + "}," + MARGIN_RIGHT_ROLE + "}}"
-    return "#{||:" + centre + "," + left_margin + "}"
+def _tmux_quoted(text: str) -> str:
+    """``text`` as one double-quoted tmux command argument: a backslash and a double quote in it are escaped."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _write_border_styles(tmux: Tmux, margins: bool, bottom: bool = False, accent: str | None = None) -> None:
-    """The pane border styles: ``fg=brightblack`` and the accent (tmux colour ``accent``, else the desk's own), as without
-    margins. With margins shown, the two cells beside the centre take ``fg=default,hidden``; every other border keeps its
-    colour. In the bottom layout the right margin is hidden too: its title row is blank (see ``_set_separator``)."""
-    accent = accent or _session_option(tmux, tmux.names.opt("accent")) or ACCENTS[DEFAULT_ACCENT][1]
-    normal, active = "fg=brightblack", f"fg={accent}"
-    if margins:
-        hidden = _beside_centre(tmux.names, right_margin=bottom)
-        normal = "#{?" + hidden + ",fg=default#,hidden,fg=brightblack}"
-        active = "#{?" + hidden + ",fg=default#,hidden,fg=" + accent + "}"
-    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", normal)
-    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", active)
-
-
-def _set_separator(tmux: Tmux, meta: WorkspaceMeta, on: bool) -> None:
-    """The line above the bottom strip, drawn by tmux's pane title row: on while margins are shown in the bottom layout.
-
-    The title row is window-wide. Every top pane loses its first row to it, and the strip's own title row, left empty, is
-    a plain line across the window in the strip's border style. The other titles are padded with spaces so they show
-    nothing (tmux draws the border style's line characters only where the title does not reach). Off: the titles go.
-    """
-    if not on:
-        tmux.run("set-option", "-u", "-w", "-t", meta.window, "pane-border-status")
-        tmux.run("set-option", "-u", "-w", "-t", meta.window, "pane-border-format")
-        return
-    tmux.run("set-option", "-w", "-t", meta.window, "pane-border-status", "top")
-    blank = "#{p" + str(SEPARATOR_TITLE_COLUMNS) + ": }"
-    tmux.run("set-option", "-w", "-t", meta.window, "pane-border-format",
-             "#{?#{==:#{pane_id},#{" + tmux.names.opt("right") + "}},," + blank + "}")
-
-
-def set_border_accent(tmux: Tmux, accent_tmux: str) -> None:
-    """Colour the active pane border ``accent_tmux``. The borders beside the centre stay hidden while margins are shown."""
-    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("accent"), accent_tmux)
-    bottom = _session_option(tmux, tmux.names.opt("layout")) == LAYOUT_BOTTOM
-    _write_border_styles(tmux, _session_option(tmux, tmux.names.opt("margin_on")) == "1", bottom, accent_tmux)
-
-
-def set_centre_margin(tmux: Tmux, margin: int, layout_path: Path | None = None) -> None:
-    """Set the centre margin width (columns per side, 0 for none) on a running desk and lay it out again.
-
-    Nothing is done when the desk already has this setting in force, so every process of the desk may call it.
-    """
-    meta = read_workspace_meta(tmux)
-    if meta.margin == margin and meta.margins_shown == bool(margin):
-        return
-    if meta.margin != margin:
-        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("margin"), str(margin))
-    apply_saved_tmux_widths(tmux, layout_path, meta=replace(meta, margin=margin))
-
-
-def refit_centre_margins(tmux: Tmux, layout_path: Path | None, meta: WorkspaceMeta | None = None) -> None:
-    """After a width change by the user: give the centre margins their columns again, so the centre takes none of it.
-
-    Does nothing without a layout file or when no margin is set or shown.
-    """
-    if layout_path is None:
-        return
-    meta = meta or read_workspace_meta(tmux)
-    if meta.margin or meta.margins_shown:
-        apply_saved_tmux_widths(tmux, layout_path, meta=meta)
-
-
-def margin_focus_hooks(names: TmuxNames) -> tuple[str, ...]:
-    """The ``after-select-pane`` hooks (indexes 0 to 4) that move the focus off a centre margin.
-
-    A margin is never left focused. Index 0 records the pane focused before the one selected and whether the selection
-    was a mouse click on a margin (``MARGIN_CLICK``, set by the root binding just before it selects). For a click the
-    focus goes to the centre beside the margin. For the keyboard, from the centre it goes on to the sidebar or context
-    pane on the far side, so keys still reach both sides; from either side it lands on the centre. A hidden side pane
-    (the margin is then at the window edge) gives the centre instead.
-    """
-    cur, prev, centre, role = names.opt("cur"), names.opt("prev"), names.opt("center"), names.opt("role")
-    click, clicked = names.opt("click"), names.opt("clicked")
-    track = (f'set -F -g {prev} "#{{{cur}}}" ; set -F -g {clicked} "#{{{click}}}" ; '
-             f'set -g {click} 0 ; set -F -g {cur} "#{{pane_id}}"')
-    from_centre = "#{==:#{" + prev + "},#{" + centre + "}}"
-    not_from_centre = "#{!=:#{" + prev + "},#{" + centre + "}}"
-    clicked_now = "#{==:#{" + clicked + "},1}"
-
-    def all_of(*conditions: str) -> str:
-        return conditions[0] if len(conditions) == 1 else "#{&&:" + conditions[0] + "," + all_of(*conditions[1:]) + "}"
-
-    def any_of(*conditions: str) -> str:
-        return conditions[0] if len(conditions) == 1 else "#{||:" + conditions[0] + "," + any_of(*conditions[1:]) + "}"
-
-    def guard(role_name: str, condition: str, target: str) -> str:
-        return (f'if-shell -F "#{{&&:#{{==:#{{{role}}},{role_name}}},{condition}}}" '
-                f'"select-pane -t \'{target}\' ; set -F -g {cur} \\"#{{pane_id}}\\""')
-
-    not_clicked = "#{!:" + clicked_now + "}"
-    return (
-        track,
-        guard(MARGIN_LEFT_ROLE, all_of(from_centre, "#{!:#{pane_at_left}}", not_clicked), "{left-of}"),
-        guard(MARGIN_LEFT_ROLE, any_of(not_from_centre, "#{pane_at_left}", clicked_now), "{right-of}"),
-        guard(MARGIN_RIGHT_ROLE, all_of(from_centre, "#{!:#{pane_at_right}}", not_clicked), "{right-of}"),
-        guard(MARGIN_RIGHT_ROLE, any_of(not_from_centre, "#{pane_at_right}", clicked_now), "{left-of}"),
-    )
-
-
-def _configure_margin_focus(tmux: Tmux) -> None:
-    """Install the focus hooks of ``margin_focus_hooks`` and the margin click binding on the desk's server."""
-    for index, hook in enumerate(margin_focus_hooks(tmux.names)):
-        tmux.run("set-hook", "-g", f"after-select-pane[{index}]", hook)
-    role = "#{" + tmux.names.opt("role") + "}"
-    on_margin = "#{||:#{==:" + role + "," + MARGIN_LEFT_ROLE + "},#{==:" + role + "," + MARGIN_RIGHT_ROLE + "}}"
-    tmux.run(
-        "bind-key", "-T", "root", "MouseDown1Pane",
-        f'if-shell -F -t = "{on_margin}" '
-        f'"set -g {tmux.names.opt("click")} 1 ; select-pane -t = ; send-keys -M" "select-pane -t = ; send-keys -M"',
-    )
 def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneInfo], window_w: int) -> None:
     pane = meta.pane(side)
     width = panes[pane].width
@@ -843,19 +846,12 @@ def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneI
     _settle(tmux, meta, kept, window_w)
 
 
-def _join_anchor(tmux: Tmux, meta: WorkspaceMeta, side: str) -> str:
-    """The pane a side pane joins beside: the margin on that side when margins are shown, else the centre."""
-    if not (meta.margin or meta.margins_shown):
-        return meta.center
-    return _margin_panes(tmux, meta.window).get(side, meta.center)
-
-
 def _expand_bottom(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, PaneInfo], window_w: int) -> None:
     """Bottom layout of ``_expand``: the sidebar rejoins beside the centre, the bottom pane rejoins as a full-width strip."""
     widths = {side: panes[meta.pane(side)].width for side in SIDE_PANES if meta.pane(side) in panes}
     if "left" in sides:
         left_w = _fit_widths(window_w, {"left": meta.saved_width("left")})["left"]
-        tmux.run("join-pane", "-d", "-h", "-b", "-t", _join_anchor(tmux, meta, "left"), "-s", meta.left, "-l", str(left_w))
+        tmux.run("join-pane", "-d", "-h", "-b", "-t", meta.center, "-s", meta.left, "-l", str(left_w))
         widths["left"] = left_w
     if "right" in sides:
         # -f spans the whole window width, so the strip runs under the sidebar too; without it the sidebar would be cut short.
@@ -878,7 +874,7 @@ def _expand(tmux: Tmux, meta: WorkspaceMeta, sides: list[str], panes: dict[str, 
         argv = ["join-pane", "-d", "-f", "-h"]
         if side == "left":
             argv.append("-b")
-        argv += ["-t", _join_anchor(tmux, meta, side), "-s", meta.pane(side), "-l", str(widths[side])]
+        argv += ["-t", meta.center, "-s", meta.pane(side), "-l", str(widths[side])]
         tmux.run(*argv)
     _settle(tmux, meta, widths, window_w)
     tmux.run("select-pane", "-t", meta.center)
@@ -897,6 +893,14 @@ def toggle_pane(tmux: Tmux, target: str) -> None:
     meta = read_workspace_meta(tmux)
     panes = _window_panes(tmux, meta.window)
     window_w = _window_width(tmux, meta.window)
+    if _tool_on_right(tmux, meta) and target in ("right", "zen"):
+        # The shell panel holds the right side: F3 and the right button hide it and leave the context pane collapsed;
+        # zen also collapses the left pane, as it collapses every visible side.
+        if target == "zen" and meta.left in panes:
+            _collapse(tmux, meta, "left", panes, window_w)
+        hide_tool(tmux, restore=False)
+        sync_collapsed_status(tmux, read_workspace_meta(tmux))
+        return
     visible = [side for side in SIDE_PANES if meta.pane(side) in panes]
     if target == "zen":
         if visible:
@@ -935,6 +939,175 @@ def sync_collapsed_status(tmux: Tmux, meta: WorkspaceMeta | None = None) -> None
     tmux.run("set-option", "-t", tmux.names.session, "status-right", right_text)
 
 
+# ---- tool panel ---------------------------------------------------------------------------------
+
+
+def tool_folder(state_path: Path) -> str:
+    """Folder a tool panel starts in: the folder of the conversation the centre shows, home when none is recorded."""
+    state = read_active_state(state_path)
+    return existing_dir(state.workspace_path if state is not None else "")
+
+
+def shell_command() -> str:
+    """The command a shell panel runs: the user's shell, else /bin/sh."""
+    return shlex.quote(os.environ.get("SHELL") or "/bin/sh")
+
+
+def _hidden_tool_panes(tmux: Tmux, folder: str) -> list[ConvPane]:
+    """Live tool panes of ``folder`` that are not shown, most recently used first."""
+    window = _session_option(tmux, tmux.names.opt("win"))
+    panes = [pane for pane in _session_panes(tmux)
+             if pane.tool and not pane.dead and pane.tool_dir == folder and pane.window_id != window]
+    return sorted(panes, key=lambda pane: pane.tool_used, reverse=True)
+
+
+def _settle_now(tmux: Tmux, meta: WorkspaceMeta) -> int:
+    """Settle the layout at the side panes' current widths, after a pane has come or gone; returns the centre's width."""
+    panes = _window_panes(tmux, meta.window)
+    widths = {side: panes[meta.pane(side)].width for side in SIDE_PANES if meta.pane(side) in panes}
+    return _settle(tmux, meta, widths, _window_width(tmux, meta.window))
+
+
+def _tool_on_right(tmux: Tmux, meta: WorkspaceMeta) -> bool:
+    """Columns layout with the shell panel shown: the shell holds the right side, where the context pane is."""
+    return meta.layout == LAYOUT_COLUMNS and bool(_tool_pane_in(tmux, meta.window))
+
+
+def _shell_on_right(tmux: Tmux, meta: WorkspaceMeta, panes: dict[str, PaneInfo]) -> str:
+    """The shell panel's pane when it holds the right side (columns layout, the context pane not in the window), else "".
+
+    Asks tmux only when the context pane is missing, so the usual width calls are unchanged.
+    """
+    if meta.layout != LAYOUT_COLUMNS or meta.right in panes:
+        return ""
+    return _tool_pane_in(tmux, meta.window)
+
+
+def show_tool(tmux: Tmux, folder: str) -> str:
+    """Show the shell panel of ``folder``. Columns layout: it takes the context pane's place, which is collapsed (its process
+    and its saved width are kept); bottom layout: it joins beside the centre in the top row.
+
+    A panel already shown is hidden first. The folder's hidden shell is reused, else a new one is made in a hidden window.
+    The shell keeps running while it is hidden. The panel takes the focus. Returns its pane id.
+    """
+    meta = read_workspace_meta(tmux)
+    if _tool_pane_in(tmux, meta.window):
+        hide_tool(tmux)
+        meta = read_workspace_meta(tmux)
+    replaces_right = meta.layout == LAYOUT_COLUMNS and meta.right in _window_panes(tmux, meta.window)
+    if replaces_right:
+        _collapse(tmux, meta, "right", _window_panes(tmux, meta.window), _window_width(tmux, meta.window))
+        meta = read_workspace_meta(tmux)
+    alive = _hidden_tool_panes(tmux, folder)
+    if alive:
+        pane_id = alive[0].pane_id
+    else:
+        pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", TOOL_WINDOW, "-c", folder,
+                           "-P", "-F", "#{pane_id}", shell_command())
+        tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), TOOL_ROLE)
+        tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("tool_dir"), folder)
+    tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("tool_used"), str(int(time.time())))
+    tmux.run("join-pane", "-d", "-h", "-t", meta.center, "-s", pane_id, "-l", "1")
+    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_pane"), pane_id)
+    if replaces_right:  # closing the panel brings the context pane back; a context pane that was collapsed stays so
+        tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_right"), "1")
+    _settle_now(tmux, read_workspace_meta(tmux))
+    tmux.run("select-pane", "-t", pane_id)
+    return pane_id
+
+
+def _settle_after_tool(tmux: Tmux, meta: WorkspaceMeta, restore_right: bool) -> None:
+    """After the shell panel left: the context pane rejoins at its saved width when ``restore_right``, else the layout settles."""
+    if restore_right:
+        meta = read_workspace_meta(tmux)
+        _expand(tmux, meta, ["right"], _window_panes(tmux, meta.window), _window_width(tmux, meta.window))
+    else:
+        _settle_now(tmux, read_workspace_meta(tmux))
+
+
+def hide_tool(tmux: Tmux, restore: bool = True) -> bool:
+    """Hide the shown shell panel; its process lives on in a hidden window. The centre takes the focus.
+
+    When the shell had taken the context pane's place, ``restore`` brings the context pane back at its saved width; with
+    ``restore`` False it stays collapsed (F3 and zen use that).
+    Returns False when no shell panel is shown.
+    """
+    meta = read_workspace_meta(tmux)
+    pane = _tool_pane_in(tmux, meta.window)
+    if not pane:
+        return False
+    replaced = _session_option(tmux, tmux.names.opt("tool_right")) == "1"
+    tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_pane"))
+    tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_right"))
+    tmux.run("set-option", "-p", "-t", pane, tmux.names.opt("tool_used"), str(int(time.time())))
+    tmux.run("break-pane", "-d", "-s", pane, "-n", TOOL_WINDOW)
+    _settle_after_tool(tmux, meta, replaced and restore)
+    tmux.run("select-pane", "-t", meta.center)
+    return True
+
+
+def sync_tool(tmux: Tmux) -> bool:
+    """The desk's pane-exited hook, for an exit of the shown shell panel's pane: the panel closes and a context pane the shell
+    had replaced rejoins.
+
+    Returns True when the layout was put right; False when the shown pane is still there or no panel is shown.
+    """
+    pane = _session_option(tmux, tmux.names.opt("tool_pane"))
+    if not pane:
+        return False
+    meta = read_workspace_meta(tmux)
+    if pane in _window_panes(tmux, meta.window):
+        return False
+    replaced = _session_option(tmux, tmux.names.opt("tool_right")) == "1"
+    tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_pane"))
+    tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("tool_right"))
+    _settle_after_tool(tmux, meta, replaced)
+    tmux.run("select-pane", "-t", meta.center)
+    return True
+
+
+def toggle_tool_panel(tmux: Tmux, folder: str) -> str:
+    """The F8 key and the [>_] button: hide the shown shell panel, else show the folder's shell.
+
+    Returns "hidden" or "shown".
+    """
+    if hide_tool(tmux):
+        return "hidden"
+    show_tool(tmux, folder)
+    return "shown"
+
+
+def tool_shown(tmux: Tmux) -> bool:
+    """Whether the shell panel is shown now (in the main window)."""
+    return bool(_tool_pane_in(tmux, read_workspace_meta(tmux).window))
+
+
+def shown_sides(tmux: Tmux) -> tuple[bool, bool]:
+    """Whether the left and the right side pane are shown now: a collapsed pane waits in a hidden window."""
+    meta = read_workspace_meta(tmux)
+    panes = _window_panes(tmux, meta.window)
+    return meta.pane("left") in panes, meta.pane("right") in panes
+
+
+def running_tool_panes(tmux: Tmux) -> list[ConvPane]:
+    """Live tool panes, shown or hidden. ``--restart`` keeps them; ``--kill`` ends them."""
+    return [pane for pane in _session_panes(tmux) if pane.tool and not pane.dead]
+
+
+def busy_tool_panes(tmux: Tmux, children: Callable[[], ProcessTable | None] | None = None) -> list[ConvPane]:
+    """Live tool panes whose process has a child of its own, such as a job run from the shell. Auto exit waits for them.
+
+    An unreadable process table counts every live tool pane as busy, as ``_centre_idle`` does.
+    """
+    live = running_tool_panes(tmux)
+    if not live:
+        return []
+    table = (process_children if children is None else children)()
+    if table is None:
+        return live
+    return [pane for pane in live if pane.pid and _descendants(table, pane.pid)]
+
+
 def tmux_available() -> bool:
     return shutil.which("tmux") is not None
 
@@ -967,7 +1140,6 @@ def create_workspace(
     viewer: bool = False,
     provider_given: bool = True,
     window_only: bool = False,
-    centre_margin: int = 0,
 ) -> WorkspacePanes:
     """Create the detached session with three panes and return their ids.
 
@@ -981,7 +1153,6 @@ def create_workspace(
     Every pane command names ``provider`` (the default provider when None) and the socket.
     ``viewer`` starts the centre as the transcript viewer instead of a CLI; no CLI runs until one is resumed.
     ``window_only`` builds the desk in a new window of the running session, which holds agents that must keep running.
-    ``centre_margin`` is the margin setting (columns per side, 0 for none): the margin panes are made by ``_settle``.
     """
     provider = get_provider() if provider is None else provider
     primary = profile.primary if profile is not None else provider  # the sidebar starts new sessions with this one
@@ -1024,14 +1195,14 @@ def create_workspace(
                          "-P", "-F", "#{pane_id}",
                          pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
                                             provider=provider, socket=tmux.socket, profile=profile))
-        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols, layout=layout, margin=centre_margin)
-        if centre_margin:
-            _settle(tmux, read_workspace_meta(tmux), {"left": left_w, "right": right_w}, cols)
+        _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols, layout=layout)
+        if layout == LAYOUT_BOTTOM:
+            _record_tool_wanted(tmux, saved)
         tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
                                     provider=primary, socket=tmux.socket, profile=profile,
                                     explicit_provider=multi and provider_given))
-        _bind_toggles(tmux, provider, profile)
+        _bind_toggles(tmux, provider, profile, layout_path=layout_path)
         _configure_copy_mode(tmux)
         _configure_scrollbars(tmux)
         tmux.run("select-pane", "-t", center)
@@ -1054,11 +1225,8 @@ def _configure_session(tmux: Tmux, primary: Provider, accent: str) -> None:
     tmux.run("set-option", "-s", "focus-events", "on")
     tmux.run("set-option", "-t", tmux.names.session, "mouse", "on")
     tmux.run("set-option", "-t", tmux.names.session, "status", "off")
-    accent_tmux = desk_labels(primary.labels, accent).accent_tmux
-    tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("accent"), accent_tmux)
-    bottom = _session_option(tmux, tmux.names.opt("layout")) == LAYOUT_BOTTOM
-    _write_border_styles(tmux, _session_option(tmux, tmux.names.opt("margin_on")) == "1", bottom, accent_tmux)
-    _configure_margin_focus(tmux)
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-border-style", "fg=brightblack")
+    tmux.run("set-option", "-w", "-t", tmux.names.session, "pane-active-border-style", f"fg={desk_labels(primary.labels, accent).accent_tmux}")
     _configure_status_bar(tmux)
 
 
@@ -1122,7 +1290,6 @@ def _record_workspace(
     win_w: int | None = None,
     layout: str = LAYOUT_COLUMNS,
     window: str | None = None,
-    margin: int = 0,
 ) -> None:
     """Session user options that let later invocations find the panes and their last widths.
 
@@ -1141,14 +1308,48 @@ def _record_workspace(
         options.append((tmux.names.opt("win_w"), str(win_w)))
     if layout != LAYOUT_COLUMNS:  # columns is the default, so the options of the existing desks stay as they were
         options.append((tmux.names.opt("layout"), layout))
-    options.append((tmux.names.opt("margin"), str(margin)))
     for name, value in options:
         tmux.run("set-option", "-t", tmux.names.session, name, value)
 
 
-def _bind_toggles(tmux: Tmux, provider: Provider | None = None, profile: DeskProfile | None = None) -> None:
+def tool_command_line(
+    args: Sequence[str],
+    socket: str,
+    provider: Provider | None = None,
+    profile: DeskProfile | None = None,
+    state_path: Path | None = None,
+    layout_path: Path | None = None,
+) -> str:
+    """Shell command that runs the desk's shell panel action ``args`` (``--tool-panel``) on ``socket``."""
+    provider = get_provider() if provider is None else provider
+    multi = profile is not None and profile.multi
+    state = [] if state_path is None else ["--state-file", str(state_path)]
+    return shlex.join([*self_command(provider, profile), *args, "--tmux-socket", socket,
+                       *_provider_flags(provider, multi=multi), *state, *_layout_args(layout_path)])
+
+
+def _layout_args(layout_path: Path | None) -> list[str]:
+    return [] if layout_path is None else ["--layout-file", str(layout_path)]
+
+
+def _bind_toggles(
+    tmux: Tmux,
+    provider: Provider | None = None,
+    profile: DeskProfile | None = None,
+    state_path: Path | None = None,
+    layout_path: Path | None = None,
+) -> None:
     for key, target in TOGGLE_BINDINGS:
         tmux.run("bind-key", "-n", key, "run-shell", toggle_command(target, tmux.socket, provider, profile))
+    # The shell panel: F8 shows or hides it, and the pane-exited hook puts the layout right when the panel's shell exits.
+    toggle = tool_command_line(["--tool-panel", "toggle"], tmux.socket, provider, profile, state_path)
+    tmux.run("bind-key", "-n", TOOL_KEY, "run-shell", toggle)
+    sync = tool_command_line(["--tool-panel", "sync"], tmux.socket, provider, profile, state_path)
+    # A border drag ends here: the widths on screen are saved, the shell panel's too (no side app sees its border move).
+    save = tool_command_line(["--tool-panel", "save"], tmux.socket, provider, profile, state_path, layout_path)
+    tmux.run("bind-key", "-n", "MouseDragEnd1Border", "run-shell", "-b", save)
+    exited = "#{==:#{hook_pane},#{" + tmux.names.opt("tool_pane") + "}}"
+    tmux.run("set-hook", "-g", "pane-exited", f"if-shell -F {_tmux_quoted(exited)} {_tmux_quoted('run-shell -b ' + _tmux_quoted(sync))}")
     # F1 shows the help of the focused pane in a popup. display-popup does not expand formats in its command, so the popup
     # asks tmux for the focused pane itself (focused_pane_role).
     cols, rows = SHORTCUTS_POPUP_SIZE
@@ -1167,8 +1368,8 @@ def focused_pane_role(tmux: Tmux) -> str:
         return LEFT
     if pane == meta.right:
         return RIGHT
-    if tmux.run("display-message", "-p", "-t", pane, "#{" + tmux.names.opt("role") + "}") in (VIEWER_ROLE, *MARGIN_ROLES):
-        return CENTER  # a margin is never left focused: the focus hook moves it to the centre
+    if tmux.run("display-message", "-p", "-t", pane, "#{" + tmux.names.opt("role") + "}") == VIEWER_ROLE:
+        return CENTER
     return CLI
 
 
@@ -1356,7 +1557,6 @@ def ensure_workspace(
     idle_cap: int | None = IDLE_CAP,
     profile: DeskProfile | None = None,
     provider_given: bool = True,
-    centre_margin: int = 0,
 ) -> bool:
     """Create the session unless it already exists. Returns True when something was created.
 
@@ -1368,7 +1568,7 @@ def ensure_workspace(
     running = tmux.has_session()
     if running:
         restored = restore_desk_panes(tmux, state_path, interval, layout_path, workspaces_path, provider,
-                                      idle_ttl, idle_cap, profile, provider_given, centre_margin)
+                                      idle_ttl, idle_cap, profile, provider_given)
         if restored is not None:
             return restored
         stop_desk_panes(tmux)  # no centre and no side on screen: the leftover desk panes make way for a new window
@@ -1399,7 +1599,7 @@ def ensure_workspace(
     viewer = profile is not None and profile.viewer and bool(conversations)
     create_workspace(tmux, cols, rows, conv_id, workspace, state_path, interval, layout_path, workspaces_path, start,
                      idle_ttl=idle_ttl, idle_cap=idle_cap, profile=profile, viewer=viewer, provider_given=provider_given,
-                     window_only=running, centre_margin=centre_margin)
+                     window_only=running)
     return True
 
 
@@ -1414,7 +1614,6 @@ def restore_desk_panes(
     idle_cap: int | None,
     profile: DeskProfile | None,
     provider_given: bool,
-    centre_margin: int = 0,
 ) -> bool | None:
     """Recreate the dead or missing desk panes of a running session beside its centre. Agent panes are not touched.
 
@@ -1432,7 +1631,8 @@ def restore_desk_panes(
             _kill_pane(tmux, pane.pane_id)
     live = {pane.pane_id: pane for pane in panes if not pane.dead}
     main = [pane_id for pane_id, pane in live.items() if pane.window_id == meta.window]
-    centres = [pane_id for pane_id in main if pane_id not in (meta.left, meta.right) and not live[pane_id].margin]
+    centres = [pane_id for pane_id in main if pane_id not in (meta.left, meta.right)
+               and not live[pane_id].tool]
     if len(centres) > 1:
         raise TmuxError("the main window holds more than one centre pane; stop the workspace with --kill")
     if not centres and not any(meta.pane(side) in main for side in SIDE_PANES):
@@ -1450,8 +1650,6 @@ def restore_desk_panes(
         meta = read_workspace_meta(tmux)
     centre = centres[0] if centres else meta.center
     if not missing:
-        if centre_margin or meta.margin or meta.margins_shown:  # the margin setting may have changed while the desk ran
-            set_centre_margin(tmux, centre_margin, layout_path)
         return made
     window_w = _window_width(tmux, meta.window)
     layout = profile.layout if profile is not None and len(missing) == len(SIDE_PANES) else meta.layout
@@ -1475,11 +1673,13 @@ def restore_desk_panes(
         ids[side] = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", f"hidden-{side}", "-c", home,
                              "-P", "-F", "#{pane_id}", command)
     _record_workspace(tmux, ids["left"], centre, ids["right"], left_w, right_w, win_w=window_w, layout=layout,
-                      window=meta.window, margin=centre_margin)
+                      window=meta.window)
+    if layout == LAYOUT_BOTTOM:
+        _record_tool_wanted(tmux, saved)
     if layout == LAYOUT_COLUMNS:  # the option is left unset for columns, as a new session leaves it
         tmux.run("set-option", "-u", "-t", tmux.names.session, tmux.names.opt("layout"))
     _configure_session(tmux, primary, accent)
-    _bind_toggles(tmux, provider, profile)
+    _bind_toggles(tmux, provider, profile, state_path, layout_path=layout_path)
     _configure_copy_mode(tmux)
     _configure_scrollbars(tmux)
     fresh = read_workspace_meta(tmux)
@@ -1492,7 +1692,7 @@ def running_agent_panes(tmux: Tmux) -> list[ConvPane]:
     """Live panes that run an agent CLI: every pane of the session except the desk's sidebar, context pane and viewers."""
     desk = {_session_option(tmux, tmux.names.opt(side)) for side in SIDE_PANES}
     return [pane for pane in _session_panes(tmux)
-            if not pane.dead and not pane.viewer and not pane.margin and pane.pane_id not in desk]
+            if not pane.dead and not pane.viewer and not pane.tool and pane.pane_id not in desk]
 
 
 def stop_desk_panes(tmux: Tmux) -> None:
@@ -1503,11 +1703,11 @@ def stop_desk_panes(tmux: Tmux) -> None:
     meta = read_workspace_meta(tmux)
     panes = _session_panes(tmux)
     others = [pane for pane in panes if pane.window_id == meta.window and not pane.dead
-              and pane.pane_id not in (meta.left, meta.right) and not pane.margin]
+              and pane.pane_id not in (meta.left, meta.right) and not pane.tool]
     if len(others) > 1:  # refused before anything is killed: the repair would not know which pane is the centre
         raise TmuxError("the main window holds more than one centre pane; stop the workspace with --kill")
     for pane in panes:
-        if pane.pane_id in (meta.left, meta.right) or pane.viewer or pane.margin:
+        if pane.pane_id in (meta.left, meta.right) or pane.viewer:
             _kill_pane(tmux, pane.pane_id)
 
 
@@ -1536,6 +1736,8 @@ def attach_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+
+
 class ConvPane:
     """One pane in the workspace session, with the conversation options stamped on it."""
 
@@ -1547,30 +1749,36 @@ class ConvPane:
     provider: str = ""  # provider name stamped on the pane; empty for panes made before the option existed
     role: str = ""  # VIEWER_ROLE for the transcript viewer; empty for every other pane
     pid: int = 0  # the pane's process (the runner); 0 when tmux did not say
+    tool_dir: str = ""  # TOOL_ROLE panes: the folder the tool started in
+    tool_used: int = 0  # TOOL_ROLE panes: when the panel was last shown or hidden (epoch seconds)
 
     @property
     def viewer(self) -> bool:
         return self.role == VIEWER_ROLE
 
+
     @property
-    def margin(self) -> bool:
-        return self.role in MARGIN_ROLES
+    def tool(self) -> bool:
+        return self.role == TOOL_ROLE
 
 
 def _session_panes(tmux: Tmux) -> list[ConvPane]:
     conv, last_used, provider = tmux.names.opt("conv"), tmux.names.opt("last_used"), tmux.names.opt("provider")
     role = tmux.names.opt("role")
+    tool_dir, tool_used = tmux.names.opt("tool_dir"), tmux.names.opt("tool_used")
     out = tmux.run("list-panes", "-s", "-t", tmux.names.session, "-F",
                    f"#{{pane_id}}\t#{{window_id}}\t#{{pane_dead}}\t#{{{conv}}}\t#{{{last_used}}}\t#{{{provider}}}\t#{{{role}}}"
-                   "\t#{pane_pid}")
+                   f"\t#{{pane_pid}}\t#{{{tool_dir}}}\t#{{{tool_used}}}")
     panes = []
     for line in out.splitlines():
         # run() strips the whole output, so trailing empty fields may be gone: pad them back.
-        fields = (line.split("\t") + [""] * 8)[:8]
-        pane_id, window_id, dead, conv_id, last_used_text, provider_name, role_name, pid_text = fields
+        fields = (line.split("\t") + [""] * 10)[:10]
+        (pane_id, window_id, dead, conv_id, last_used_text, provider_name, role_name, pid_text,
+         tool_dir_path, tool_used_text) = fields
         panes.append(ConvPane(pane_id, window_id, dead == "1", conv_id,
                               int(last_used_text) if last_used_text.isdigit() else 0, provider_name, role_name,
-                              int(pid_text) if pid_text.isdigit() else 0))
+                              int(pid_text) if pid_text.isdigit() else 0, tool_dir_path,
+                              int(tool_used_text) if tool_used_text.isdigit() else 0))
     return panes
 
 
@@ -1605,10 +1813,13 @@ def _session_option(tmux: Tmux, name: str) -> str:
 
 # ---- idle reclaim ----------------------------------------------------------------------------
 
+
 ProcessTable = Mapping[int, Sequence[int]]  # parent pid -> child pids
 
 
 @dataclass(frozen=True)
+
+
 class HiddenPane:
     """A parked conversation pane as the reclaim policy sees it. Times are epoch seconds."""
 
@@ -1728,7 +1939,7 @@ def reclaim_hidden(
     # A pane without a last_used stamp is still being set up (the right pane sweeps while a switch creates one).
     hidden = [pane for pane in _session_panes(tmux)
               if pane.window_id != main_window and pane.pane_id not in fixed and pane.last_used > 0
-              and not pane.viewer and not pane.margin  # the viewer and the margins run no conversation: never reclaimed
+              and not pane.viewer and not pane.tool  # the viewer and the tool panels run no conversation
               and (not multi or pane.provider in desk)]  # a multi-provider desk keeps only panes of its own providers
     if not hidden:
         return []
@@ -1955,12 +2166,12 @@ def restore_centre(tmux: Tmux, command: str, layout_path: Path | None = None) ->
     except TmuxError:
         return False
     # Judged from the window, not from the centre option: a swap can land between the two reads. Any pane that is not
-    # a side pane is the centre, so the slot is not empty. The centre margins are not the centre.
-    margins = _margin_panes(tmux, meta.window)
-    if any(pane_id not in (meta.left, meta.right) and pane_id not in margins.values() for pane_id in panes):
+    # a side pane is the centre, so the slot is not empty.
+    tool = _tool_pane_in(tmux, meta.window)
+    if any(pane_id not in (meta.left, meta.right, tool) for pane_id in panes):
         return False
     sides = [side for side in SIDE_PANES if meta.pane(side) in panes]
-    if not sides and not margins:
+    if not sides and not tool:
         return False
     window_w = _window_width(tmux, meta.window)
     bottom = meta.layout == LAYOUT_BOTTOM
@@ -1975,9 +2186,8 @@ def restore_centre(tmux: Tmux, command: str, layout_path: Path | None = None) ->
     else:
         left_w, _centre_w, right_w = layout_widths(window_w, saved)
         widths = _fit_widths(window_w, {side: (left_w if side == "left" else right_w) for side in sides})
-    if margins:  # the viewer takes the centre's place between the margins
-        anchor = "left" if "left" in margins else "right"
-        argv = ["split-window", "-d", "-h"] + ([] if anchor == "left" else ["-b"]) + ["-t", margins[anchor]]
+    if tool:  # the viewer takes the centre's place left of the tool panel, which holds the right side
+        argv = ["split-window", "-d", "-h", "-b", "-t", tool]
     elif bottom:
         # The viewer takes the top row beside the sidebar, or sits above the strip when the sidebar is hidden.
         if "left" in sides:
@@ -2203,7 +2413,8 @@ class TmuxBridge:
 
         Without this, opening the conversation would start a second agent for it. None when no such pane is found.
         """
-        pending = [pane for pane in panes if not pane.dead and not pane.viewer and not pane.margin and not pane.conv_id and pane.pid
+        pending = [pane for pane in panes if not pane.dead and not pane.viewer and not pane.tool
+                   and not pane.conv_id and pane.pid
                    and pane.pane_id not in skip and (pane.provider == provider.name or (not pane.provider and not self.multi))]
         live = provider.live_states().get(conv_id) if pending else None
         if live is None or live.pid is None:

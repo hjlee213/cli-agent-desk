@@ -46,7 +46,6 @@ from .ui import DIM, REVERSE, YELLOW, Row, _line, _text, emit, fit_line
 
 ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, see ``screen_items`` for the others
     ("layout", "Layout"),
-    ("centre_margin", "Centre margin"),
     ("interval", "Refresh"),
     ("mascot", "Mascot"),
     ("accent", "Accent"),
@@ -67,7 +66,6 @@ LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
 IDLE_TTLS = (0, 1, 2, 5, 10, 30)  # minutes; 0 leaves the age rule off
 IDLE_CAPS = (0, 2, 4, 8, 12)
-CENTRE_MARGINS = (0, 4, 8, 12, 16, 24)  # blank columns per side of the centre; 0 leaves them off
 HINT = "↑/↓ Move  Enter Change  Esc Close"
 HELP_LABEL = "Help"
 HELP_VALUE = "[ Show shortcuts ]"  # the row under the settings: Enter, a click or F1 shows the shortcut help (shortcuts.py)
@@ -88,7 +86,6 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
     saved = read_settings(config_dir)
     values: dict[str, object] = {
         "layout": saved.layout or LAYOUT_BOTTOM,
-        "centre_margin": saved.centre_margin or 0,
         "interval": REFRESH_SECONDS if saved.interval is None else saved.interval,
         "mascot": saved.mascot is not False,
         "accent": saved.accent or (BRAND_ACCENT if single else DEFAULT_ACCENT),
@@ -108,7 +105,6 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
 def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[object, ...]:
     return {
         "layout": LAYOUTS,
-        "centre_margin": CENTRE_MARGINS,
         "interval": INTERVALS,
         "mascot": (True, False),
         "accent": (BRAND_ACCENT, *ACCENTS) if single else tuple(ACCENTS),
@@ -126,8 +122,6 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
 def value_text(key: str, value: object) -> str:
     if key == "layout":
         return "bottom" if value == LAYOUT_BOTTOM else "columns"
-    if key == "centre_margin":
-        return "off" if value == 0 else f"{value} cols"
     if key == "interval":
         return f"{value:g} s"
     if key in ("mascot", "show_full_path", "scrollbar", "auto_exit"):

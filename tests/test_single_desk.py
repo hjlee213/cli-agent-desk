@@ -178,10 +178,11 @@ class SingleDeskSettingsTests(DeskRootTests):
         self.assertIn("desk-agy", popup[0][-1])
         self.assertTrue(app.state.settings_button)
 
-    def test_the_set_button_is_drawn_on_a_single_desk(self) -> None:
+    def test_the_set_button_is_drawn_on_the_list_pane_of_a_single_desk(self) -> None:
         profile = desk_mod.single_desk(get_provider("claude"))
         app = self.app(profile, mode="right")
-        self.assertIn(ui.SETTINGS_PILL, ui.render_pane("right", app.state, 120, 2))
+        self.assertIn(ui.SETTINGS_PILL, ui.render_pane("left", app.state, 160, 2))  # the hint row needs the room first
+        self.assertNotIn(ui.SETTINGS_PILL, ui.render_pane("right", app.state, 120, 2))
 
 
 class SingleDeskPinTests(DeskRootTests):

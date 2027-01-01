@@ -284,9 +284,9 @@ class SettingsHelpRowTests(unittest.TestCase):
 
     def test_the_help_row_comes_after_the_settings_and_shows_a_button(self) -> None:
         lines = ui.strip_ansi(settings_mod.render_settings(self.screen, 40, 30)).split("\n")
-        self.assertEqual(len(settings_mod.ITEMS), 15)
-        self.assertIn("Help", lines[15])
-        self.assertIn("[ Show shortcuts ]", lines[15])
+        self.assertEqual(len(settings_mod.ITEMS), 14)
+        self.assertIn("Help", lines[14])
+        self.assertIn("[ Show shortcuts ]", lines[14])
 
     def test_enter_on_the_help_row_shows_the_list_tab(self) -> None:
         self.screen.cursor = self.screen.help_row()

@@ -734,6 +734,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
                 mock.patch.object(tl.Tmux, "has_session", return_value=True), \
                 mock.patch.object(cli, "running_agent_panes", return_value=[object(), object()]), \
+                mock.patch.object(cli, "running_tool_panes", return_value=[]), \
                 mock.patch.object(cli, "stop_desk_panes", side_effect=lambda tmux: order.append("stop")), \
                 mock.patch.object(cli, "kill_workspace", side_effect=lambda tmux: order.append("kill")), \
                 mock.patch.object(cli, "launch_tmux_workspace", side_effect=lambda args, profile=None: order.append("launch") or True), \
@@ -750,6 +751,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
                 mock.patch.object(tl.Tmux, "has_session", return_value=True), \
                 mock.patch.object(cli, "running_agent_panes", return_value=[object()]), \
+                mock.patch.object(cli, "running_tool_panes", return_value=[]), \
                 mock.patch.object(cli, "stop_desk_panes", side_effect=tl.TmuxError("workspace option @x_left is not set")), \
                 mock.patch.object(cli, "kill_workspace") as kill_fn, \
                 mock.patch.object(cli.sys, "stderr", err), \

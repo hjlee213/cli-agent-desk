@@ -207,6 +207,7 @@ desk-claude --version
 | Settings | `,` | Click `[Set]` |
 | Resize / reset widths | `[` `]` / `=` | Drag tmux pane border |
 | Collapse left / right / zen | `F2` `Alt+1` / `F3` `Alt+2` / `F4` `Alt+0` | `[«]` `[»]`, or tmux status bar |
+| Shell panel in the conversation's folder (columns: in place of the context pane) | `F8` (again hides it) | `[>_]` button |
 | Touch Select / Scroll (tmux) | `F6` / `Alt+3` | — |
 | Scroll transcript (standalone) | `K` / `J` | Wheel |
 | Mouse on / off | `m` | — |

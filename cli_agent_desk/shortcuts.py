@@ -44,6 +44,7 @@ DESK_KEYS = (  # the desk's keys in the desk panes: App._handle_key checks them 
     ("F2  Alt+1", "Show or hide the conversation list"),
     ("F3  Alt+2", "Show or hide the context pane"),
     ("F4  Alt+0", "Zen: hide both side panes, or show both"),
+    ("F8", "Shell in the conversation's folder, in place of the context pane; F8 again hides it and brings the context back"),
     (",", "Settings: layout, refresh, accent and more"),
     ("m", "Mouse on or off; when on, Shift+drag selects text"),
     ("Ctrl+C", "Detach this desk; the agents keep running"),
@@ -63,6 +64,7 @@ LIST_KEYS = (  # the conversation list: App._handle_key (list mode)
     ("Click New", "Start a new conversation (the first row)"),
     ("Click mark", "Pin or unpin: the mark at a row's left edge"),
     ("Click [Set]", "Open settings"),
+    ("Click [>_]", "Shell panel, or hide it (the same as F8): here, unless the context pane is hidden"),
     ("Click «", "Hide the conversation list"),
     ("Wheel", "Scroll the list"),
 )
@@ -103,6 +105,8 @@ VIEWER_KEYS = (  # the transcript viewer: App._handle_viewer_key (centre mode)
 CONTEXT_KEYS = (  # the context pane: App._handle_key (right mode) and its mouse hits
     ("r", "Refresh now, and fetch the current quota (at most every 30 s)"),
     ("Click", "Refresh now: the Refresh row, or the quota in the bottom strip (its row, or the quota part of a one-row strip)"),
+    ("Click [>_]", "Shell panel, or hide it (the same as F8): here, unless the list pane is hidden"),
+    ("Click [Set]", "Open settings: here, when the list pane is hidden"),
 )
 CONTEXT_RESIZE_KEYS = (
     ("[ ]", "Narrow or widen this pane (bottom layout: use [ ] in the sidebar)"),
@@ -111,6 +115,7 @@ CONTEXT_RESIZE_KEYS = (
 CLI_NOTE = "The agent runs in this pane and takes its own keys. The desk adds these:"
 CLI_KEYS = (  # the agent's pane: root bindings of tmux_launcher and the copy-mode table of _configure_copy_mode
     ("F2  F3  F4", "Show or hide the sidebar, the context pane, or both (zen)"),
+    ("F8", "Show or hide the shell panel beside the centre"),
     ("Alt+1/2/0", "The same as F2, F3 and F4"),
     ("F6  Alt+3", "Touch mode: drag selects and copies, or drags scroll (the message says which)"),
     ("Ctrl+C", "Goes to the agent. In scroll view it copies the selection, or leaves the view"),

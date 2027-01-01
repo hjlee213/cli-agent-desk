@@ -80,7 +80,11 @@ from .tmux_launcher import (
     TmuxError,
     apply_saved_tmux_widths,
     auto_exit_due,
+    busy_tool_panes,
     kill_workspace,
+    shown_sides,
+    tool_shown,
+    tool_command_line,
     last_input_time,
     open_folder_browser,
     pane_shell_command,
@@ -89,12 +93,9 @@ from .tmux_launcher import (
     detach_pane_client,
     read_workspace_meta,
     reclaim_hidden,
-    refit_centre_margins,
     reset_pane_widths,
     running_agent_panes,
     save_current_tmux_widths,
-    set_border_accent,
-    set_centre_margin,
     stamp_centre_pane,
     toggle_pane,
 )
@@ -102,6 +103,7 @@ from .ui import (
     RESIZE_STEP,
     DropdownEntry,
     ViewState,
+    button_homes,
     clamp_selection,
     dropdown_entries,
     hit_test,
@@ -441,6 +443,7 @@ class App:
         self.state = _new_view(interval, self.provider, self.providers, bin_name, profile)
         self.state.viewer = self._viewer_desk()  # the sidebar's keys and footer differ in a viewer desk
         self.state.settings_button = profile is not None  # the settings screen is offered
+        self.state.terminal_button = profile is not None and tmux is not None  # the shell panel: only where a desk's tmux is in reach
         _load_workspace_prefs(self.state, workspaces_path)
         if layout_path is not None and mode == "standalone":
             saved = read_layout(layout_path)
@@ -633,6 +636,7 @@ class App:
         elif self.mode == "center":
             self._sync_viewed(now)
         self._sync_settings()
+        self._sync_buttons()
         if self.mode in ("left", "right"):
             self._check_pane_drag()
         if self.mode == "left" and now - self._last_centre_check >= CENTRE_CHECK_SECONDS:
@@ -765,11 +769,6 @@ class App:
         state.show_full_path = saved.show_full_path is True
         state.scrollbar = saved.scrollbar is not False
         self.auto_exit = saved.auto_exit is True
-        if self.layout_path is not None:  # the centre margins are panes of the running desk: set them there now
-            try:
-                set_centre_margin(self._tmux_client(), saved.centre_margin or 0, self.layout_path)
-            except (TmuxError, ValueError, OSError):
-                pass  # no workspace on this server: the setting applies at the next start
         sort = saved.workspace_sort or "recent"
         if sort != state.workspace_sort:
             state.workspace_sort = sort
@@ -796,7 +795,8 @@ class App:
         state.provider_labels = {name: desk_labels(each.labels, accent) for name, each in self.providers.items()}
         if self._tmux is not None:
             try:
-                set_border_accent(self._tmux, state.labels.accent_tmux)
+                self._tmux.run("set-option", "-w", "-t", self._names.session, "pane-active-border-style",
+                               f"fg={state.labels.accent_tmux}")
             except (TmuxError, OSError):
                 pass  # no workspace on this server: the border keeps its colour until the next start
 
@@ -813,6 +813,29 @@ class App:
             self._tmux.run("display-popup", "-E", "-w", cols, "-h", rows, "-T", " Settings ", command)
         except (TmuxError, OSError) as exc:
             self._notify(f"settings: {exc}")  # e.g. a tmux without display-popup (3.2 or later)
+
+    def _toggle_terminal(self) -> None:
+        """The [>_] button: the same toggle as the F8 key (``tmux_launcher.toggle_tool_panel``), run by tmux."""
+        if self.profile is None or self._tmux is None:
+            self._notify("shell panel: open it in the desk's tmux window")
+            return
+        command = tool_command_line(["--tool-panel", "toggle"], self._tmux.socket, self.provider, self.profile, self.state_path)
+        try:
+            self._tmux.run("run-shell", "-b", command)
+        except (TmuxError, OSError) as exc:
+            self._notify(f"shell panel: {exc}")
+
+    def _sync_buttons(self) -> None:
+        """Place the [Set] and [>_] buttons on the panes that are shown now (``ui.button_homes``): one place each, never both on one pane."""
+        if self._tmux is None or self.profile is None:
+            return
+        try:
+            left, right = shown_sides(self._tmux)
+            shown = tool_shown(self._tmux)
+        except TmuxError:
+            return  # the workspace is not readable yet: the last placement stays
+        self.state.settings_home, self.state.terminal_home = button_homes(left, right)
+        self.state.terminal_open = shown
 
     def _provider_of(self, name: str | None) -> Provider:
         """The provider called ``name``; an empty or unknown name is the desk's primary provider."""
@@ -948,7 +971,7 @@ class App:
         wall = time.time()
         try:
             tmux = self._tmux_client()
-            live = running_agent_panes(tmux)
+            live = running_agent_panes(tmux) or busy_tool_panes(tmux)  # a tool panel's job keeps the desk up, an idle shell does not
             if live:
                 self._live_seen = wall
             last_input = last_input_time(tmux, wall)
@@ -1845,7 +1868,6 @@ class App:
                 return
             self._tmux_client().resize_pane(pane, "L" if key == "[" else "R", RESIZE_STEP)
             save_current_tmux_widths(self._tmux_client(), self.layout_path)
-            refit_centre_margins(self._tmux_client(), self.layout_path)
             self._pane_width = self._size()[0]
         except (TmuxError, ValueError, OSError) as exc:
             self._notify(f"resize failed: {exc}")
@@ -1904,7 +1926,6 @@ class App:
             return
         try:
             save_current_tmux_widths(self._tmux_client(), self.layout_path, meta=meta, window_w=window_w)
-            refit_centre_margins(self._tmux_client(), self.layout_path, meta=meta)
         except (TmuxError, ValueError, OSError):
             pass
 
@@ -1934,6 +1955,9 @@ class App:
             return
         if hit.kind == "settings":
             self._open_settings()
+            return
+        if hit.kind == "terminal":
+            self._toggle_terminal()
             return
         if state.dropdown_open:
             if hit.kind == "dropdown":

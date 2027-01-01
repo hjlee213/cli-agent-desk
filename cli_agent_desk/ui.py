@@ -94,8 +94,10 @@ BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (termin
 BOTTOM_WIDE_COLS = 100  # the bottom pane shows token counts from this many columns; narrower, it leaves them out
 BOTTOM_ONE_ROW_COLS = 160  # from this many columns the conversation and every quota fit one row
 BOTTOM_PILL = "[▼]"  # collapses the bottom pane (F3): the context column's pill points right, this one points down
-SETTINGS_PILL = "[Set]"  # opens the settings screen (the , key); just left of the collapse pill
-SETTINGS_MIN_WIDTH = 14  # from this many columns a header row has room for the settings pill as well as its text
+SETTINGS_PILL = "[Set]"  # opens the settings screen (the , key): on the list pane's title row, or the context pane's when the list is hidden
+TERMINAL_PILL = "[>_]"  # shows or hides the shell panel (F8): on the context pane's title row, or the list pane's when the context is hidden
+TERMINAL_OPEN_PILL = "[>_\u00d7]"  # the same button while the shell panel is shown: the same click hides it
+BUTTONS_MIN_WIDTH = (14, 28)  # the room a header row needs for one button, then for two; the first button listed is kept longest
 BOTTOM_CTX_CELLS = 5  # cells of the context bar in the bottom pane
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -166,7 +168,11 @@ class ViewState:
     layout: str = LAYOUT_COLUMNS  # LAYOUT_BOTTOM: the right pane is a full-width strip under the others (see _bottom_rows)
     accent: str = BRAND_ACCENT  # name of the chrome accent (desk.ACCENTS, or the provider's own); ``labels`` carries its colours
     mascot: bool = True  # the Right pane draws the provider mascot (columns layout only)
-    settings_button: bool = False  # the left pane's first row and the bottom pane offer the settings screen
+    settings_button: bool = False  # the settings screen is offered (a desk with a profile); where it sits: settings_home
+    terminal_button: bool = False  # the shell panel's [>_] is offered (a desk in tmux only); where it sits: terminal_home
+    terminal_open: bool = False  # the shell panel is shown now: its button reads "[>_\u00d7]" (the same click hides it)
+    settings_home: str = "left"  # pane whose title row holds [Set]: "right" while the list pane is hidden, "" while both are
+    terminal_home: str = "right"  # pane whose title row holds [>_]: "left" while the context pane is hidden, "" while both are
 
     def labels_for(self, provider: str) -> UiLabels:
         """Wording of ``provider``; the desk's own labels when it is unknown or empty."""
@@ -835,16 +841,18 @@ def _hit_panel(
     if panel == "right":
         if local_y == 0 and pane == "right" and on_pill:
             return Hit("collapse_right")
-        if local_y == 0 and pane == "right" and state.layout == LAYOUT_BOTTOM and _on_settings(state, width, local_x):
-            return Hit("settings")
+        kind = _on_button(state, "right", width, local_x) if local_y == 0 and pane == "right" else None
+        if kind:
+            return Hit(kind)
         if local_y == 0 and pane == "right" and state.layout == LAYOUT_BOTTOM and height <= 1 and _on_quota(state, width, local_x):
             return Hit("right_refresh")  # the one-row strip: its quota part refreshes, as the quota row of the two-row strip does
         return Hit("right_refresh") if local_y == 1 else Hit("right")
     if local_y == 0:
         if pane == "left" and on_pill:
             return Hit("collapse_left")
-        if pane == "left" and _on_settings(state, width, local_x):
-            return Hit("settings")
+        kind = _on_button(state, "left", width, local_x) if pane == "left" else None
+        if kind:
+            return Hit(kind)
         return Hit("list_header")
     plan, _offset = _header_plan(state, height)
     if local_y < len(plan):
@@ -1084,8 +1092,8 @@ def _left_panel(state: ViewState, width: int, height: int, now: datetime, collap
     accent = state.labels.accent_sgr
     title_segs = [(state.bin_name, BOLD)]
     if collapse_pill:
-        settings = _join_codes(BOLD, accent) if state.settings_button else None
-        title: Row = _header_with_pill(title_segs, width, "[«]", _join_codes(BOLD, accent), settings_codes=settings)
+        title: Row = _header_with_pill(title_segs, width, "[«]", _join_codes(BOLD, accent),
+                                       buttons=_header_buttons(state, "left", _join_codes(BOLD, accent)))
     else:
         title = (title_segs, "")
     names = workspace_names(state)
@@ -1363,7 +1371,8 @@ def _right_panel(
     accent = labels.accent_sgr
     rule_codes = accent if state.focus == "right" else DIM
     title: Row = (
-        _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, accent))
+        _header_with_pill([("Context Monitor", BOLD)], width, "[»]", _join_codes(BOLD, accent),
+                          buttons=_header_buttons(state, "right", _join_codes(BOLD, accent)))
         if collapse_pill
         else _text("Context Monitor", BOLD)
     )
@@ -1524,7 +1533,6 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
     Parts that do not fit are dropped from the end, so a narrow strip keeps the first ones. The collapse pill sits at
     the right end of the first row.
     """
-    settings = _join_codes(BOLD, state.labels.accent_sgr) if state.settings_button else None
     budget = width - _header_reserve(state, width)
     names = state.desk_providers or ((state.new_provider,) if state.new_provider else ())
     core, detail = _bottom_conversation(state, now)
@@ -1543,7 +1551,8 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
         rows = [_strip_row(state, now, width)[0]]
     else:
         rows = [_join_fit(core + detail, budget), _join_fit(_quota_parts(state, names, now, width, sep), width, sep=sep)]
-    first = _header_with_pill(rows[0], width, BOTTOM_PILL, _join_codes(BOLD, state.labels.accent_sgr), settings_codes=settings)
+    codes = _join_codes(BOLD, state.labels.accent_sgr)
+    first = _header_with_pill(rows[0], width, BOTTOM_PILL, codes, buttons=_header_buttons(state, "right", codes))
     return [first] + [(segs, "") for segs in rows[1:]]
 
 
@@ -1584,11 +1593,11 @@ def _on_quota(state: ViewState, width: int, x: int) -> bool:
 
 
 def _header_reserve(state: ViewState, width: int) -> int:
-    """Columns the pills take at the right end of a pane's first row (0 when the width has no room for pills)."""
+    """Columns the buttons and the pill take at the right end of the context pane's first row (0 when there is no room)."""
     if not _pill_fits(width):
         return 0
-    settings = _settings_span(width) is not None and state.settings_button
-    return PILL_WIDTH + (display_width(SETTINGS_PILL) if settings else 0)
+    kept = _button_spans(width, [(kind, label) for kind, label, _codes in _header_buttons(state, "right", "")])
+    return PILL_WIDTH + sum(display_width(label) for _kind, label, _start, _end in kept)
 
 
 # --------------------------------------------------------------------------
@@ -1606,31 +1615,75 @@ def _pill_fits(width: int) -> bool:
     return width >= PILL_WIDTH + 3
 
 
-def _settings_span(width: int) -> tuple[int, int] | None:
-    """Columns of the settings pill on a header row ``width`` wide: just left of the collapse pill. None when it does not fit."""
-    if width < SETTINGS_MIN_WIDTH:
-        return None
+def _button_spans(width: int, kinds: list[tuple[str, str]]) -> list[tuple[str, str, int, int]]:
+    """(kind, label, start, end) of the header buttons a row ``width`` wide keeps, placed left of the collapse pill.
+
+    ``kinds`` lists (kind, label) by priority: the first sits next to the collapse pill and is kept longest. A row too
+    narrow for all of them drops the last ones first, so the [>_] button goes before [Set].
+    """
+    if not _pill_fits(width):
+        return []
+    kept = 0
+    for count in range(1, min(len(kinds), len(BUTTONS_MIN_WIDTH)) + 1):
+        if width >= BUTTONS_MIN_WIDTH[count - 1]:
+            kept = count
+    spans: list[tuple[str, str, int, int]] = []
     end = width - PILL_WIDTH
-    return end - display_width(SETTINGS_PILL), end
+    for kind, label in kinds[:kept]:
+        start = end - display_width(label)
+        spans.append((kind, label, start, end))
+        end = start
+    return spans
 
 
-def _on_settings(state: ViewState, width: int, x: int) -> bool:
-    span = _settings_span(width)
-    return state.settings_button and span is not None and span[0] <= x < span[1]
+def _header_buttons(state: ViewState, home: str, codes: str) -> list[tuple[str, str, str]]:
+    """The buttons on pane ``home``'s title row ("left" or "right"), by priority: [Set], then [>_]. Each is (kind, label, codes)."""
+    buttons: list[tuple[str, str, str]] = []
+    if state.settings_button and state.settings_home == home:
+        buttons.append(("settings", SETTINGS_PILL, codes))
+    if state.terminal_button and state.terminal_home == home:
+        buttons.append(("terminal", TERMINAL_OPEN_PILL if state.terminal_open else TERMINAL_PILL, codes))
+    return buttons
 
 
-def _header_with_pill(segs: list[Seg], width: int, pill: str, pill_codes: str, settings_codes: str | None = None) -> Row:
-    """A pane header row: its text on the left and a clickable pill flush right.
+def _on_button(state: ViewState, home: str, width: int, x: int) -> str | None:
+    """The kind of the header button of pane ``home`` under column ``x`` on a row ``width`` wide, or None."""
+    for kind, _label, start, end in _button_spans(width, [(k, label) for k, label, _codes in _header_buttons(state, home, "")]):
+        if start <= x < end:
+            return kind
+    return None
 
-    ``settings_codes`` adds the settings pill just left of ``pill`` when the width has room for it.
+
+def button_homes(left_shown: bool, right_shown: bool) -> tuple[str, str]:
+    """(settings home, terminal home): the pane whose title row holds [Set], and the one that holds [>_].
+
+    Each button is drawn once: [Set] on the list pane and [>_] on the context pane, and a hidden pane hands both to the other.
+    With both panes hidden, neither button is drawn: ("", "").
+    """
+    if left_shown:
+        return "left", "right" if right_shown else "left"
+    if right_shown:
+        return "right", "right"
+    return "", ""
+
+
+def _header_with_pill(
+    segs: list[Seg], width: int, pill: str, pill_codes: str,
+    buttons: list[tuple[str, str, str]] | None = None,
+) -> Row:
+    """A pane header row: its text on the left, the collapse pill flush right, and the buttons just left of it.
+
+    ``buttons`` are (kind, label, codes) by priority; the ones the row has no room for are left out (``_button_spans``).
     """
     if not _pill_fits(width):
         return (fit_line(segs, width), "")
-    if settings_codes is not None and _settings_span(width) is not None:
-        body = fit_line(segs, width - PILL_WIDTH - display_width(SETTINGS_PILL))
-        return (body + [(SETTINGS_PILL, settings_codes), (pill, pill_codes)], "")
-    body = fit_line(segs, width - PILL_WIDTH)
-    return (body + [(pill, pill_codes)], "")
+    listed = buttons or []
+    spans = _button_spans(width, [(kind, label) for kind, label, _codes in listed])
+    codes = {kind: button_codes for kind, _label, button_codes in listed}
+    reserve = sum(display_width(label) for _kind, label, _start, _end in spans)
+    body = fit_line(segs, width - PILL_WIDTH - reserve)
+    left = [(label, codes[kind]) for kind, label, _start, _end in reversed(spans)]
+    return (body + left + [(pill, pill_codes)], "")
 
 
 def _top_bar(state: ViewState, cols: int) -> list[Seg]:

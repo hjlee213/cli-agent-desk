@@ -95,9 +95,7 @@ class SettingsPopupTests(unittest.TestCase):
         self.addCleanup(_reap, popup)
         time.sleep(3)  # the settings process starts and switches the terminal to raw mode before it reads keys
         self.assertIsNone(popup.poll(), "the popup stays open while the settings screen runs")
-        os.write(self.master, b"j")  # down past Centre margin to Refresh (the refresh interval)
-        time.sleep(0.3)
-        os.write(self.master, b"j")
+        os.write(self.master, b"j")  # down to Refresh (the refresh interval)
         time.sleep(0.5)
         os.write(self.master, b"\r")  # 60 s -> 120 s
         time.sleep(0.8)

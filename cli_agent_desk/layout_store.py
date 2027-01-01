@@ -30,6 +30,7 @@ class SavedLayout:
     right_width: int | None = None  # tmux monitor width in columns
     left_delta: int = 0  # standalone: columns added to the default left width
     right_delta: int = 0  # standalone: columns added to the default right width
+    tool_width: int | None = None  # bottom layout: columns of the shell panel beside the centre
 
 
 def _width(value: object) -> int | None:
@@ -57,6 +58,7 @@ def read_layout(path: Path = DEFAULT_LAYOUT_PATH) -> SavedLayout:
         right_width=_width(data.get("right_width")),
         left_delta=_delta(data.get("left_delta")),
         right_delta=_delta(data.get("right_delta")),
+        tool_width=_width(data.get("tool_width")),
     )
 
 
@@ -73,6 +75,10 @@ def clear_layout(path: Path = DEFAULT_LAYOUT_PATH) -> None:
 
 def with_widths(layout: SavedLayout, left_width: int | None, right_width: int | None) -> SavedLayout:
     return replace(layout, left_width=left_width, right_width=right_width)
+
+
+def with_tool_width(layout: SavedLayout, tool_width: int | None) -> SavedLayout:
+    return replace(layout, tool_width=tool_width)
 
 
 def with_deltas(layout: SavedLayout, left_delta: int, right_delta: int) -> SavedLayout:

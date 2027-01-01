@@ -6,6 +6,9 @@
 ``desk-agy --center-runner``       the centre pane's CLI wrapper (used inside the workspace)
 ``desk-agy --once [--pane ...]``   print one frame and exit (smoke testing)
 ``desk-agy --toggle-pane T``       collapse/expand the left or right pane, or zen (run by tmux bindings)
+``desk-agy --tool-panel A``        show or hide the shell panel in the conversation's folder (toggle), or settle the layout
+                                  after its shell exited (sync); run by the F8 key and the [>_] button.
+                                  ``--tool-panel save`` keeps the widths after a border drag (bound by tmux).
 ``desk-agy --kill``                shut down the running desk-agy tmux workspace
 ``desk-agy --restart``             rebuild the running desk-agy workspace's own panes (sidebar, context, viewer),
                                   bindings and layout; agent CLIs keep running (with none running: start fresh)
@@ -70,10 +73,15 @@ from .tmux_launcher import (
     kill_workspace,
     return_to_viewer,
     running_agent_panes,
+    running_tool_panes,
     run_center_runner,
+    save_current_tmux_widths,
     stop_desk_panes,
+    sync_tool,
     tmux_available,
     toggle_pane,
+    toggle_tool_panel,
+    tool_folder,
 )
 from .migrate import CONFLICT, FOREIGN, migrate_legacy_state
 from .providers import DEFAULT_PROVIDER, Provider, get_provider, provider_names
@@ -132,6 +140,9 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                       help="run the agent CLI in the centre pane and wait for Enter when it exits")
     mode.add_argument("--toggle-pane", choices=("left", "right", "zen"),
                       help="collapse or expand a side pane, or both with zen, in the running workspace (bound to F2-F4 by tmux)")
+    mode.add_argument("--tool-panel", choices=("toggle", "sync", "save"),
+                      help="show or hide the shell panel (F8); put the layout right after its shell exited (sync); "
+                           "save the widths after a border drag (bound to the mouse drag end)")
     mode.add_argument("--kill", action="store_true",
                       help=f"shut down the running {bin_name} tmux workspace and all its panes")
     mode.add_argument("--restart", action="store_true",
@@ -221,12 +232,11 @@ def launch_tmux_workspace(
     provider = get_provider(args.provider)
     identity = provider if profile is None else profile
     tmux = tmux or Tmux(socket=args.tmux_socket, names=identity.tmux)
-    centre_margin = (read_settings(profile.config_dir).centre_margin or 0) if profile is not None else 0
     try:
         ensure_workspace(tmux, cols, rows, _pane_value(args, "interval"), args.state_file, layout_path=args.layout_file,
                          workspaces_path=args.workspaces_file, provider=provider,
                          idle_ttl=_pane_value(args, "idle_ttl"), idle_cap=_pane_value(args, "idle_cap"), profile=profile,
-                         provider_given=_given(args, "provider"), centre_margin=centre_margin)
+                         provider_given=_given(args, "provider"))
     except (TmuxError, ValueError) as exc:
         print(f"{identity.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False
@@ -310,7 +320,8 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
         role = args.shortcuts or _focused_role(profile, args.tmux_socket)
         return run_shortcuts(role)
     # Only commands that open the workspace move state; pane, toggle, kill and one-frame runs only read it.
-    if not multi and not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
+    if not multi and not (args.install_statusline or args.toggle_pane or args.tool_panel or args.kill
+                          or args.center_runner or args.pane or args.once):
         _migrate_state(provider)
 
     if args.install_statusline:
@@ -320,6 +331,21 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
     if args.toggle_pane:
         try:
             toggle_pane(Tmux(socket=args.tmux_socket, names=profile.tmux), args.toggle_pane)
+        except (TmuxError, ValueError) as exc:
+            print(f"{profile.bin_name}: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.tool_panel:
+        tmux = Tmux(socket=args.tmux_socket, names=profile.tmux)
+        folder = tool_folder(args.state_file)
+        try:
+            if args.tool_panel == "sync":
+                sync_tool(tmux)
+            elif args.tool_panel == "save":
+                save_current_tmux_widths(tmux, args.layout_file)
+            else:
+                toggle_tool_panel(tmux, folder)
         except (TmuxError, ValueError) as exc:
             print(f"{profile.bin_name}: {exc}", file=sys.stderr)
             return 1
@@ -353,8 +379,8 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
             return 1
         tmux = Tmux(socket=args.tmux_socket, names=profile.tmux)
         try:
-            agents = running_agent_panes(tmux) if tmux.has_session() else []
-            if agents:  # the agent CLIs keep running; the launch below rebuilds only the desk's own panes
+            agents = (running_agent_panes(tmux) + running_tool_panes(tmux)) if tmux.has_session() else []
+            if agents:  # the agent CLIs and the tool panels keep running; the launch below rebuilds only the desk's own panes
                 stop_desk_panes(tmux)
                 print(f"{profile.bin_name}: kept {len(agents)} running agent pane(s); rebuilding the desk panes")
             else:

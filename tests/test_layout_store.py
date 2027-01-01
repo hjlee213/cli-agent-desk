@@ -88,10 +88,10 @@ class LayoutFileTests(unittest.TestCase):
         self.assertEqual(loaded, SavedLayout(left_width=36, right_width=30))
         write_layout(loaded, self.path)
         self.assertEqual(set(json.loads(self.path.read_text(encoding="utf-8"))),
-                         {"left_width", "right_width", "left_delta", "right_delta"})
+                         {"left_width", "right_width", "left_delta", "right_delta", "tool_width"})
 
     def test_round_trip_keeps_every_field(self) -> None:
-        original = SavedLayout(left_width=36, right_width=30, left_delta=3, right_delta=-3)
+        original = SavedLayout(left_width=36, right_width=30, left_delta=3, right_delta=-3, tool_width=44)
         write_layout(original, self.path)
         self.assertEqual(read_layout(self.path), original)
 
