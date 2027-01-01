@@ -46,6 +46,15 @@ def session_options(prefix: str = "desk_cli") -> dict[str, str]:
             f"@{prefix}_left_w": "36", f"@{prefix}_right_w": "36"}
 
 
+def setUpModule() -> None:
+    """Caches (the claude index among them) go to a temporary directory, never the user's ~/.cache."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    env = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp.name, "XDG_CONFIG_HOME": tmp.name})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
 class ViewerFakeTmux:
     """A small model of the desk's tmux: panes with their options and window, session options, and the commands the
     viewer code runs. ``argv`` is split on ``;`` so chained commands take effect in order."""
