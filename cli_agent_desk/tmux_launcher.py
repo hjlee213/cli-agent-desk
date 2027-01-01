@@ -794,6 +794,8 @@ def create_workspace(
         _configure_copy_mode(tmux)
         _configure_scrollbars(tmux)
         tmux.run("select-pane", "-t", center)
+        if window_only:  # the session's current window is still an agent's, and attach would show only that
+            tmux.run("select-window", "-t", center)
     except BaseException:
         # A half-built session would be attached to on the next launch, so remove it before failing.
         # Into an existing session only the new window goes: that session holds agents that must keep running.

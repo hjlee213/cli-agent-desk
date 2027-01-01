@@ -327,6 +327,18 @@ class DeskRestartTests(unittest.TestCase):
         self.assertNotEqual(self.meta().left, left)
         self.assertIn(self.meta().left, self.pane_pids())
 
+    def test_restart_from_a_viewer_desk_shows_the_new_desk_not_a_parked_agent(self) -> None:
+        self.stand_in_panes()
+        self.build(viewer=True)
+        agent = self.park_agent("parked-a")
+        self.tmux.run("select-window", "-t", agent)
+
+        self.assertEqual(self.restart(), 0)
+
+        current = self.tmux.run("display-message", "-p", "-t", self.tmux.names.session, "#{window_id}")
+        self.assertEqual(current, self.meta().window)
+        self.assertIn(agent, self.pane_pids())
+
     def test_restart_refuses_a_main_window_with_two_centres_before_killing_anything(self) -> None:
         self.stand_in_panes()
         self.build()
