@@ -426,5 +426,59 @@ class TermuxEnvTests(unittest.TestCase):
         )
 
 
+
+def _day(day: int) -> datetime:
+    return datetime(2026, 1, day, tzinfo=timezone.utc)
+
+
+class WorkspaceOrderTests(unittest.TestCase):
+    """``discover_workspaces(order=...)``: ALL stays first, hidden folders stay out, and only the given lists are read."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.project = Path(self.tmp.name)
+        (self.project / "zeta").mkdir()
+        (self.project / "Alpha").mkdir()
+        self.alpha, self.zeta = str(self.project / "Alpha"), str(self.project / "zeta")
+        # Newest activity first, as the conversation list gives them: /w/a (day 9), /w/b (7), /w/c (4); /w/a also on day 2.
+        self.convs = [
+            data.ConversationSummary("1", "t", "", 0, _day(9), "/w/a", "", "", ""),
+            data.ConversationSummary("2", "t", "", 0, _day(7), "/w/b", "", "", ""),
+            data.ConversationSummary("3", "t", "", 0, _day(4), "/w/c", "", "", ""),
+            data.ConversationSummary("4", "t", "", 0, _day(2), "/w/a", "", "", ""),
+        ]
+
+    def test_recent_keeps_the_default_order(self) -> None:
+        expected = [ALL_WORKSPACES, "/w/a", "/w/b", "/w/c", self.alpha, self.zeta]
+        self.assertEqual(discover_workspaces(self.convs, project_root=self.project), expected)
+        self.assertEqual(discover_workspaces(self.convs, project_root=self.project, order="recent"), expected)
+        self.assertEqual(discover_workspaces(self.convs, project_root=self.project, order="bogus"), expected)
+
+    def test_name_sorts_the_shown_names_case_insensitively(self) -> None:
+        convs = [data.ConversationSummary("1", "t", "", 0, _day(1), path, "", "", "") for path in ("/w/beta", "/w/Gamma")]
+        result = discover_workspaces(convs, project_root=self.project, order="name")
+        self.assertEqual(result, [ALL_WORKSPACES, self.alpha, "/w/beta", "/w/Gamma", self.zeta])
+
+    def test_name_sorts_a_disambiguated_name_by_what_is_shown(self) -> None:
+        convs = [data.ConversationSummary("1", "t", "", 0, _day(1), path, "", "", "") for path in ("/b/App", "/a/app")]
+        result = discover_workspaces(convs, project_root=Path(self.tmp.name) / "none", order="name")
+        self.assertEqual(result, [ALL_WORKSPACES, "/a/app", "/b/App"])  # shown as "app (a)" and "App (b)"
+
+    def test_created_is_the_earliest_conversation_newest_first_and_undated_folders_last(self) -> None:
+        added = ["/x/first", "/x/second"]
+        result = discover_workspaces(self.convs, project_root=self.project, added=added, order="created")
+        # By earliest known conversation, newest first: /w/b (day 7), /w/c (4), /w/a (2); then the added folders, newest added first
+        self.assertEqual(result, [ALL_WORKSPACES, "/w/b", "/w/c", "/w/a", "/x/second", "/x/first", self.alpha, self.zeta])
+
+    def test_hidden_folders_stay_out_of_every_order(self) -> None:
+        for order in ("recent", "name", "created"):
+            with self.subTest(order=order):
+                result = discover_workspaces(self.convs, project_root=self.project, hidden=["/w/b", self.zeta], order=order)
+                self.assertNotIn("/w/b", result)
+                self.assertNotIn(self.zeta, result)
+                self.assertEqual(result[0], ALL_WORKSPACES)
+
+
 if __name__ == "__main__":
     unittest.main()

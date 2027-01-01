@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .app import ENTER_SCREEN, LEAVE_SCREEN, REFRESH_SECONDS, SETTINGS_POPUP_SIZE
+from .data import WORKSPACE_SORTS
 from .desk import (
     ACCENTS,
     BRAND_ACCENT,
@@ -48,6 +49,7 @@ ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, s
     ("idle_ttl", "Idle reclaim"),
     ("idle_cap", "Idle cap"),
     ("pin_lifetime", "Pin lifetime"),
+    ("workspace_sort", "Workspace sort"),
 )
 LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
@@ -73,6 +75,7 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
         "idle_ttl": IDLE_TTL_MINUTES if saved.idle_ttl is None else saved.idle_ttl,
         "idle_cap": IDLE_CAP if saved.idle_cap is None else saved.idle_cap,
         "pin_lifetime": saved.pin_lifetime or PIN_LIFETIME_ALWAYS,
+        "workspace_sort": saved.workspace_sort or WORKSPACE_SORTS[0],
     }
 
 
@@ -86,6 +89,7 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
         "idle_ttl": IDLE_TTLS,
         "idle_cap": IDLE_CAPS,
         "pin_lifetime": (PIN_LIFETIME_ALWAYS, PIN_LIFETIME_RUNNING),
+        "workspace_sort": WORKSPACE_SORTS,
     }[key]
 
 
@@ -177,7 +181,7 @@ def screen_rows(screen: SettingsScreen) -> list[Row]:
     for index, (key, label) in enumerate(screen.items()):
         value = values[key]
         codes = accent_colours(str(value), screen.labels())[0] if key == "accent" else ""  # the name is drawn in its own colour
-        segs = [(f"{label:<13}", ""), (value_text(key, value), codes)]
+        segs = [(f"{label:<15}", ""), (value_text(key, value), codes)]
         note = _note(key, values)
         if note:
             segs.append((f"  {note}", DIM))

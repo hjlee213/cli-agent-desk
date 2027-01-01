@@ -87,15 +87,20 @@ def workspace_labels(paths: Iterable[str]) -> dict[str, str]:
     return labels
 
 
+WORKSPACE_SORTS = ("recent", "name", "created")  # the selector's order, see ``discover_workspaces``
+
+
 def discover_workspaces(
     conversations: list[ConversationSummary],
     project_root: Path = PROJECT_ROOT,
     added: Sequence[str] = (),
     hidden: Collection[str] = (),
+    order: str = "recent",
 ) -> list[str]:
     """Return ``ALL`` first, then unique workspaces by recency, then user-added folders, then ~/Project subdirectories.
 
-    Paths in ``hidden`` are left out of every group; ``ALL`` itself is never hidden.
+    Paths in ``hidden`` are left out of every group; ``ALL`` itself is never hidden. ``order`` (WORKSPACE_SORTS) re-sorts
+    the folders after ``ALL``: "name" by shown name, "created" by the earliest known conversation, newest first.
     """
     hidden_set = {path for path in hidden if path and path != ALL_WORKSPACES}
     result = [ALL_WORKSPACES]
@@ -118,7 +123,33 @@ def discover_workspaces(
                 consider(str(child))
     except OSError:
         pass
-    return result
+    return _sort_workspaces(result, conversations, added, hidden, order)
+
+
+def _sort_workspaces(listed: list[str], conversations: list[ConversationSummary], added: Sequence[str],
+                     hidden: Collection[str], order: str) -> list[str]:
+    """``listed`` (ALL first) in ``order``. "recent", and any unknown order, keep the list as it is.
+
+    "created" has no creation time to go on, so a folder's time is its earliest conversation's last activity. Folders
+    with no conversation come last: user-added ones newest first, then the rest as listed.
+    """
+    paths = listed[1:]
+    if order == "name":
+        labels = workspace_labels([*paths, *hidden])
+        paths.sort(key=lambda path: (labels[path].casefold(), path))
+    elif order == "created":
+        earliest: dict[str, datetime] = {}
+        for conv in conversations:
+            when = conv.last_modified_time
+            if when is not None and (conv.workspace_path not in earliest or when < earliest[conv.workspace_path]):
+                earliest[conv.workspace_path] = when
+        dated = sorted((path for path in paths if path in earliest), key=lambda path: earliest[path], reverse=True)
+        undated = [path for path in paths if path not in earliest]
+        added_set = set(added)
+        newest_added = [path for path in dict.fromkeys(reversed(added)) if path in undated]
+        rest = [path for path in undated if path not in added_set]
+        paths = dated + newest_added + rest
+    return listed[:1] + paths
 
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)

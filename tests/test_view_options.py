@@ -3,6 +3,7 @@ workspace labels. Config files live in a temporary directory, so nothing touches
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import pty
@@ -20,10 +21,11 @@ from cli_agent_desk import app as app_mod  # noqa: E402
 from cli_agent_desk import desk as desk_mod  # noqa: E402
 from cli_agent_desk import ui as ui_mod  # noqa: E402
 from cli_agent_desk.app import App  # noqa: E402
-from cli_agent_desk.data import ALL_WORKSPACES, workspace_labels  # noqa: E402
+from cli_agent_desk.data import ALL_WORKSPACES, discover_workspaces, workspace_labels  # noqa: E402
 from cli_agent_desk.keys import MouseEvent  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
 from cli_agent_desk.ui import BUTTON_ROW, AGENTS_ROW, Hit, ViewState, compute_geometry, hit_test, render_pane, render_screen, selected_providers, strip_ansi  # noqa: E402
+from cli_agent_desk.ui import scroll_thumb, display_width  # noqa: E402
 from helpers import conv, skip_state_migration  # noqa: E402
 
 setUpModule = skip_state_migration
@@ -142,7 +144,7 @@ class FullPathRenderTests(unittest.TestCase):
     def test_a_long_path_keeps_its_end_and_loses_its_front(self) -> None:
         state = multi_state(workspaces=[ALL_WORKSPACES, "/home/u/Project/long-folder-name"], show_full_path=True,
                             dropdown_open=True)
-        plain = strip_ansi(render_pane("left", state, 24, 14))
+        plain = strip_ansi(render_pane("left", state, 24, 16))  # the search row takes a row of the box
         self.assertIn("…", plain)  # the front is cut ...
         self.assertIn("folder-name", plain)  # ... and the end stays
 
@@ -156,10 +158,11 @@ class FullPathRenderTests(unittest.TestCase):
         render_pane("left", state, 32, 30)
         self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 1, pane="left").kind, "dropdown_edge")  # top border
         self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 2, pane="left"), Hit("dropdown", 0))  # full-path toggle
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 3, pane="left"), Hit("dropdown", 1))  # ALL, one row
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left"), Hit("dropdown", 2))  # one: name
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 5, pane="left"), Hit("dropdown", 2))  # one: path
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left"), Hit("dropdown", 3))  # two: name
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 3, pane="left"), Hit("dropdown_search"))  # the search row
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left"), Hit("dropdown", 1))  # ALL, one row
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 5, pane="left"), Hit("dropdown", 2))  # one: name
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left"), Hit("dropdown", 2))  # one: path
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 7, pane="left"), Hit("dropdown", 3))  # two: name
 
     def test_the_hidden_submenu_follows_the_option(self) -> None:
         state = multi_state(workspaces=[ALL_WORKSPACES], hidden_workspaces=("/w/old",), show_full_path=True,
@@ -294,10 +297,11 @@ class InlineSelectorRenderTests(unittest.TestCase):
         self.assertIn("Workspace:", lines[1])
         self.assertIn("┌", lines[2])
         self.assertIn("[ ] Show full path", lines[3])  # the toggle is the first row of the box
-        self.assertIn("└", lines[8])
-        self.assertIn("Agents:", lines[9])
-        self.assertIn("─", lines[10])  # the rule
-        self.assertIn("New Conversation", lines[11])
+        self.assertIn("/ Search", lines[4])  # the search row sits under the toggle, above the workspaces
+        self.assertIn("└", lines[9])
+        self.assertIn("Agents:", lines[10])
+        self.assertIn("─", lines[11])  # the rule
+        self.assertIn("New Conversation", lines[12])
 
     def test_the_agents_box_hangs_from_the_agents_row_and_the_list_goes_on_below(self) -> None:
         lines = self.lines(multi_state(dropdown_open=True, dropdown_mode="agents", provider_filter=("claude",)), 30)
@@ -472,6 +476,246 @@ class WorkspaceLabelAppTests(unittest.TestCase):
         app.state = ViewState(workspaces=[ALL_WORKSPACES, "/a/app", "/b/app"])
         self.assertEqual(app._label("/a/app"), "app (a)")
         self.assertEqual(app._label("/z/other"), "other")
+
+
+
+def _day(day: int) -> datetime:
+    return datetime(2026, 1, day, tzinfo=timezone.utc)
+
+
+class WorkspaceSearchTests(unittest.TestCase):
+    """The workspace box's search row of a real App: ``/`` or a click types, the list filters live, Enter picks, Esc clears then closes."""
+
+    PATHS = [ALL_WORKSPACES, "/home/u/Project/alpha", "/home/u/Project/Beta-tools", "/srv/work/app",
+             "/home/u/play/app", "/home/u/한글폴더"]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.profile = replace(desk_mod.desk_cli_profile(default="claude", which=which_all), config_dir=Path(self.tmp.name))
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        self.app = App(interval=15.0, fd=slave, profile=self.profile)
+        self.app.state = multi_state(conversations=[], workspaces=list(self.PATHS))
+        self.app.state.provider_filter = ()
+        size = mock.patch.object(App, "_size", return_value=(COLS, ROWS))
+        size.start()
+        self.addCleanup(size.stop)
+
+    def keys(self, *keys: str) -> None:
+        for key in keys:
+            self.app._handle_key(key)
+
+    def names(self) -> list[str]:
+        return [entry.value for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
+
+    def lines(self) -> list[str]:
+        return strip_ansi(render_pane("left", self.app.state, 32, 30)).split("\n")
+
+    def test_slash_types_and_filters_the_list_by_name_and_by_path(self) -> None:
+        self.keys("w", "/")
+        self.keys(*"BETA")  # case-insensitive
+        self.assertEqual(self.names(), ["/home/u/Project/Beta-tools"])
+        self.keys("\x7f", "\x7f", "\x7f", "\x7f")
+        self.keys(*"srv/")  # the full path counts too
+        self.assertEqual(self.names(), ["/srv/work/app"])
+
+    def test_the_all_entry_is_listed_only_while_the_search_is_empty(self) -> None:
+        self.keys("w", "/", "a")
+        self.assertNotIn(ALL_WORKSPACES, self.names())
+        self.keys("\x7f")
+        self.assertEqual(self.names()[0], ALL_WORKSPACES)
+
+    def test_the_search_row_shows_the_text_with_a_cursor_while_typing(self) -> None:
+        self.keys("w", "/", *"pr")
+        self.assertIn("/ pr_", self.lines()[4])  # the search row: under the Show full path row (3)
+        self.assertIn("Show full path", self.lines()[3])
+
+    def test_labels_keep_their_disambiguation_while_the_list_is_filtered(self) -> None:
+        self.keys("w", "/", *"play")
+        labels = [entry.label for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
+        self.assertEqual(labels, ["app (play)"])
+        self.keys("\x7f", "\x7f", "\x7f", "\x7f", *"app")
+        labels = [entry.label for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
+        self.assertEqual(labels, ["app (work)", "app (play)"])  # not plain "app"
+
+    def test_a_search_with_no_match_shows_a_line_and_keeps_the_add_row(self) -> None:
+        self.keys("w", "/", *"zzz")
+        self.assertEqual(self.names(), [])
+        self.assertIn("no match", self.lines()[5])
+        self.assertIn("+ Add workspace", "\n".join(self.lines()))
+        self.keys("\r")  # nothing to pick
+        self.assertTrue(self.app.state.dropdown_open)
+
+    def test_enter_picks_the_highlighted_match_and_closes_the_box_and_resets_the_search(self) -> None:
+        self.keys("w", "/", *"beta", "\r")
+        self.assertEqual(self.app.state.workspace, "/home/u/Project/Beta-tools")
+        self.assertFalse(self.app.state.dropdown_open)
+        self.assertEqual((self.app.state.workspace_query, self.app.state.workspace_search), ("", False))
+
+    def test_the_arrows_move_the_highlight_through_the_matches_while_typing(self) -> None:
+        self.keys("w", "/", "a")  # several matches
+        first = self.names()
+        self.keys("down", "\r")
+        self.assertEqual(self.app.state.workspace, first[1])
+
+    def test_esc_clears_the_text_first_and_a_second_esc_closes_the_box(self) -> None:
+        self.keys("w", "/", *"beta", "esc")
+        self.assertEqual(self.app.state.workspace_query, "")
+        self.assertFalse(self.app.state.workspace_search)  # the keys are the box's again: h, d, a act on the highlight
+        self.assertTrue(self.app.state.dropdown_open)
+        self.keys("esc")
+        self.assertFalse(self.app.state.dropdown_open)
+
+    def test_closing_the_box_resets_the_search(self) -> None:
+        self.keys("w", "/", *"beta", "esc", "esc", "w")
+        self.assertEqual((self.app.state.workspace_query, self.app.state.workspace_search), ("", False))
+        self.assertEqual(self.names(), self.PATHS)  # every workspace, the ALL entry too
+
+    def test_a_click_on_the_search_row_starts_typing(self) -> None:
+        self.keys("w")
+        render_pane("left", self.app.state, 32, 30)
+        body_h = compute_geometry(self.app.state, 32, 30, pane="left").body_h
+        row = ui_mod._header_plan(self.app.state, body_h)[0].index(("search", -1))
+        self.app._handle_mouse(MouseEvent(0, 3, 2 + row, True))  # the terminal counts from 1, the body starts on row 1
+        self.assertTrue(self.app.state.workspace_search)
+        self.keys("x")
+        self.assertEqual(self.app.state.workspace_query, "x")
+
+    def test_korean_text_filters_like_the_conversation_filter(self) -> None:
+        self.keys("w", "/", "한", "글")
+        self.assertEqual(self.names(), ["/home/u/한글폴더"])
+
+    def test_the_search_row_stays_put_while_the_workspaces_scroll(self) -> None:
+        self.app.state.workspaces = [ALL_WORKSPACES] + [f"/w/proj{n:02d}" for n in range(30)]
+        self.keys("w")
+        before = self.lines()
+        self.app.state.dropdown_cursor = len(ui_mod.dropdown_entries(self.app.state)) - 1
+        after = self.lines()
+        self.assertIn("Search", before[4])
+        self.assertIn("Search", after[4])  # the same row
+        self.assertIn("proj29", "\n".join(after))  # the list scrolled to the last workspace
+        self.assertNotIn("proj29", "\n".join(before))
+
+
+class WorkspaceScrollbarTests(unittest.TestCase):
+    """The selector's scrollbar: a column at the box's right edge on its scrolling rows, drawn only while the rows overflow."""
+
+    BAR = ("█", "░")
+
+    def state(self, **overrides) -> ViewState:
+        base = dict(workspaces=[ALL_WORKSPACES] + [f"/w/proj{n:02d}" for n in range(30)], dropdown_open=True, dropdown_mode="list")
+        base.update(overrides)
+        return multi_state(**base)
+
+    def lines(self, state: ViewState, rows: int = 30) -> list[str]:
+        return strip_ansi(render_pane("left", state, 32, rows)).split("\n")
+
+    def bar_rows(self, lines: list[str]) -> list[int]:
+        return [y for y, line in enumerate(lines) if line.endswith(self.BAR)]
+
+    def thumb_rows(self, lines: list[str]) -> list[int]:
+        return [y for y, line in enumerate(lines) if line.endswith("█")]
+
+    def test_the_bar_is_drawn_only_while_the_entries_overflow(self) -> None:
+        self.assertEqual(self.bar_rows(self.lines(multi_state(dropdown_open=True, dropdown_mode="list"))), [])
+        self.assertTrue(self.bar_rows(self.lines(self.state())))
+
+    def test_the_bar_sits_in_the_right_edge_and_every_line_keeps_the_pane_width(self) -> None:
+        lines = self.lines(self.state())
+        top = lines.index(next(line for line in lines if line.startswith("┌")))
+        bottom = lines.index(next(line for line in lines if line.startswith("└")))
+        for y in range(top, bottom + 1):
+            self.assertEqual(display_width(lines[y]), 32, lines[y])
+        self.assertTrue(all(lines[y][-1:] in self.BAR for y in range(top + 3, bottom)))  # every scrolling row has its bar cell
+        self.assertTrue(lines[top + 1].endswith("│"))  # the Show full path row keeps its border
+
+    def test_the_thumb_follows_the_cursor_to_the_top_and_the_bottom(self) -> None:
+        state = self.state()
+        state.dropdown_cursor = 1  # the first workspace
+        top = self.thumb_rows(self.lines(state))
+        state.dropdown_cursor = len(ui_mod.dropdown_entries(state)) - 1  # the last one
+        bottom = self.thumb_rows(self.lines(state))
+        self.assertTrue(top and bottom)
+        self.assertLess(top[0], bottom[0])  # the thumb moved down the track
+        self.assertEqual(bottom[-1], self.bar_rows(self.lines(state))[-1])  # and reached the window's last row
+        self.assertEqual(len(top), len(bottom))  # the same size at either end
+
+    def test_the_thumb_is_placed_by_the_share_of_rows_that_are_shown(self) -> None:
+        self.assertEqual(scroll_thumb(10, 0, 4), (0, 2))
+        self.assertEqual(scroll_thumb(10, 3, 4), (1, 2))
+        self.assertEqual(scroll_thumb(10, 6, 4), (2, 2))
+        self.assertIsNone(scroll_thumb(4, 0, 4))
+        self.assertIsNone(scroll_thumb(3, 0, 4))
+
+    def test_a_wide_name_in_a_scrolling_box_keeps_the_bar_in_the_last_column(self) -> None:
+        wide = self.state(workspaces=[ALL_WORKSPACES] + [f"/w/{'한글' * 12}{n:02d}" for n in range(12)], show_full_path=True)
+        lines = self.lines(wide)
+        for y in self.bar_rows(lines):
+            self.assertEqual(display_width(lines[y]), 32, lines[y])
+
+    def test_clicks_on_a_scrolled_box_hit_the_rows_they_are_drawn_on(self) -> None:
+        state = self.state(show_full_path=True)
+        state.dropdown_cursor = len(ui_mod.dropdown_entries(state)) - 1
+        lines = self.lines(state)
+        body_h = compute_geometry(state, 32, 30, pane="left").body_h
+        plan, _offset = ui_mod._header_plan(state, body_h)
+        entries = ui_mod.dropdown_entries(state)
+        for y, (kind, index) in enumerate(plan[:body_h]):
+            self.assertEqual(hit_test(state, 32, 30, 2, y, pane="left"), ui_mod._plan_hit((kind, index)))
+            if kind == "entry":
+                self.assertIn(entries[index].label, lines[y])
+
+
+
+class WorkspaceSortAppTests(unittest.TestCase):
+    """The workspace order saved in config.json: read at start, and applied to a running desk without a restart."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = Path(self.tmp.name) / "config"
+        self.config.mkdir()
+        self.projects = Path(self.tmp.name) / "projects"  # empty: only the conversations' folders are listed
+        self.projects.mkdir()
+        self.profile = replace(desk_mod.desk_cli_profile(default="claude", which=which_all), config_dir=self.config)
+        discover = mock.patch.object(app_mod, "discover_workspaces",
+                                     side_effect=functools.partial(discover_workspaces, project_root=self.projects))
+        discover.start()
+        self.addCleanup(discover.stop)
+
+    def make_app(self) -> App:
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        return App(interval=15.0, fd=slave, profile=self.profile)
+
+    def save(self, changes: dict) -> None:
+        (self.config / desk_mod.CONFIG_FILE).write_text(json.dumps(changes), encoding="utf-8")
+
+    def test_the_saved_order_is_read_at_start(self) -> None:
+        self.save({"workspace_sort": "name"})
+        self.assertEqual(self.make_app().state.workspace_sort, "name")
+        self.assertEqual(self.make_app().state.workspace_sort, "name")
+
+    def test_a_changed_order_re_sorts_the_running_list_and_keeps_the_workspace(self) -> None:
+        app = self.make_app()
+        app.state.conversations = [conv("c1", "/w/zeta", last_modified_time=_day(9)),
+                                   conv("c2", "/w/alpha", last_modified_time=_day(2))]
+        app.state.workspaces = discover_workspaces(app.state.conversations, project_root=self.projects)
+        app.state.workspace_index = app.state.workspaces.index("/w/alpha")
+        self.assertEqual(app.state.workspaces, [ALL_WORKSPACES, "/w/zeta", "/w/alpha"])  # recent, the default
+        self.save({"workspace_sort": "name"})
+        app._settings_mtime = -2  # the file's mtime may not have moved in this test: read it again
+        app._sync_settings()
+        self.assertEqual(app.state.workspaces, [ALL_WORKSPACES, "/w/alpha", "/w/zeta"])
+        self.assertEqual(app.state.workspace, "/w/alpha")  # still the active workspace
+        self.save({"workspace_sort": "created"})
+        app._settings_mtime = -2
+        app._sync_settings()
+        self.assertEqual(app.state.workspaces, [ALL_WORKSPACES, "/w/zeta", "/w/alpha"])
+        self.assertEqual(app.state.workspace, "/w/alpha")
 
 
 if __name__ == "__main__":

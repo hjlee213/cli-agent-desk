@@ -188,7 +188,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
         wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 14)).split("\n")
-        self.assertEqual(len(wide), 11)  # eight rows, a blank, the keys and the message
+        self.assertEqual(len(wide), 12)  # nine rows, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
         self.assertIn("120 s", wide[1])
         self.assertIn("■ red", wide[3])
@@ -197,7 +197,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 11)).split("\n")
         self.assertEqual(len(narrow), 11)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[9])
+        self.assertIn("Esc Close", narrow[10])  # the nine rows and the blank line come first
 
     def test_the_pin_lifetime_row_toggles_between_always_and_while_running_and_is_saved(self) -> None:
         self.item("pin_lifetime")
@@ -213,6 +213,22 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.save({"pin_lifetime": "forever"})
         self.assertIsNone(desk_mod.read_settings(self.config_dir).pin_lifetime)
         self.assertEqual(self.screen.values()["pin_lifetime"], "always")
+
+    def test_the_workspace_sort_row_cycles_recent_name_created_and_is_saved(self) -> None:
+        self.item("workspace_sort")
+        self.assertEqual(self.screen.values()["workspace_sort"], "recent")  # the default: nothing saved yet
+        self.screen.change(1)
+        self.assertEqual(self.saved(), {"workspace_sort": "name"})
+        self.assertEqual(self.screen.message, "Workspace sort: saved")
+        self.screen.change(1)
+        self.assertEqual(self.saved(), {"workspace_sort": "created"})
+        self.screen.change(1)
+        self.assertEqual(self.saved(), {"workspace_sort": "recent"})
+
+    def test_a_workspace_sort_value_that_is_not_known_reads_as_recent(self) -> None:
+        self.save({"workspace_sort": "size"})
+        self.assertIsNone(desk_mod.read_settings(self.config_dir).workspace_sort)
+        self.assertEqual(self.screen.values()["workspace_sort"], "recent")
 
     def test_the_mascot_row_notes_that_it_is_for_columns_only(self) -> None:
         self.save({"layout": "bottom"})
@@ -409,7 +425,7 @@ class SettingsButtonTests(unittest.TestCase):
         popups = [argv for argv in calls if argv[3:4] == ["display-popup"]]
         self.assertEqual(len(popups), 2)  # the key and the click
         for argv in popups:
-            self.assertEqual(argv[4:11], ["-E", "-w", "40", "-h", "12", "-T", " Settings "])
+            self.assertEqual(argv[4:11], ["-E", "-w", "40", "-h", "14", "-T", " Settings "])
             self.assertIn("--settings", argv[11])
 
     def test_standalone_desk_cli_only_says_where_settings_open(self) -> None:

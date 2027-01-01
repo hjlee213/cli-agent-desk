@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cli_agent_desk import __main__ as cli  # noqa: E402
 from cli_agent_desk import app as app_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
+from cli_agent_desk import ui as ui_mod  # noqa: E402
 from cli_agent_desk import workspace_store as wsp  # noqa: E402
 from cli_agent_desk._storage import config_dir  # noqa: E402
 from cli_agent_desk.app import App  # noqa: E402
@@ -492,8 +493,8 @@ class DropdownHitTests(unittest.TestCase):
     def test_list_mode_add_row_is_a_dropdown_option(self) -> None:
         state = dropdown_state(workspaces=[ALL_WORKSPACES, "/w/one"])
         render_pane("left", state, 32, 30)
-        add = hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left")  # options: ALL, one, then the add row (third option)
-        self.assertEqual((add.kind, add.index), ("dropdown", 2))
+        add = hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left")  # the toggle, the search row, ALL, one, then the add row
+        self.assertEqual((add.kind, add.index), ("dropdown", 3))
 
 
 # --------------------------------------------------------------------------
@@ -574,9 +575,15 @@ class WorkspaceAppHarness(unittest.TestCase):
         return compute_geometry(self.app.state, COLS, ROWS).body_y + BUTTON_ROW
 
     def option_y(self, index: int) -> int:
-        """Screen row of dropdown row ``index`` in list or hidden mode: the top edge is one row under the button."""
+        """Screen row of dropdown row ``index`` in list or hidden mode: the top edge is one row under the button.
+
+        The list's head rows (the full-path toggle, the search row) stay above the scrolling rows, which start under them.
+        """
         self.render()
-        return self.button_y() + 2 + index - self.app.state.dropdown_offset
+        state = self.app.state
+        if state.dropdown_mode == "list" and index == 0:
+            return self.button_y() + 2  # the full-path toggle
+        return self.button_y() + 2 + len(ui_mod._box_head(state)) + index - state.dropdown_offset
 
 
 class AddWorkspaceFlowTests(WorkspaceAppHarness):

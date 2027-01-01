@@ -123,7 +123,7 @@ __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "toke
 ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 REFRESH_SECONDS = 60.0
-SETTINGS_POPUP_SIZE = (40, 12)  # columns and rows of the settings popup (see _open_settings)
+SETTINGS_POPUP_SIZE = (40, 14)  # columns and rows of the settings popup (see _open_settings): nine rows, a blank, the hint, the message, and the border
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
@@ -206,9 +206,11 @@ def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provid
     view = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, accent),
                      bin_name=bin_name, new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
                      pinning=profile is not None, layout=layout, accent=accent)
-    if profile is not None:  # the Agents filter and the full-path option saved in config.json
+    if profile is not None:  # the Agents filter, the full-path option and the workspace order saved in config.json
+        saved = read_settings(profile.config_dir)
         view.provider_filter = read_provider_filter(profile.config_dir, view.desk_providers)
-        view.show_full_path = read_settings(profile.config_dir).show_full_path is True
+        view.show_full_path = saved.show_full_path is True
+        view.workspace_sort = saved.workspace_sort or "recent"
     return view
 
 
@@ -251,9 +253,10 @@ def reload_state(state: ViewState, provider: Provider | None = None,
             state.conversations,
             added=state.added_workspaces,
             hidden=state.hidden_workspaces,
+            order=state.workspace_sort,
         )
     else:
-        state.workspaces = discover_workspaces(state.conversations)
+        state.workspaces = discover_workspaces(state.conversations, order=state.workspace_sort)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
     # Every provider's quota is kept, so the Right pane can switch providers without waiting for a refresh.
     quotas = {name: load_quota(provider=each) for name, each in desk.items()}
@@ -718,6 +721,10 @@ class App:
                 self.bridge.idle_cap = self.idle_cap  # type: ignore[union-attr]
         state.mascot = saved.mascot is not False
         state.show_full_path = saved.show_full_path is True
+        sort = saved.workspace_sort or "recent"
+        if sort != state.workspace_sort:
+            state.workspace_sort = sort
+            self._resort_workspaces()
         if state.desk_providers:
             state.provider_filter = read_provider_filter(self.profile.config_dir, state.desk_providers)
         accent = saved.accent or (BRAND_ACCENT if self.profile.single else DEFAULT_ACCENT)
@@ -1056,12 +1063,21 @@ class App:
 
     def _handle_dropdown_list_key(self, key: str) -> None:
         state = self.state
+        if key == "esc" and state.workspace_query:  # Esc clears the search text and leaves it; the next Esc closes the box
+            self._set_workspace_query("")
+            state.workspace_search = False
+            return
+        if state.workspace_search:
+            self._handle_workspace_search_key(key)
+            return
         if key in ("up", "k"):
             self._move_dropdown_cursor(-1)
         elif key in ("down", "j"):
             self._move_dropdown_cursor(1)
         elif key in ("\r", "\n"):
             self._activate_dropdown_entry(self._clamp_dropdown_cursor())
+        elif key == "/":
+            state.workspace_search = True
         elif key == "a":
             state.dropdown_mode = "add"
             state.workspace_input = ""
@@ -1076,6 +1092,34 @@ class App:
                 self._notify("no hidden workspaces")
         elif key in ("esc", "w", "W"):
             self._close_dropdown()
+
+    def _handle_workspace_search_key(self, key: str) -> None:
+        """The search text takes the keys, as the conversation filter does: arrows move, Enter picks the highlighted workspace."""
+        state = self.state
+        if key in ("up", "down"):
+            self._move_dropdown_cursor(-1 if key == "up" else 1)
+        elif key in ("\r", "\n"):
+            entry = self._highlighted()
+            if entry is not None and entry.kind == "workspace":
+                self._activate_dropdown_entry(self._clamp_dropdown_cursor())
+        elif key == "esc":  # the text is empty here (see _handle_dropdown_list_key): a second Esc closes the box
+            self._close_dropdown()
+        elif key in ("\x7f", "\x08"):
+            self._set_workspace_query(state.workspace_query[:-1])
+        elif len(key) == 1 and key.isprintable():
+            self._set_workspace_query(state.workspace_query + key)
+
+    def _set_workspace_query(self, query: str) -> None:
+        """Set the search text. The highlight goes to the first match, or back to the current workspace once the text is empty."""
+        state = self.state
+        state.workspace_query = query
+        entries = dropdown_entries(state)
+        if query.strip():
+            state.dropdown_cursor = next((i for i, entry in enumerate(entries) if entry.kind == "workspace"), 0)
+        else:
+            state.dropdown_cursor = next((i for i, entry in enumerate(entries)
+                                          if entry.kind == "workspace" and entry.value == state.workspace), 0)
+        state.dropdown_offset = 0
 
     def _handle_dropdown_add_key(self, key: str) -> None:
         state = self.state
@@ -1283,6 +1327,8 @@ class App:
         state.dropdown_open = False
         state.dropdown_mode = "list"
         state.workspace_input = ""
+        state.workspace_query = ""  # closing the box resets its search
+        state.workspace_search = False
 
     def _enter_list_mode(self) -> None:
         state = self.state
@@ -1317,7 +1363,9 @@ class App:
         elif entry.kind == "add":
             state.dropdown_mode = "add"
             state.workspace_input = ""
+            state.workspace_search = False  # the add box takes the keys, not the search text; the query still filters the list
         elif entry.kind == "hidden_menu":
+            state.workspace_search = False
             self._enter_hidden_mode()
         elif entry.kind == "back":
             self._enter_list_mode()
@@ -1371,6 +1419,14 @@ class App:
     def _current_workspace_prefs(self) -> WorkspacePrefs:
         return WorkspacePrefs(added=tuple(self.state.added_workspaces), hidden=tuple(self.state.hidden_workspaces))
 
+    def _resort_workspaces(self) -> None:
+        """Rebuild the workspace list in the current sort order; the active workspace stays selected."""
+        state = self.state
+        previous = state.workspace
+        state.workspaces = discover_workspaces(state.conversations, added=state.added_workspaces,
+                                               hidden=state.hidden_workspaces, order=state.workspace_sort)
+        state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
+
     def _commit_workspace_prefs(self, prefs: WorkspacePrefs, select: str | None = None) -> bool:
         """Save ``prefs`` and rebuild the workspace list, keeping the active workspace when it is still listed.
 
@@ -1387,7 +1443,8 @@ class App:
         previous = state.workspace
         state.added_workspaces = prefs.added
         state.hidden_workspaces = prefs.hidden
-        state.workspaces = discover_workspaces(state.conversations, added=prefs.added, hidden=prefs.hidden)
+        state.workspaces = discover_workspaces(state.conversations, added=prefs.added, hidden=prefs.hidden,
+                                               order=state.workspace_sort)
         target = select if select is not None else previous
         if target in state.workspaces:
             state.workspace_index = state.workspaces.index(target)
@@ -1802,6 +1859,9 @@ class App:
             if hit.kind == "dropdown":
                 self._activate_dropdown_entry(hit.index)
                 return
+            if hit.kind == "dropdown_search":
+                state.workspace_search = True  # a click on the search row starts typing, as ``/`` does
+                return
             if hit.kind == "dropdown_edge":
                 return  # the box's edges and the add box keep it open
             # The row that opened the box closes it; the other selector's row switches to it. Any other click closes
@@ -1880,7 +1940,7 @@ class App:
 
     def _wheel(self, kind: str, index: int, step: int) -> None:
         state = self.state
-        if state.dropdown_open and state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_edge"):
+        if state.dropdown_open and state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_search", "dropdown_edge"):
             self._move_dropdown_cursor(step)  # over the box, the wheel moves through its entries
             return
         if kind == "center":

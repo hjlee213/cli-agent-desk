@@ -198,8 +198,8 @@ class DropdownTests(Harness):
     def test_clicking_an_option_applies_the_workspace_and_closes(self) -> None:
         self.open_by_click()
         self.render()
-        # Button row is B, top edge B+1, then the rows from B+2: the full-path toggle, ALL, then "/w/one" at B+4.
-        self.click(2, self.button_y() + 4)
+        # Button row is B, top edge B+1, then the rows from B+2: the full-path toggle, the search row, ALL, then "/w/one" at B+5.
+        self.click(2, self.button_y() + 5)
         self.assertFalse(self.app.state.dropdown_open)
         self.assertEqual(self.app.state.workspace, "/w/one")
         self.assertEqual(self.app.state.selected, 0)

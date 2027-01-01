@@ -67,7 +67,8 @@ PANE_LEFT_VIEWER_KEYS = (
 )
 PANE_RIGHT_KEYS = "r or click Refresh  [ ] Widths  = Reset  m Mouse"
 SEARCH_KEYS = "Type to filter  Enter search text  Esc clear  ↑/↓ Select"
-DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
+DROPDOWN_KEYS = "↑/↓ Move  Enter Apply  / Search  a Add  d Remove  h Hide  H Hidden  Esc/w Close"
+DROPDOWN_SEARCH_KEYS = "Type to filter  ↑/↓ Move  Enter Apply  Esc Clear"
 AGENTS_KEYS = "↑/↓ Move  Enter/Space Toggle  Esc/f Close"
 DROPDOWN_ADD_KEYS = "Type path  Tab Complete  Enter Save  Esc Back"
 DROPDOWN_HIDDEN_KEYS = "↑/↓ Move  Enter/h Unhide  Esc Back  w Close"
@@ -83,7 +84,9 @@ VIEWER_HINT_ROWS = 4  # the viewer shows its key hint under the Resume bar only 
 VIEWER_EMPTY = "No conversation selected. Pick one on the left, or press n for a new one."
 BUTTON_ROW = 1  # the list panel's workspace button, under its title row; the workspace dropdown opens under it
 AGENTS_ROW = 2  # the Agents row of a multi-provider desk, under the button, when no selector is open
-BOX_MIN_ROWS = 4  # the shortest open selector box: its edges and one entry with its path line
+BOX_MIN_ROWS = 4  # the shortest open selector box: its edges and one entry with its path line, plus the fixed rows (``_box_head``)
+SCROLL_TRACK = "░"  # the scrollbar of an overflowing selector box, in its right-hand column; the thumb is the block
+SCROLL_THUMB = "█"
 ADD_BOX_ROWS = 5  # the add-path box at its full height (see _add_box_height)
 MARKER_COLS = 2  # the list marker and the space after it, at the start of a conversation's title line (the pin hit zone)
 BRAND_W = 6  # columns of the mascot: three cells, each two columns wide (terminal cells are about twice as tall)
@@ -148,6 +151,9 @@ class ViewState:
     new_provider: str = ""  # provider a New row starts a session with
     provider_filter: tuple[str, ...] = ()  # providers picked in the Agents dropdown; see ``selected_providers``
     show_full_path: bool = False  # the workspace dropdown shows each workspace's full path under its name
+    workspace_query: str = ""  # the workspace dropdown's search text: matches the shown name and the full path
+    workspace_search: bool = False  # the search text takes the keys (after ``/`` or a click on its row)
+    workspace_sort: str = "recent"  # order of the workspace list: WORKSPACE_SORTS, from config.json
     desk_providers: tuple[str, ...] = ()  # providers the desk shows, in order; empty for a single-provider desk
     quotas: dict[str, QuotaInfo | None] = field(default_factory=dict)  # quota of every provider of the desk
     quota_hints: dict[str, str] = field(default_factory=dict)  # why a provider's quota block is empty
@@ -485,10 +491,12 @@ def dropdown_entries(state: ViewState) -> list[DropdownEntry]:
     if state.dropdown_mode == "list":
         # The full-path toggle is the first row, so a click on it leaves it where it is when the rows below expand
         entries = [DropdownEntry("full_path", "", f"{'[x]' if state.show_full_path else '[ ]'} Show full path")]
-        entries += [
-            DropdownEntry("workspace", ws, "ALL workspaces" if ws == ALL_WORKSPACES else _workspace_text(names, ws))
-            for ws in state.workspaces
-        ]
+        needle = state.workspace_query.strip().casefold()  # the search filters the rows, never the labels (``names``)
+        for ws in state.workspaces:
+            label = "ALL workspaces" if ws == ALL_WORKSPACES else _workspace_text(names, ws)
+            if needle and (ws == ALL_WORKSPACES or (needle not in label.casefold() and needle not in ws.casefold())):
+                continue
+            entries.append(DropdownEntry("workspace", ws, label))
         entries.append(DropdownEntry("add", "", "+ Add workspace…"))
         if state.hidden_workspaces:
             entries.append(DropdownEntry("hidden_menu", "", f"Hidden ({len(state.hidden_workspaces)})…"))
@@ -531,6 +539,8 @@ def _footer_keys(state: ViewState, mode: str) -> str:
             return DROPDOWN_HIDDEN_KEYS
         if state.dropdown_mode == "agents":
             return AGENTS_KEYS
+        if state.workspace_search:
+            return DROPDOWN_SEARCH_KEYS
         return DROPDOWN_KEYS
     if state.search_mode:
         return SEARCH_KEYS
@@ -633,18 +643,59 @@ def _box_plan(state: ViewState, height: int, fixed: int) -> tuple[list[tuple[str
     is left beside the ``fixed`` rows (never under ``BOX_MIN_ROWS``). Rows are (kind, index): an ``entry`` or ``path``
     row carries the index of its entry, an ``add`` row its position in the add box.
     """
-    cap = max(BOX_MIN_ROWS, min(height // 2, height - fixed))
+    head = _box_head(state)
+    cap = max(BOX_MIN_ROWS + len(head), min(height // 2, height - fixed))
     if state.dropdown_mode == "add":
         return [("add", i) for i in range(_add_box_height(min(ADD_BOX_ROWS, cap)))], 0
     entries = dropdown_entries(state)
-    room = min(2 + sum(_entry_rows(state, entry) for entry in entries), cap)
+    scrolled = entries[_fixed_entries(state):]
+    room = min(2 + len(head) + sum(_entry_rows(state, entry) for entry in scrolled), cap)
     offset, shown = _dropdown_window(state, room)
-    rows: list[tuple[str, int]] = [("top", -1)]
+    rows: list[tuple[str, int]] = [("top", -1), *head]
     for index in dict.fromkeys(shown):  # an entry with two rows appears twice in ``shown``
         rows.append(("entry", index))
         if _entry_rows(state, entries[index]) == 2:
             rows.append(("path", index))
     return rows + [("bottom", -1)], offset
+
+
+def _fixed_entries(state: ViewState) -> int:
+    """Leading entries kept at the top of the box: Show full path in the workspace list, none in the other modes."""
+    return 1 if state.dropdown_mode == "list" else 0
+
+
+def _box_head(state: ViewState) -> list[tuple[str, int]]:
+    """Plan rows fixed under the top edge of the workspace box: Show full path, the search row and, when the search text
+    matches no workspace, a "no match" line. The workspace rows below them scroll; these stay where they are."""
+    if state.dropdown_mode != "list":
+        return []
+    head = [("entry", 0), ("search", -1)]
+    if state.workspace_query.strip() and not any(entry.kind == "workspace" for entry in dropdown_entries(state)):
+        head.append(("nomatch", -1))
+    return head
+
+
+def scroll_thumb(total: int, start: int, shown: int) -> tuple[int, int] | None:
+    """Thumb of a scrollbar ``shown`` rows tall over ``total`` rows, of which ``start`` are above the view: (top, length).
+
+    None when everything fits, so there is no bar to draw.
+    """
+    if shown <= 0 or total <= shown:
+        return None
+    length = max(1, round(shown * shown / total))
+    top = min(round(start * (shown - length) / (total - shown)), shown - length)
+    return max(0, top), length
+
+
+def _scroll_marks(state: ViewState, shown: int) -> list[str] | None:
+    """One character per scrolling row of the box (``shown`` of them) for its scrollbar; None while every entry fits."""
+    fixed = _fixed_entries(state)
+    heights = [_entry_rows(state, entry) for entry in dropdown_entries(state)[fixed:]]
+    thumb = scroll_thumb(sum(heights), sum(heights[:max(0, state.dropdown_offset - fixed)]), shown)
+    if thumb is None:
+        return None
+    top, length = thumb
+    return [SCROLL_THUMB if top <= row < top + length else SCROLL_TRACK for row in range(shown)]
 
 
 def _header_plan(state: ViewState, height: int) -> tuple[list[tuple[str, int]], int]:
@@ -667,7 +718,8 @@ def _header_plan(state: ViewState, height: int) -> tuple[list[tuple[str, int]], 
 
 
 _PLAN_HITS = {"title": "list_header", "rule": "list_header", "button": "button", "agents": "agents",
-              "top": "dropdown_edge", "bottom": "dropdown_edge", "add": "dropdown_edge"}
+              "top": "dropdown_edge", "bottom": "dropdown_edge", "add": "dropdown_edge", "nomatch": "dropdown_edge",
+              "search": "dropdown_search"}
 
 
 def _plan_hit(row: tuple[str, int]) -> Hit:
@@ -683,18 +735,20 @@ def _dropdown_window(state: ViewState, room: int) -> tuple[int, list[int]]:
     Entries take one row, or two for a workspace with its full path shown, so the window moves in rows.
     """
     entries = dropdown_entries(state)
-    inner = room - 2
-    if not entries or inner < 1:
+    fixed = _fixed_entries(state)
+    inner = room - 2 - len(_box_head(state))  # the head rows above the window are not part of it
+    scrolled = entries[fixed:]
+    if not scrolled or inner < 1:
         return 0, []
-    heights = [_entry_rows(state, entry) for entry in entries]
-    cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
-    offset = fit_window(heights, cursor, state.dropdown_offset, inner, follow=True)
+    heights = [_entry_rows(state, entry) for entry in scrolled]
+    cursor = min(max(0, state.dropdown_cursor - fixed), len(scrolled) - 1)  # on a fixed row, the window goes to its top
+    start = fit_window(heights, cursor, max(0, state.dropdown_offset - fixed), inner, follow=True)
     rows: list[int] = []
-    for index in range(offset, len(entries)):
+    for index in range(start, len(scrolled)):
         if len(rows) + heights[index] > inner:
             break
-        rows += [index] * heights[index]
-    return offset, rows
+        rows += [fixed + index] * heights[index]
+    return fixed + start, rows
 
 
 def hit_test(state: ViewState, cols: int, rows: int, x: int, y: int, pane: str | None = None) -> Hit:
@@ -825,15 +879,23 @@ def _add_box_rows(state: ViewState, width: int, room: int) -> list[Row]:
     return rows
 
 
-def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base: str) -> Row:
+def _box_line(segs: list[Seg], base: str) -> Row:
+    """A row of the selector box: ``base`` (the focus bar) covers what is between the borders, not the right-hand column."""
+    inside = [(text, _join_codes(base, codes)) for text, codes in segs[1:-1]]
+    return _line([segs[0], *inside, segs[-1]])
+
+
+def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base: str, edge: Seg | None = None) -> Row:
+    """One entry of the box. ``edge`` replaces the right-hand border cell: a scrolling row's scrollbar mark."""
     accent = state.labels.accent_sgr
     highlighted = bool(base)
+    end = edge or (VLINE, accent)
     if entry.kind == "provider":  # a checkbox, then the provider's glyph in its colour and its name
         mark = "[x] " if entry.value in state.provider_filter else "[ ] "
         glyph, glyph_codes = _glyph(state, entry.value)
         used = display_width(mark) + display_width(glyph) + 1 + display_width(entry.value)
-        return _line([(VLINE, accent), (mark, ""), (glyph, glyph_codes), (f" {entry.value}", ""),
-                      (" " * max(0, inner - used), ""), (VLINE, accent)], base)
+        return _box_line([(VLINE, accent), (mark, ""), (glyph, glyph_codes), (f" {entry.value}", ""),
+                          (" " * max(0, inner - used), ""), end], base)
     if entry.kind == "workspace":
         mark = "● " if entry.value == state.workspace else "  "
         suffix = " *" if entry.value in state.added_workspaces else ""
@@ -842,13 +904,27 @@ def _dropdown_entry_row(state: ViewState, entry: DropdownEntry, inner: int, base
         text, codes = pad_width(entry.label, inner), "" if highlighted else accent
     else:  # hidden_menu and hidden_ws are indented under the list
         text, codes = pad_width("  " + entry.label, inner), DIM
-    return _line([(VLINE, accent), (text, codes), (VLINE, accent)], base)
+    return _box_line([(VLINE, accent), (text, codes), end], base)
 
 
-def _dropdown_path_row(state: ViewState, path: str, inner: int, base: str) -> Row:
+def _dropdown_path_row(state: ViewState, path: str, inner: int, base: str, edge: Seg | None = None) -> Row:
     """The second line of a workspace entry: its full path, gray and indented under the name, cut at the front."""
     accent = state.labels.accent_sgr
-    return _line([(VLINE, accent), (pad_width("  " + _tail_fit(path, inner - 2), inner), GRAY), (VLINE, accent)], base)
+    return _box_line([(VLINE, accent), (pad_width("  " + _tail_fit(path, inner - 2), inner), GRAY),
+                      edge or (VLINE, accent)], base)
+
+
+def _search_row(state: ViewState, inner: int) -> Row:
+    """The search row under Show full path: ``/`` and the search text, with a cursor while it takes the keys."""
+    accent = state.labels.accent_sgr
+    room = max(0, inner - 2)
+    if state.workspace_search:
+        text, codes = state.workspace_query + "_", ""
+    elif state.workspace_query:
+        text, codes = state.workspace_query, ""
+    else:
+        text, codes = "Search", DIM
+    return _line([(VLINE, accent), ("/ ", accent), (pad_width(_tail_fit(text, room), room), codes), (VLINE, accent)])
 
 
 def _header_rows(state: ViewState, width: int, plan: list[tuple[str, int]], title: Row, button: Row) -> list[Row]:
@@ -859,6 +935,10 @@ def _header_rows(state: ViewState, width: int, plan: list[tuple[str, int]], titl
     if entries:  # keep the cursor on an existing entry; the add box keeps it as it is
         state.dropdown_cursor = min(max(0, state.dropdown_cursor), len(entries) - 1)
     add_rows = _add_box_rows(state, width, sum(1 for kind, _index in plan if kind == "add"))
+    fixed = _fixed_entries(state)
+    scrolling = sum(1 for kind, index in plan if kind in ("entry", "path") and index >= fixed)
+    marks = _scroll_marks(state, scrolling) if scrolling else None  # the scrollbar, in the right-hand column of the window
+    seen = 0  # scrolling rows drawn so far
     rows: list[Row] = []
     for kind, index in plan:
         base = REVERSE if kind in ("entry", "path") and index == state.dropdown_cursor else ""
@@ -880,10 +960,20 @@ def _header_rows(state: ViewState, width: int, plan: list[tuple[str, int]], titl
             rows.append(_text("└" + HLINE * inner + "┘", accent))
         elif kind == "add":
             rows.append(add_rows[index] if index < len(add_rows) else _text(""))
-        elif kind == "entry":
-            rows.append(_dropdown_entry_row(state, entries[index], inner, base))
-        else:  # path
-            rows.append(_dropdown_path_row(state, entries[index].value, inner, base))
+        elif kind == "search":
+            rows.append(_search_row(state, inner))
+        elif kind == "nomatch":
+            rows.append(_line([(VLINE, accent), (pad_width("  no match", inner), DIM), (VLINE, accent)]))
+        else:  # entry or path
+            edge = None
+            if index >= fixed:  # a scrolling row: its right-hand column is the scrollbar, when the entries overflow
+                if marks is not None:
+                    edge = (marks[seen], accent if marks[seen] == SCROLL_THUMB else GRAY)
+                seen += 1
+            if kind == "entry":
+                rows.append(_dropdown_entry_row(state, entries[index], inner, base, edge))
+            else:
+                rows.append(_dropdown_path_row(state, entries[index].value, inner, base, edge))
     return rows
 
 
