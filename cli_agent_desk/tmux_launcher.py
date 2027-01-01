@@ -1007,7 +1007,14 @@ def show_tool(tmux: Tmux, folder: str) -> str:
         tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), TOOL_ROLE)
         tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("tool_dir"), folder)
     tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("tool_used"), str(int(time.time())))
-    tmux.run("join-pane", "-d", "-h", "-t", meta.center, "-s", pane_id, "-l", "1")
+    # Join at the final width: a shell joined narrow and then widened draws its prompt again on every open.
+    panes = _window_panes(tmux, meta.window)
+    if meta.layout == LAYOUT_BOTTOM:
+        width = tool_panel_width(panes[meta.center].width - 1, _tool_wanted(tmux))
+    else:
+        left = panes[meta.left].width if meta.left in panes else None
+        width = _shell_width(_window_width(tmux, meta.window), left, meta.right_w)
+    tmux.run("join-pane", "-d", "-h", "-t", meta.center, "-s", pane_id, "-l", str(width))
     tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_pane"), pane_id)
     if replaces_right:  # closing the panel brings the context pane back; a context pane that was collapsed stays so
         tmux.run("set-option", "-t", tmux.names.session, tmux.names.opt("tool_right"), "1")

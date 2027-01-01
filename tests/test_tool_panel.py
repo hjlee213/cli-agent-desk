@@ -280,6 +280,12 @@ class ToolPanelTmux:
                                          self.layout_path, profile=self.profile, viewer=True)
         self.main = self.tmux.run("display-message", "-p", "-t", self.panes.center, "#{window_id}")
 
+    def test_the_shell_joins_at_its_final_width_so_its_prompt_is_not_redrawn(self) -> None:
+        with mock.patch.object(self.tmux, "run", wraps=self.tmux.run) as run:
+            shell = self.show()
+        joins = [call.args for call in run.call_args_list if call.args[0] == "join-pane"]
+        self.assertEqual(int(joins[-1][joins[-1].index("-l") + 1]), self.geometry()[shell][2])
+
     # ----- helpers -----------------------------------------------------------
 
     def geometry(self) -> dict[str, tuple[int, int, int, int]]:
