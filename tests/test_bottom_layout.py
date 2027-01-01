@@ -167,6 +167,42 @@ class BottomStripRenderTests(unittest.TestCase):
         self.assertIn("Context Monitor", _strip(frame))
 
 
+    def test_a_notice_takes_the_quota_row_and_the_conversation_stays(self) -> None:
+        state = _strip_state()
+        state.message = "quota refresh failed: claude"
+        conversation, notice = self.render(120, 2, state)
+        self.assertIn("claude-opus-4-5", conversation)
+        self.assertIn("quota refresh failed: claude", notice)
+        self.assertNotIn("5h 71%", notice)
+
+    def test_a_notice_fits_a_narrow_strip_in_either_height(self) -> None:
+        state = _strip_state()
+        state.message = "quota refresh failed: claude"
+        two_rows = self.render(40, 2, state)
+        self.assertIn("quota refresh failed: claude", two_rows[1])
+        for line in two_rows:
+            self.assertEqual(display_width(line), 40, line)
+        one_row = self.render(40, 1, state)
+        self.assertIn("quota refresh failed: claude", one_row[0])
+        self.assertEqual(display_width(one_row[0]), 40)
+
+    def test_a_one_row_notice_hides_only_the_quota(self) -> None:
+        plain = self.render(220, 1)[0]
+        state = _strip_state()
+        state.message = "refreshing quota…"
+        noticed = self.render(220, 1, state)[0]
+        self.assertIn(plain.split("│")[0].strip(), noticed)  # the conversation's first part is still there
+        self.assertIn("ctx", noticed)
+        self.assertIn("refreshing quota…", noticed)
+        self.assertNotIn("5h", noticed.split("refreshing quota…")[1])
+
+    def test_without_a_notice_the_quota_row_is_back(self) -> None:
+        state = _strip_state()
+        state.message = ""
+        _conversation, quota = self.render(120, 2, state)
+        self.assertIn("5h 71%", quota)
+
+
 class BottomLayoutCommandTests(unittest.TestCase):
     """What ``create_workspace`` asks tmux for, with a runner that only records the commands."""
 

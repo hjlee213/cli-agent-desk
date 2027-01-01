@@ -1522,7 +1522,14 @@ def _bottom_rows(state: ViewState, now: datetime, width: int, height: int) -> li
         core, detail = _bottom_conversation(state, now, age=False)  # the age goes before the context does
     detail = detail if width >= BOTTOM_WIDE_COLS else []
     sep = f"  {VLINE}  "
-    if height <= 1 and width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota
+    if state.message and height > 1:  # a notice takes the quota's place: the strip has no footer to show it in
+        rows = [_join_fit(core + detail, budget), _join_fit([[(state.message, YELLOW)]], width)]
+    elif state.message:  # one row: the conversation stays, the notice takes only the quota's place
+        notice = [(state.message, YELLOW)]
+        room = budget - display_width(state.message) - len(sep)
+        talk = _join_fit(core + detail, room) if room > 0 and width >= BOTTOM_ONE_ROW_COLS else []
+        rows = [_join_fit([talk, notice] if talk else [notice], budget, sep=sep)]
+    elif height <= 1 and width >= BOTTOM_ONE_ROW_COLS:  # everything fits: the conversation, then each provider's quota
         talk = _join_fit(core + detail, budget)
         room = budget - sum(display_width(text) for text, _codes in talk) - len(sep)
         rows = [_join_fit([talk] + _quota_parts(state, names, now, room, sep), budget, sep=sep)]

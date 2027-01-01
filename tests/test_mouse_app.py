@@ -54,6 +54,7 @@ class Harness(unittest.TestCase):
         )
         for patcher in (
             mock.patch.object(App, "refresh_data"),
+            mock.patch.object(App, "_start_quota"),  # never runs the real claude or agy CLI
             mock.patch.object(App, "_size", return_value=(COLS, ROWS)),
         ):
             patcher.start()
@@ -170,7 +171,7 @@ class StandaloneMouseTests(Harness):
     def test_top_bar_click_refreshes(self) -> None:
         self.click(10, 0)
         self.app.refresh_data.assert_called()
-        self.assertEqual(self.app.state.message, "refreshed")
+        self.app._start_quota.assert_called()
 
     def test_right_refresh_row_click_refreshes(self) -> None:
         self.click(100, 2)  # body row 1 is the "Refresh in Xs [r]" line

@@ -71,6 +71,7 @@ from .layout_store import clear_layout, read_layout, with_deltas, write_layout
 from .pins import flip_pin, load_pins, pins_path
 from .providers import Provider, get_provider
 from .providers.base import new_session_id
+from .quota_refresh import Job as QuotaJob, notice_for as quota_notice, plan as plan_quota
 from .search import BodySearch, Source, find_match
 from .tmux_launcher import (
     IDLE_CAP,
@@ -128,6 +129,7 @@ REFRESH_SECONDS = 60.0
 SETTINGS_POPUP_SIZE = ("90%", "90%")  # the settings popup's width and height: a share of the client, so it fits a small one too (tmux refuses a fixed size larger than the client); the F1 help is the same
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
+QUOTA_NOTICE_SECONDS = 3.0  # a quota refresh's result (or why it did not run) stays this long
 SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
 PENDING_LOAD_SECONDS = 2.0  # how often a Right pane waiting for a new conversation re-reads the database
 CENTRE_CHECK_SECONDS = 1.0  # how often the sidebar of a viewer desk checks that the centre pane is still there
@@ -261,13 +263,34 @@ def reload_state(state: ViewState, provider: Provider | None = None,
     else:
         state.workspaces = discover_workspaces(state.conversations, order=state.workspace_sort)
     state.workspace_index = state.workspaces.index(previous) if previous in state.workspaces else 0
-    # Every provider's quota is kept, so the Right pane can switch providers without waiting for a refresh.
+    reload_quotas(state, primary, desk)
+    state.provider_labels = {name: desk_labels(each.labels, state.accent) for name, each in desk.items()}
+
+
+def reload_quotas(state: ViewState, provider: Provider | None = None,
+                  providers: Mapping[str, Provider] | None = None) -> None:
+    """Re-read the quota cache of every provider of the desk. Every provider's quota is kept, so the Right pane can
+    switch providers without waiting for a refresh."""
+    primary = _resolve(provider)
+    desk = dict(providers) if providers else {primary.name: primary}
     quotas = {name: load_quota(provider=each) for name, each in desk.items()}
     hints = {name: "" if quotas[name] is not None else quota_hint(provider=each) for name, each in desk.items()}
     state.quotas, state.quota_hints = quotas, hints
-    state.provider_labels = {name: desk_labels(each.labels, state.accent) for name, each in desk.items()}
     state.quota = quotas.get(primary.name)
     state.quota_hint = hints.get(primary.name, "")
+
+
+def _quota_files_stamp(providers: Mapping[str, Provider]) -> tuple:
+    """(path, mtime, size) of each provider's quota cache; a missing file reads as None."""
+    stamp = []
+    for each in providers.values():
+        path = Path(each.quota_path)
+        try:
+            info = path.stat()
+            stamp.append((str(path), info.st_mtime_ns, info.st_size))
+        except OSError:
+            stamp.append((str(path), None, None))
+    return tuple(stamp)
 
 
 def pinned_for(active: ActiveState, conversations: list[ConversationSummary]) -> ConversationSummary | None:
@@ -444,6 +467,8 @@ class App:
         self._search = BodySearch(self._wake_loop)  # body search of the listed conversations, see _start_body_search
         self._wake_w: int | None = None  # write end of the wake pipe while run() is active
         self._anchored: tuple[str, str, str] | None = None  # (provider, conversation, query) the transcript was anchored for
+        self._quota_job: QuotaJob | None = None  # the quota refresh running in the background, see _start_quota
+        self._quota_stamp: tuple | None = None  # the quota cache files as last read, see _poll_quota_file
         if mode == "center":
             self.state.focus = "center"  # the viewer has no list to focus: its rule is the accent colour
 
@@ -520,6 +545,8 @@ class App:
             if time.monotonic() - self._last_refresh >= self.interval:
                 self.refresh_data()
             self._poll_live()
+            self._poll_quota()
+            self._poll_quota_file()
             self._poll_search()
             self._sync()
             self._draw()
@@ -986,8 +1013,7 @@ class App:
             self._toggle_zen()
         elif self.mode == "right":
             if key == "r":
-                self.refresh_data()
-                self._notify("refreshed")
+                self._refresh_now()
         elif self.mode == "center":
             self._handle_viewer_key(key)
         elif key == "P" and self.mode == "left" and state.pinning:
@@ -1023,8 +1049,7 @@ class App:
         elif key == "n":
             self._activate(None)
         elif key == "r":
-            self.refresh_data()
-            self._notify("refreshed")
+            self._refresh_now()
 
     def _handle_search_key(self, key: str) -> None:
         state = self.state
@@ -1563,8 +1588,7 @@ class App:
         elif key == "J":
             self._scroll_transcript(-SCROLL_STEP)
         elif key == "r":
-            self.refresh_data()
-            self._notify("refreshed")
+            self._refresh_now()
 
     def _known_ids(self) -> list[str]:
         return [conv.conversation_id for conv in self.state.conversations]
@@ -1897,14 +1921,12 @@ class App:
             return
         if self.mode == "right":
             if hit.kind == "right_refresh":
-                self.refresh_data()
-                self._notify("refreshed")
+                self._refresh_now()
             elif hit.kind == "right":
                 state.focus = "right"
             return
         if hit.kind == "top":
-            self.refresh_data()
-            self._notify("refreshed")
+            self._refresh_now()
         elif hit.kind == "button":
             self._open_dropdown()
         elif hit.kind == "agents":
@@ -1925,8 +1947,7 @@ class App:
             state.focus = "center"
         elif hit.kind == "right_refresh":
             state.focus = "right"
-            self.refresh_data()
-            self._notify("refreshed")
+            self._refresh_now()
         elif hit.kind == "right":
             state.focus = "right"
 
@@ -2086,6 +2107,49 @@ class App:
             return
         self._notify(f"opened {launcher.name} in a new window ({Path(cwd).name})")
 
-    def _notify(self, text: str) -> None:
+    def _notify(self, text: str, seconds: float = NOTICE_SECONDS) -> None:
         self.state.message = text
-        self._notice_until = time.monotonic() + NOTICE_SECONDS
+        self._notice_until = time.monotonic() + seconds
+
+    # ----- quota refresh ---------------------------------------------------
+
+    def _refresh_now(self) -> None:
+        """``r`` and the refresh row: re-read the files at once, then ask the CLIs for the current quota in the background."""
+        self.refresh_data()
+        self._start_quota()
+
+    def _start_quota(self) -> None:
+        """Start a quota refresh for this desk's providers, unless one is running or they were called too recently.
+
+        The result arrives in ``_poll_quota``; nothing waits here.
+        """
+        self._poll_quota()  # a job that has just finished is shown before a new one starts
+        if self._quota_job is not None:
+            self._notify("quota refresh already running", QUOTA_NOTICE_SECONDS)
+            return
+        due, waiting = plan_quota(list(self.providers.values()), time.time())
+        if not due:
+            self._notify(quota_notice(waiting), QUOTA_NOTICE_SECONDS)
+            return
+        self._quota_job = QuotaJob(due, on_done=self._wake_loop)
+        self._quota_job.start()
+        self._notify("refreshing quota…", float("inf"))  # until the result replaces it
+
+    def _poll_quota(self) -> None:
+        """Show the result of a background quota refresh once every provider has answered, then reload the quotas."""
+        job = self._quota_job
+        if job is None or not job.done:
+            return
+        self._quota_job = None
+        reload_quotas(self.state, self.provider, self.providers)
+        self._notify(quota_notice(job.outcomes()), QUOTA_NOTICE_SECONDS)
+
+    def _poll_quota_file(self) -> None:
+        """Another pane or desk, or the CLI's statusLine hook, may have rewritten a quota cache: reload when one changed.
+
+        A stat per second, so the Right pane shows a refresh started from another pane without waiting for its own timer.
+        """
+        stamp = _quota_files_stamp(self.providers)
+        previous, self._quota_stamp = self._quota_stamp, stamp
+        if previous is not None and stamp != previous:
+            reload_quotas(self.state, self.provider, self.providers)

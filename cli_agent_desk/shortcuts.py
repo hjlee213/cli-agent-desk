@@ -57,7 +57,7 @@ LIST_KEYS = (  # the conversation list: App._handle_key (list mode)
     ("←/→  p", "Previous / next workspace"),
     ("/", "Filter by title; Enter also searches the message text; Esc clears"),
     ("P", "Pin or unpin the selected conversation"),
-    ("r", "Refresh now"),
+    ("r", "Refresh now, and fetch the current quota (at most every 30 s)"),
     ("Click", "Select a row (viewer desk: show its transcript)"),
     ("Double-click", "Open the row (viewer desk: resume it)"),
     ("Click New", "Start a new conversation (the first row)"),
@@ -96,13 +96,13 @@ VIEWER_KEYS = (  # the transcript viewer: App._handle_viewer_key (centre mode)
     ("n", "Start a new conversation here"),
     ("↑/↓  k/j", "Scroll the transcript one line"),
     ("K/J", "Scroll it five lines up / down"),
-    ("r", "Refresh now"),
+    ("r", "Refresh now, and fetch the current quota (at most every 30 s)"),
     ("Click bar", "Resume: click the [ Resume ] bar"),
     ("Wheel", "Scroll the transcript"),
 )
 CONTEXT_KEYS = (  # the context pane: App._handle_key (right mode) and its mouse hits
-    ("r", "Refresh now"),
-    ("Click", "Refresh now: the row under the header"),
+    ("r", "Refresh now, and fetch the current quota (at most every 30 s)"),
+    ("Click", "Refresh now: the Refresh row, or the quota row in the bottom strip"),
 )
 CONTEXT_RESIZE_KEYS = (
     ("[ ]", "Narrow or widen this pane (bottom layout: use [ ] in the sidebar)"),
