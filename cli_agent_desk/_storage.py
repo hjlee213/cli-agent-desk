@@ -29,11 +29,13 @@ def atomic_write_json(
     payload: object,
     prefix: str,
     replace_fn: Callable[[str, str | Path], None] = os.replace,
+    mode: int | None = None,
 ) -> None:
     """Replace ``path`` with ``payload`` as indented JSON; the temp file is removed on any error.
 
     ``replace_fn`` is the final rename. Callers that want the rename looked up at call
     time (for example so a test can patch ``os.replace``) pass ``os.replace`` explicitly.
+    ``mode``, when given, is the permission bits of the new file (a temp file starts as 0600).
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -42,6 +44,8 @@ def atomic_write_json(
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
+        if mode is not None:
+            os.chmod(tmp_name, mode)
         replace_fn(tmp_name, target)
     except BaseException:
         try:

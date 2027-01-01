@@ -115,6 +115,123 @@ class HookTests(unittest.TestCase):
             self.assertEqual(statusline.main([]), 2)
 
 
+class QuotaHookToggleTests(unittest.TestCase):
+    """The settings screen's quota rows: ``toggle_hook`` adds or removes our statusLine and changes nothing else."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root / "claude")})
+        env.start()
+        self.addCleanup(env.stop)
+        agy = mock.patch.object(statusline, "AGY_DATA_DIR", self.root / "agy")
+        agy.start()
+        self.addCleanup(agy.stop)
+        self.settings = self.root / "claude" / "settings.json"
+        self.backup = self.root / "claude" / "settings.json.bak"
+        self.hook = {"type": "command", "command": statusline.hook_command("claude")}
+
+    def write(self, text: str) -> None:
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(text, encoding="utf-8")
+
+    def read(self) -> str:
+        return self.settings.read_text(encoding="utf-8")
+
+    def test_a_missing_file_is_off_and_turning_it_on_creates_it_with_only_the_hook(self) -> None:
+        self.assertEqual(statusline.hook_state("claude"), "off")
+        self.assertEqual(statusline.toggle_hook("claude"), "on; restart claude to apply")
+        self.assertEqual(json.loads(self.read()), {"statusLine": self.hook})
+        self.assertEqual(statusline.hook_state("claude"), "on")
+        self.assertFalse(self.backup.exists())  # there was no file to back up
+
+    def test_turning_on_and_off_keeps_the_other_keys_and_backs_up_the_file_first(self) -> None:
+        original = '{"theme": "dark", "hooks": {"Stop": []}}'
+        self.write(original)
+        self.assertEqual(statusline.toggle_hook("claude"), "on; restart claude to apply")
+        self.assertEqual(json.loads(self.read()), {"theme": "dark", "hooks": {"Stop": []}, "statusLine": self.hook})
+        self.assertEqual(self.backup.read_text(encoding="utf-8"), original)
+        self.assertEqual(statusline.toggle_hook("claude"), "off; restart claude to apply")
+        self.assertEqual(json.loads(self.read()), {"theme": "dark", "hooks": {"Stop": []}})
+
+    def test_a_null_statusline_is_off(self) -> None:
+        self.write('{"statusLine": null}')
+        self.assertEqual(statusline.hook_state("claude"), "off")
+        statusline.toggle_hook("claude")
+        self.assertEqual(json.loads(self.read()), {"statusLine": self.hook})
+
+    def test_any_other_statusline_is_custom_and_is_never_written(self) -> None:
+        cases = {
+            "another command": {"type": "command", "command": "my-bar"},
+            "hook inside a wrapper": {"type": "command", "command": f"my-bar | {statusline.hook_command('claude')}"},
+            "hook of another checkout": {"type": "command", "command": "python3 /elsewhere/bin/statusline-usage claude"},
+            "hook with an extra key": {**self.hook, "padding": 0},
+        }
+        for label, entry in cases.items():
+            with self.subTest(label):
+                text = json.dumps({"statusLine": entry})
+                self.write(text)
+                self.assertEqual(statusline.hook_state("claude"), "custom")
+                self.assertIn("left as it is", statusline.toggle_hook("claude"))
+                self.assertEqual(self.read(), text)
+        self.write(json.dumps({"statusLine": {"type": "command", "command": "python3 /elsewhere/bin/statusline-usage claude"}}))
+        self.assertIn("not as this checkout's entry", statusline.toggle_hook("claude"))
+        self.assertFalse(self.backup.exists())
+
+    def test_a_file_that_is_not_a_json_object_is_unreadable_and_never_written(self) -> None:
+        for text in ("{broken", "[1, 2]", ""):
+            with self.subTest(text=text):
+                self.write(text)
+                self.assertEqual(statusline.hook_state("claude"), "unreadable")
+                self.assertIn("left as it is", statusline.toggle_hook("claude"))
+                self.assertEqual(self.read(), text)
+        self.assertFalse(self.backup.exists())
+
+    def test_a_symlinked_settings_file_is_written_through_and_the_link_stays(self) -> None:
+        dotfiles = self.root / "dotfiles"
+        dotfiles.mkdir()
+        target = dotfiles / "settings.json"
+        target.write_text('{"theme": "dark"}', encoding="utf-8")
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(target)
+        self.assertEqual(statusline.toggle_hook("claude"), "on; restart claude to apply")
+        self.assertTrue(self.settings.is_symlink())
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"theme": "dark", "statusLine": self.hook})
+        self.assertEqual((dotfiles / "settings.json.bak").read_text(encoding="utf-8"), '{"theme": "dark"}')
+        self.assertFalse(self.backup.exists())  # the backup sits beside the file that changed
+
+    def test_a_broken_symlink_is_unreadable_and_its_target_is_not_created(self) -> None:
+        self.settings.parent.mkdir(parents=True)
+        self.settings.symlink_to(self.root / "missing.json")
+        self.assertEqual(statusline.hook_state("claude"), "unreadable")
+        self.assertIn("broken symlink", statusline.toggle_hook("claude"))
+        self.assertFalse((self.root / "missing.json").exists())
+
+    def test_the_file_keeps_its_permissions(self) -> None:
+        self.write("{}")
+        self.settings.chmod(0o600)
+        statusline.toggle_hook("claude")
+        self.assertEqual(os.stat(self.settings).st_mode & 0o777, 0o600)
+
+    def test_a_failed_backup_or_save_changes_nothing(self) -> None:
+        original = '{"theme": "dark"}'
+        self.write(original)
+        with mock.patch.object(statusline, "atomic_write_json", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(statusline.toggle_hook("claude"), f"could not save {self.settings}: Permission denied")
+        with mock.patch.object(statusline.shutil, "copy2", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(statusline.toggle_hook("claude"),
+                             f"could not save {self.settings}: No space left on device")
+        self.assertEqual(self.read(), original)
+        self.assertEqual(self.backup.read_text(encoding="utf-8"), original)  # the backup is taken before any write
+
+    def test_agy_has_its_own_settings_file(self) -> None:
+        self.assertEqual(statusline.toggle_hook("agy"), "on; restart agy to apply")
+        written = json.loads((self.root / "agy" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(written, {"statusLine": {"type": "command", "command": statusline.hook_command("agy")}})
+        self.assertFalse(self.settings.exists())
+
+
 class InstallInstructionsTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

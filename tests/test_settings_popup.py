@@ -54,8 +54,11 @@ class SettingsPopupTests(unittest.TestCase):
             script.chmod(0o755)
         tmux_dir = root / "tmux"
         tmux_dir.mkdir()
+        home = root / "home"  # the quota rows read the CLIs' settings files under HOME: keep them out of the user's home
+        home.mkdir()
         self.env = dict(os.environ, TMUX="", TMUX_TMPDIR=str(tmux_dir), XDG_CONFIG_HOME=str(self.config_root),
-                        XDG_CACHE_HOME=str(self.cache_root), PATH=f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+                        XDG_CACHE_HOME=str(self.cache_root), PATH=f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
+                        HOME=str(home), CLAUDE_CONFIG_DIR=str(home / ".claude"))
         self.env.pop("CLI_AGENT_DESK_CLI_IN_TMUX", None)
         self.socket = f"desk-settings-test-{os.getpid()}"
         self.run_tmux("new-session", "-d", "-s", "desk-cli", "-x", "80", "-y", "24", "sleep 600")
@@ -79,7 +82,9 @@ class SettingsPopupTests(unittest.TestCase):
     def popup_command(self) -> str:
         """The command the desk runs for its popup, with this test's paths named explicitly."""
         return shlex.join(["env", f"XDG_CONFIG_HOME={self.config_root}", f"XDG_CACHE_HOME={self.cache_root}",
-                           f"PATH={self.env['PATH']}", sys.executable, str(WRAPPER), "--settings"])
+                           f"PATH={self.env['PATH']}", f"HOME={self.env['HOME']}",
+                           f"CLAUDE_CONFIG_DIR={self.env['CLAUDE_CONFIG_DIR']}",
+                           sys.executable, str(WRAPPER), "--settings"])
 
     def test_the_popup_opens_and_a_key_in_it_saves_a_value(self) -> None:
         config_dir = self.config_root / "cli-agent-desk" / "desk-cli"
@@ -90,7 +95,9 @@ class SettingsPopupTests(unittest.TestCase):
         self.addCleanup(_reap, popup)
         time.sleep(3)  # the settings process starts and switches the terminal to raw mode before it reads keys
         self.assertIsNone(popup.poll(), "the popup stays open while the settings screen runs")
-        os.write(self.master, b"j")  # down to Refresh (the refresh interval)
+        os.write(self.master, b"j")  # down past Centre margin to Refresh (the refresh interval)
+        time.sleep(0.3)
+        os.write(self.master, b"j")
         time.sleep(0.5)
         os.write(self.master, b"\r")  # 60 s -> 120 s
         time.sleep(0.8)

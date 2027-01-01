@@ -5,13 +5,16 @@ Both CLIs pipe a JSON payload to it on every status refresh. The hook copies the
 provider's ``quota_path`` (``~/.cache/ai-usage/{claude,agy}.json``) and prints the model name as the status line.
 Without quota figures (API-key login, or no response yet) it leaves the last cache in place.
 
-``--install-statusline`` only prints the ``settings.json`` entry. It never edits the CLI's settings.
+``--install-statusline`` only prints the ``settings.json`` entry. The settings screen's "Claude quota hook" and "agy quota hook"
+rows add or remove that entry (``toggle_hook``) and change nothing else in the file.
 """
 
 from __future__ import annotations
 
 import json
 import shlex
+import shutil
+import stat
 import sys
 import time
 from collections.abc import Callable
@@ -134,3 +137,75 @@ def install_instructions(name: str) -> str:
             f"(it reads the payload from stdin and prints the model name)."
         )
     return f"Add this to {path} (merge it into the existing JSON object), then restart the CLI:\n{snippet}"
+
+
+# ---- the settings screen's quota hook rows ----------------------------------------------------
+
+def _hook_entry(name: str) -> dict:
+    return {"type": "command", "command": hook_command(name)}
+
+
+def _read_settings(name: str) -> tuple[str, dict, str]:
+    """The CLI's settings as ``(state, data, reason)``.
+
+    ``state`` is ``on`` (the statusLine is exactly our entry), ``off`` (no statusLine, or no settings file), ``custom``
+    (any other statusLine) or ``unreadable`` (not a JSON object, or not readable). ``data`` is the parsed object, empty
+    unless the file was read. ``reason`` is the line the screen shows when a change is refused, else "".
+    """
+    path = settings_path(name)
+    if path.is_symlink() and not path.exists():
+        return "unreadable", {}, f"{path} is a broken symlink; left as it is"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "off", {}, ""
+    except (OSError, ValueError) as exc:
+        return "unreadable", {}, f"{path} could not be read ({exc}); left as it is"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "unreadable", {}, f"{path} is not valid JSON; left as it is"
+    if not isinstance(data, dict):
+        return "unreadable", {}, f"{path} is not a JSON object; left as it is"
+    entry = data.get("statusLine")
+    if entry is None:
+        return "off", data, ""
+    if entry == _hook_entry(name):
+        return "on", data, ""
+    command = entry.get("command") if isinstance(entry, dict) else None
+    if isinstance(command, str) and HOOK_NAME in command:
+        return "custom", data, f"statusLine runs {HOOK_NAME} but not as this checkout's entry; left as it is"
+    return "custom", data, "statusLine is set to another command; left as it is"
+
+
+def hook_state(name: str) -> str:
+    """``on``, ``off``, ``custom`` or ``unreadable``: the quota hook row's value (see ``_read_settings``)."""
+    return _read_settings(name)[0]
+
+
+def toggle_hook(name: str) -> str:
+    """Turn the quota hook on when it is off, off when it is on, in the CLI's ``settings.json``. Every other key is kept.
+
+    A ``custom`` or ``unreadable`` statusLine is never written. Before a change the file is copied to ``settings.json.bak``
+    beside it. A symlink (for example from dotfiles) is written through, so the link stays. The file's permissions are kept.
+    Returns the line the settings screen shows.
+    """
+    state, data, reason = _read_settings(name)
+    if state in ("custom", "unreadable"):
+        return reason
+    if state == "on":
+        del data["statusLine"]
+    else:
+        data["statusLine"] = _hook_entry(name)
+    path = settings_path(name)
+    target = path.resolve()
+    try:
+        if target.exists():
+            shutil.copy2(target, target.with_name(target.name + ".bak"))
+            mode = stat.S_IMODE(target.stat().st_mode)
+        else:
+            mode = 0o644
+        atomic_write_json(target, data, prefix=".settings-", mode=mode)
+    except OSError as exc:
+        return f"could not save {path}: {exc.strerror or exc}"
+    return f"{'on' if state == 'off' else 'off'}; restart {name} to apply"

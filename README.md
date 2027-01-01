@@ -241,6 +241,8 @@ desk-agy --install-statusline        # for ~/.gemini/antigravity-cli/settings.js
 
 It prints a `statusLine` entry such as `{"statusLine": {"type": "command", "command": "python3 /path/to/cli-agent-desk/bin/statusline-usage claude"}}` for you to merge into the settings. It never edits the settings itself. If the file already has a `statusLine`, it shows that entry, leaves it untouched and prints the command to run from it. Then restart the CLI and let it finish one response.
 
+**Or turn it on in the settings screen.** The **Claude quota hook** and **agy quota hook** rows (`,` key; off by default) add or remove exactly this entry in the CLI's `settings.json` and keep every other key. Before a change the file is copied to `settings.json.bak` beside it; a symlinked file is written through. A `statusLine` that is not exactly this entry shows as `custom`, and a file that is not a JSON object as `unreadable`. The screen never writes to either and says why. Restart the CLI after a change.
+
 The hook prints the model name as the status line and rewrites the cache atomically. Without quota figures it leaves the last cache in place. Claude Code gives `statusLine` `rate_limits` only to claude.ai Pro, Max and Ultra subscribers, and only after the first API response; with an API key the file is never written.
 
 <details>

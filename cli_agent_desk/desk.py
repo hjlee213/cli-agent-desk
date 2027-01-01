@@ -140,6 +140,7 @@ class DeskSettings:
     workspace_sort: str | None = None  # WORKSPACE_SORTS: the order of the workspace selector
     scrollbar: bool | None = None  # the scrollbars of the workspace selector and the conversation list; on unless false
     auto_exit: bool | None = None  # the desk stops itself after 5 min with no live conversation pane and no input; off unless true
+    centre_margin: int | None = None  # blank columns per side of the centre, 0 for none; see ``tmux_launcher.CENTRE_KEEP``
 
 
 def read_config(config_dir: Path) -> dict[str, object]:
@@ -178,6 +179,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         workspace_sort=sort if isinstance(sort, str) and sort in WORKSPACE_SORTS else None,
         scrollbar=scroll if isinstance(scroll, bool) else None,
         auto_exit=auto if isinstance(auto, bool) else None,
+        centre_margin=_number(data, "centre_margin", 0, integer=True),
     )
 
 

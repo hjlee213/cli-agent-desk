@@ -24,6 +24,7 @@ from cli_agent_desk import settings as settings_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk import ui  # noqa: E402
 from cli_agent_desk.keys import MouseEvent  # noqa: E402
+from cli_agent_desk import statusline as statusline_mod  # noqa: E402
 from cli_agent_desk.providers import get_provider  # noqa: E402
 from helpers import skip_state_migration  # noqa: E402
 
@@ -45,6 +46,12 @@ class ConfigTempMixin:
         env = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.root, "XDG_CACHE_HOME": self.root})
         env.start()
         self.addCleanup(env.stop)
+        cli_env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(Path(self.root) / "claude")})  # the quota rows' files
+        cli_env.start()
+        self.addCleanup(cli_env.stop)
+        agy_dir = mock.patch.object(statusline_mod, "AGY_DATA_DIR", Path(self.root) / "agy")
+        agy_dir.start()
+        self.addCleanup(agy_dir.stop)
         os.environ.pop(desk_mod.DESK_CLI_TMUX.in_tmux_env, None)  # a desk-cli pane must not look like one of the workspace's
         self.config_dir = Path(self.root) / "cli-agent-desk" / "desk-cli"
 
@@ -146,7 +153,7 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
 
     def test_a_single_installed_cli_has_nothing_to_pick(self) -> None:
         screen = settings_mod.SettingsScreen(self.config_dir, ("agy",))
-        screen.cursor = 4
+        screen.cursor = 5
         screen.change(1)
         self.assertEqual(screen.message, "New provider: only agy is installed")
         self.assertFalse(self.config_dir.exists())
@@ -187,19 +194,64 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
 
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
-        wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 16)).split("\n")
-        self.assertEqual(len(wide), 16)  # twelve rows, the Help row, a blank, the keys and the message
+        wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 19)).split("\n")
+        self.assertEqual(len(wide), 19)  # fifteen rows, the Help row, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
-        self.assertIn("120 s", wide[1])
-        self.assertIn("■ red", wide[3])
-        self.assertIn("claude", wide[4])
-        self.assertTrue(wide[7].startswith("Pin lifetime") and "always" in wide[7] and "new pins only" in wide[7])
-        self.assertTrue(wide[9].startswith("Show full path") and "off" in wide[9])
-        self.assertTrue(wide[10].startswith("Scrollbar") and "on" in wide[10])
-        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 15)).split("\n")
-        self.assertEqual(len(narrow), 15)
+        self.assertIn("off", wide[1])  # the centre margin, unset
+        self.assertIn("120 s", wide[2])
+        self.assertIn("■ red", wide[4])
+        self.assertIn("claude", wide[5])
+        self.assertTrue(wide[8].startswith("Pin lifetime") and "always" in wide[8] and "new pins only" in wide[8])
+        self.assertTrue(wide[10].startswith("Show full path") and "off" in wide[10])
+        self.assertTrue(wide[11].startswith("Scrollbar") and "on" in wide[11])
+        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 19)).split("\n")
+        self.assertEqual(len(narrow), 19)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[14])  # the twelve rows, the Help row and the blank line come first
+        self.assertIn("Esc Close", narrow[17])  # the fifteen rows, the Help row and the blank line come first
+
+    def test_the_quota_rows_are_shown_only_for_the_installed_clis(self) -> None:
+        both = [key for key, _label in settings_mod.screen_items(("agy", "claude"))]
+        self.assertEqual(both[-2:], ["claude_quota", "agy_quota"])
+        self.assertNotIn("agy_quota", [key for key, _label in settings_mod.screen_items(("claude",))])
+        self.assertNotIn("claude_quota", [key for key, _label in settings_mod.screen_items(("agy",))])
+        claude_desk = [key for key, _label in settings_mod.screen_items(("claude",), single=True)]
+        self.assertEqual(claude_desk[-1], "claude_quota")  # a single-provider desk: no "New provider" row either
+        self.assertNotIn("default_provider", claude_desk)
+
+    def test_the_quota_rows_show_their_state_under_the_label(self) -> None:
+        lines = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 30)).split("\n")
+        self.assertTrue(lines[13].startswith("Claude quota hook") and lines[13].rstrip().endswith("off"), lines[13])
+        self.assertTrue(lines[14].startswith("agy quota hook") and lines[14].rstrip().endswith("off"), lines[14])
+
+    def test_a_quota_row_turns_the_hook_on_and_off_in_the_cli_settings_and_not_in_config_json(self) -> None:
+        settings_file = Path(self.root) / "claude" / "settings.json"
+        self.item("claude_quota")
+        self.assertEqual(self.screen.values()["claude_quota"], "off")
+        self.screen.change(1)
+        self.assertEqual(json.loads(settings_file.read_text(encoding="utf-8"))["statusLine"],
+                         {"type": "command", "command": statusline_mod.hook_command("claude")})
+        self.assertEqual(self.screen.message, "Claude quota hook: on; restart claude to apply")
+        self.assertEqual(self.screen.values()["claude_quota"], "on")
+        self.assertFalse((self.config_dir / desk_mod.CONFIG_FILE).exists())  # the row saves nothing in config.json
+        self.screen.change(1)
+        self.assertEqual(json.loads(settings_file.read_text(encoding="utf-8")), {})
+        self.assertEqual(self.screen.message, "Claude quota hook: off; restart claude to apply")
+
+    def test_a_custom_or_unreadable_quota_hook_is_never_written_and_the_screen_gives_the_reason(self) -> None:
+        settings_file = Path(self.root) / "claude" / "settings.json"
+        settings_file.parent.mkdir(parents=True)
+        text = '{"statusLine": {"type": "command", "command": "my-bar"}}'
+        settings_file.write_text(text, encoding="utf-8")
+        self.item("claude_quota")
+        self.assertEqual(self.screen.values()["claude_quota"], "custom")
+        self.screen.change(1)
+        self.assertEqual(self.screen.message, "Claude quota hook: statusLine is set to another command; left as it is")
+        self.assertEqual(settings_file.read_text(encoding="utf-8"), text)
+        settings_file.write_text("{oops", encoding="utf-8")
+        self.assertEqual(self.screen.values()["claude_quota"], "unreadable")
+        self.screen.change(1)
+        self.assertTrue(self.screen.message.startswith("Claude quota hook: ") and "is not valid JSON" in self.screen.message)
+        self.assertEqual(settings_file.read_text(encoding="utf-8"), "{oops")
 
     def test_the_pin_lifetime_row_toggles_between_always_and_while_running_and_is_saved(self) -> None:
         self.item("pin_lifetime")

@@ -221,11 +221,12 @@ def launch_tmux_workspace(
     provider = get_provider(args.provider)
     identity = provider if profile is None else profile
     tmux = tmux or Tmux(socket=args.tmux_socket, names=identity.tmux)
+    centre_margin = (read_settings(profile.config_dir).centre_margin or 0) if profile is not None else 0
     try:
         ensure_workspace(tmux, cols, rows, _pane_value(args, "interval"), args.state_file, layout_path=args.layout_file,
                          workspaces_path=args.workspaces_file, provider=provider,
                          idle_ttl=_pane_value(args, "idle_ttl"), idle_cap=_pane_value(args, "idle_cap"), profile=profile,
-                         provider_given=_given(args, "provider"))
+                         provider_given=_given(args, "provider"), centre_margin=centre_margin)
     except (TmuxError, ValueError) as exc:
         print(f"{identity.bin_name}: tmux workspace unavailable ({exc}); starting standalone", file=sys.stderr)
         return False

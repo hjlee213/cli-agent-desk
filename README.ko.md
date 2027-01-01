@@ -241,6 +241,8 @@ desk-agy --install-statusline        # ~/.gemini/antigravity-cli/settings.json�
 
 `{"statusLine": {"type": "command", "command": "python3 /path/to/cli-agent-desk/bin/statusline-usage claude"}}` 같은 `statusLine` 항목을 출력하므로, 설정 파일에 직접 합치세요. 설정 파일은 이 명령이 수정하지 않습니다. 이미 `statusLine`이 있으면 그 항목을 보여 주고, 건드리지 않은 채 그 안에서 실행할 명령을 알려 줍니다. 그다음 CLI를 다시 시작해 응답이 한 번 끝나게 하세요.
 
+**설정 화면에서 켜기.** **Claude quota hook**과 **agy quota hook** 행(`,` 키, 기본값은 꺼짐)은 CLI의 `settings.json`에서 이 항목만 추가하거나 제거하고, 다른 키는 그대로 둡니다. 바꾸기 전에 파일을 옆에 `settings.json.bak`으로 복사해 두며, 심볼릭 링크로 연결된 파일은 링크가 가리키는 실제 파일에 씁니다. 이 항목과 정확히 같지 않은 `statusLine`은 `custom`, JSON 객체가 아닌 파일은 `unreadable`로 표시됩니다. 화면은 둘 다 쓰지 않고 그 이유를 알려 줍니다. 바꾼 뒤에는 CLI를 다시 시작하세요.
+
 훅은 상태 줄로 모델 이름을 출력하고 캐시를 원자적으로 다시 씁니다. 사용량 수치가 없으면 마지막 캐시를 그대로 둡니다. Claude Code는 `statusLine`에 `rate_limits`를 claude.ai Pro, Max, Ultra 구독자에게만, 그리고 첫 API 응답 이후에만 전달합니다. API 키로 로그인하면 이 파일은 만들어지지 않습니다.
 
 <details>

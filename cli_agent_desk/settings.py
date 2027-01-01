@@ -4,6 +4,8 @@
 opens it in a tmux popup, from the ``,`` key or the Set button (``App._open_settings``). It reads keys and clicks itself. The
 desk's panes pick the saved values up from config.json without a restart (``App._sync_settings``); the layout waits for the
 next start. A single-provider desk has no provider choice, so it has no "New provider" row and its accent can be its own colour.
+The two quota hook rows are not saved to config.json: they add or remove the statusLine hook in the CLI's settings.json
+(``statusline.toggle_hook``), and show the state found there.
 """
 
 from __future__ import annotations
@@ -38,11 +40,13 @@ from .keys import MOUSE_OFF, MOUSE_ON, MouseEvent, incomplete_tail, tokenize_key
 from .providers import get_provider
 from .providers.base import UiLabels
 from .shortcuts import LEFT, show_shortcuts
+from .statusline import hook_state, toggle_hook
 from .tmux_launcher import AUTO_EXIT_SECONDS, IDLE_CAP, IDLE_TTL_MINUTES
 from .ui import DIM, REVERSE, YELLOW, Row, _line, _text, emit, fit_line
 
 ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, see ``screen_items`` for the others
     ("layout", "Layout"),
+    ("centre_margin", "Centre margin"),
     ("interval", "Refresh"),
     ("mascot", "Mascot"),
     ("accent", "Accent"),
@@ -54,27 +58,37 @@ ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, s
     ("show_full_path", "Show full path"),
     ("scrollbar", "Scrollbar"),
     ("auto_exit", "Auto exit"),
+    ("claude_quota", "Claude quota hook"),
+    ("agy_quota", "agy quota hook"),
 )
+HOOK_ROWS = {"claude_quota": "claude", "agy_quota": "agy"}  # a row -> the provider whose CLI settings.json holds its statusLine
+LABEL_WIDTH = 18  # the longest label, "Claude quota hook", and one space before its value
 LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
 IDLE_TTLS = (0, 1, 2, 5, 10, 30)  # minutes; 0 leaves the age rule off
 IDLE_CAPS = (0, 2, 4, 8, 12)
+CENTRE_MARGINS = (0, 4, 8, 12, 16, 24)  # blank columns per side of the centre; 0 leaves them off
 HINT = "↑/↓ Move  Enter Change  Esc Close"
 HELP_LABEL = "Help"
 HELP_VALUE = "[ Show shortcuts ]"  # the row under the settings: Enter, a click or F1 shows the shortcut help (shortcuts.py)
 SETTINGS_FALLBACK_SIZE = (60, 30)  # columns and rows when the input is not a terminal (the popup itself is a share of the client)
 
 
-def screen_items(single: bool = False) -> tuple[tuple[str, str], ...]:
-    """The rows this desk shows, in order. A single-provider desk has no provider choice, so no "New provider" row."""
-    return tuple(item for item in ITEMS if not (single and item[0] == "default_provider"))
+def screen_items(installed: Sequence[str], single: bool = False) -> tuple[tuple[str, str], ...]:
+    """The rows this desk shows, in order. A single-provider desk has no provider choice, so no "New provider" row.
+    A quota hook row is shown only when its CLI is installed."""
+    hidden = {"default_provider"} if single else set()
+    hidden |= {key for key, name in HOOK_ROWS.items() if name not in installed}
+    return tuple(item for item in ITEMS if item[0] not in hidden)
 
 
 def current_values(config_dir: Path, installed: Sequence[str], single: bool = False) -> dict[str, object]:
-    """The values the screen shows: the saved ones, else the ones the desk would start with."""
+    """The values the screen shows: the saved ones, else the ones the desk would start with. The quota hook rows show the
+    state of their CLI's statusLine (``statusline.hook_state``), which is not in config.json."""
     saved = read_settings(config_dir)
-    return {
+    values: dict[str, object] = {
         "layout": saved.layout or LAYOUT_BOTTOM,
+        "centre_margin": saved.centre_margin or 0,
         "interval": REFRESH_SECONDS if saved.interval is None else saved.interval,
         "mascot": saved.mascot is not False,
         "accent": saved.accent or (BRAND_ACCENT if single else DEFAULT_ACCENT),
@@ -87,11 +101,14 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
         "scrollbar": saved.scrollbar is not False,
         "auto_exit": saved.auto_exit is True,
     }
+    values.update({key: hook_state(name) for key, name in HOOK_ROWS.items() if name in installed})
+    return values
 
 
 def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[object, ...]:
     return {
         "layout": LAYOUTS,
+        "centre_margin": CENTRE_MARGINS,
         "interval": INTERVALS,
         "mascot": (True, False),
         "accent": (BRAND_ACCENT, *ACCENTS) if single else tuple(ACCENTS),
@@ -109,6 +126,8 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
 def value_text(key: str, value: object) -> str:
     if key == "layout":
         return "bottom" if value == LAYOUT_BOTTOM else "columns"
+    if key == "centre_margin":
+        return "off" if value == 0 else f"{value} cols"
     if key == "interval":
         return f"{value:g} s"
     if key in ("mascot", "show_full_path", "scrollbar", "auto_exit"):
@@ -155,7 +174,7 @@ class SettingsScreen:
     message: str = ""
 
     def items(self) -> tuple[tuple[str, str], ...]:
-        return screen_items(self.single)
+        return screen_items(self.installed, self.single)
 
     def help_row(self) -> int:
         """Index of the Help row, the one after the last setting."""
@@ -180,6 +199,9 @@ class SettingsScreen:
         if self.cursor >= self.help_row():
             return
         key, label = self.items()[self.cursor]
+        if key in HOOK_ROWS:  # not in config.json: the CLI's own settings.json, toggled on or off
+            self.message = f"{label}: {toggle_hook(HOOK_ROWS[key])}"
+            return
         options = list(_options(key, self.installed, self.single))
         current = self.values()[key]
         if current not in options:
@@ -202,12 +224,12 @@ def screen_rows(screen: SettingsScreen) -> list[Row]:
     for index, (key, label) in enumerate(screen.items()):
         value = values[key]
         codes = accent_colours(str(value), screen.labels())[0] if key == "accent" else ""  # the name is drawn in its own colour
-        segs = [(f"{label:<15}", ""), (value_text(key, value), codes)]
+        segs = [(f"{label:<{LABEL_WIDTH}}", ""), (value_text(key, value), codes)]
         note = _note(key, values)
         if note:
             segs.append((f"  {note}", DIM))
         rows.append(_line(segs, REVERSE if index == screen.cursor else ""))
-    rows.append(_line([(f"{HELP_LABEL:<15}", ""), (HELP_VALUE, "")], REVERSE if screen.cursor == screen.help_row() else ""))
+    rows.append(_line([(f"{HELP_LABEL:<{LABEL_WIDTH}}", ""), (HELP_VALUE, "")], REVERSE if screen.cursor == screen.help_row() else ""))
     rows.append(_text(""))
     rows.append(_text(HINT, DIM))
     rows.append(_text(screen.message, YELLOW if screen.message else DIM))

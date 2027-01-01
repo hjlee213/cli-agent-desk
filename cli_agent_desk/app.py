@@ -89,9 +89,12 @@ from .tmux_launcher import (
     detach_pane_client,
     read_workspace_meta,
     reclaim_hidden,
+    refit_centre_margins,
     reset_pane_widths,
     running_agent_panes,
     save_current_tmux_widths,
+    set_border_accent,
+    set_centre_margin,
     stamp_centre_pane,
     toggle_pane,
 )
@@ -762,6 +765,11 @@ class App:
         state.show_full_path = saved.show_full_path is True
         state.scrollbar = saved.scrollbar is not False
         self.auto_exit = saved.auto_exit is True
+        if self.layout_path is not None:  # the centre margins are panes of the running desk: set them there now
+            try:
+                set_centre_margin(self._tmux_client(), saved.centre_margin or 0, self.layout_path)
+            except (TmuxError, ValueError, OSError):
+                pass  # no workspace on this server: the setting applies at the next start
         sort = saved.workspace_sort or "recent"
         if sort != state.workspace_sort:
             state.workspace_sort = sort
@@ -788,8 +796,7 @@ class App:
         state.provider_labels = {name: desk_labels(each.labels, accent) for name, each in self.providers.items()}
         if self._tmux is not None:
             try:
-                self._tmux.run("set-option", "-w", "-t", self._names.session, "pane-active-border-style",
-                               f"fg={state.labels.accent_tmux}")
+                set_border_accent(self._tmux, state.labels.accent_tmux)
             except (TmuxError, OSError):
                 pass  # no workspace on this server: the border keeps its colour until the next start
 
@@ -1838,6 +1845,7 @@ class App:
                 return
             self._tmux_client().resize_pane(pane, "L" if key == "[" else "R", RESIZE_STEP)
             save_current_tmux_widths(self._tmux_client(), self.layout_path)
+            refit_centre_margins(self._tmux_client(), self.layout_path)
             self._pane_width = self._size()[0]
         except (TmuxError, ValueError, OSError) as exc:
             self._notify(f"resize failed: {exc}")
@@ -1896,6 +1904,7 @@ class App:
             return
         try:
             save_current_tmux_widths(self._tmux_client(), self.layout_path, meta=meta, window_w=window_w)
+            refit_centre_margins(self._tmux_client(), self.layout_path, meta=meta)
         except (TmuxError, ValueError, OSError):
             pass
 
