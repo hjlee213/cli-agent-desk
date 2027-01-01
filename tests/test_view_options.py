@@ -425,11 +425,26 @@ class InlineSelectorAppTests(unittest.TestCase):
         render_screen(app.state, COLS, ROWS)
         cursor, offset = app.state.dropdown_cursor, app.state.list_offset
         self.wheel(self.row_of(Hit("dropdown", 1)), up=False)  # the /w/one row, under ALL
-        self.assertEqual(app.state.dropdown_cursor, cursor + 1)
+        self.assertEqual(app.state.dropdown_cursor, cursor)
         self.assertEqual(app.state.list_offset, offset)
         self.wheel(self.row_of(Hit("item", 3)), up=False)
         self.assertEqual(app.state.list_offset, offset + 1)
+        self.assertEqual(app.state.dropdown_cursor, cursor)
+
+    def test_the_wheel_scrolls_a_long_box_without_moving_its_highlight(self) -> None:
+        app = self.app
+        app.state.workspaces = [ALL_WORKSPACES, *(f"/w/d{n:02d}" for n in range(40))]
+        app._handle_key("w")
+        render_screen(app.state, COLS, ROWS)
+        cursor, top = app.state.dropdown_cursor, app.state.dropdown_offset
+        for _notch in range(3):
+            self.wheel(self.row_of(Hit("dropdown", 0)), up=False)
+        render_screen(app.state, COLS, ROWS)
+        self.assertEqual((app.state.dropdown_cursor, app.state.dropdown_offset), (cursor, top + 3))
+        app._handle_key("down")  # a key brings the view back to the highlight
+        render_screen(app.state, COLS, ROWS)
         self.assertEqual(app.state.dropdown_cursor, cursor + 1)
+        self.assertLessEqual(app.state.dropdown_offset, app.state.dropdown_cursor)
 
     def test_the_all_row_keeps_its_row_when_the_paths_appear(self) -> None:
         app = self.app

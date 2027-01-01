@@ -212,11 +212,11 @@ class DropdownTests(Harness):
         self.assertFalse(self.app.state.dropdown_open)
         self.assertEqual(self.app.state.workspace, ALL_WORKSPACES)
 
-    def test_wheel_scrolls_the_dropdown_cursor(self) -> None:
+    def test_wheel_over_the_dropdown_leaves_its_cursor_in_place(self) -> None:
         self.open_by_click()
         self.render()
-        self.wheel(2, self.button_y() + 3, up=False)  # over the ALL row: the box moves one entry down
-        self.assertEqual(self.app.state.dropdown_cursor, 1)  # from ALL (0) to "/w/one"
+        self.wheel(2, self.button_y() + 3, up=False)  # over the ALL row: the view scrolls, not the highlight
+        self.assertEqual(self.app.state.dropdown_cursor, 0)
         self.assertTrue(self.app.state.dropdown_open)
 
     def test_keyboard_navigation_apply_and_cancel(self) -> None:

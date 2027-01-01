@@ -1216,6 +1216,7 @@ class App:
             state.dropdown_cursor = next((i for i, entry in enumerate(entries)
                                           if entry.kind == "workspace" and entry.value == state.workspace), 0)
         state.dropdown_offset = 0
+        state.dropdown_follow = True
 
     def _handle_dropdown_add_key(self, key: str) -> None:
         state = self.state
@@ -1378,6 +1379,7 @@ class App:
         state.dropdown_mode = "agents"
         state.dropdown_cursor = 0
         state.dropdown_offset = 0
+        state.dropdown_follow = True
         state.workspace_input = ""
         state.focus = "list"
 
@@ -1443,12 +1445,14 @@ class App:
         state.dropdown_mode = "list"
         state.dropdown_cursor = 0
         state.dropdown_offset = 0
+        state.dropdown_follow = True
 
     def _enter_hidden_mode(self) -> None:
         state = self.state
         state.dropdown_mode = "hidden"
         state.dropdown_cursor = 0
         state.dropdown_offset = 0
+        state.dropdown_follow = True
 
     def _apply_dropdown(self, index: int) -> None:
         state = self.state
@@ -1499,6 +1503,12 @@ class App:
         state = self.state
         last = max(0, len(dropdown_entries(state)) - 1)
         state.dropdown_cursor = min(max(0, state.dropdown_cursor + step), last)
+        state.dropdown_follow = True
+
+    def _scroll_dropdown(self, step: int) -> None:
+        """Wheel over the box: move the view only; the highlight stays on its entry. Drawing clamps the offset."""
+        self.state.dropdown_follow = False
+        self.state.dropdown_offset = max(0, self.state.dropdown_offset + step)
 
     def _clamp_dropdown_cursor(self) -> int:
         """Keep the cursor on an existing row (the rows change when workspaces are added or hidden)."""
@@ -2045,7 +2055,7 @@ class App:
     def _wheel(self, kind: str, index: int, step: int) -> None:
         state = self.state
         if state.dropdown_open and state.dropdown_mode != "add" and kind in ("dropdown", "dropdown_search", "dropdown_edge"):
-            self._move_dropdown_cursor(step)  # over the box, the wheel moves through its entries
+            self._scroll_dropdown(step)
             return
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)

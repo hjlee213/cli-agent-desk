@@ -137,6 +137,7 @@ class ViewState:
     dropdown_open: bool = False
     dropdown_cursor: int = 0
     dropdown_offset: int = 0
+    dropdown_follow: bool = True  # False after a wheel scroll: the box view moves on its own while the highlight stays put
     dropdown_mode: str = "list"  # list | add | hidden | agents (the Agents dropdown under its row)
     workspace_input: str = ""  # the typed path while dropdown_mode is "add"
     added_workspaces: tuple[str, ...] = ()  # user-added folders, from the workspaces file
@@ -778,7 +779,7 @@ def _dropdown_window(state: ViewState, room: int) -> tuple[int, list[int]]:
         return 0, []
     heights = [_entry_rows(state, entry) for entry in scrolled]
     cursor = min(max(0, state.dropdown_cursor - fixed), len(scrolled) - 1)  # on a fixed row, the window goes to its top
-    start = fit_window(heights, cursor, max(0, state.dropdown_offset - fixed), inner, follow=True)
+    start = fit_window(heights, cursor, max(0, state.dropdown_offset - fixed), inner, follow=state.dropdown_follow)
     rows: list[int] = []
     for index in range(start, len(scrolled)):
         if len(rows) + heights[index] > inner:
