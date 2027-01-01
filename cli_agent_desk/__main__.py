@@ -50,6 +50,7 @@ from .desk import (
     single_desk,
     write_default_provider,
 )
+from .folder_browser import run_folder_browser
 from .layout_store import DEFAULT_LAYOUT_PATH, default_layout_path
 from .settings import run_settings
 from .workspace_store import DEFAULT_WORKSPACES_PATH, default_workspaces_path
@@ -143,6 +144,7 @@ def build_parser(bin_name: str | None = None, default_provider: str = DEFAULT_PR
                           help="save NAME as the provider new sessions start with, then exit")
     mode.add_argument("--settings", action="store_true",
                       help="change this desk's saved settings in a small screen (the , key or the Set button opens it inside the desk)")
+    mode.add_argument("--folder-browser", nargs="?", const="", metavar="START", help=argparse.SUPPRESS)  # the add-workspace popup
     parser.add_argument("--once", action="store_true", help="print one rendered frame to stdout and exit")
     # Left None when not given, so the saved setting (config.json) or the built-in default applies
     parser.add_argument("--interval", type=float, default=None,
@@ -292,6 +294,11 @@ def main(argv: Sequence[str] | None = None, *, desk: str | None = None) -> int:
     if args.idle_cap < 0:
         parser.error("--idle-cap must be 0 or more")
     _apply_provider_paths(args, profile)
+    if args.folder_browser is not None:  # the add-workspace popup: it only edits workspaces.json
+        if not _stdin_is_tty():
+            print(f"{profile.bin_name}: --folder-browser needs an interactive terminal", file=sys.stderr)
+            return 1
+        return run_folder_browser(args.folder_browser or None, args.workspaces_file)
     # Only commands that open the workspace move state; pane, toggle, kill and one-frame runs only read it.
     if not multi and not (args.install_statusline or args.toggle_pane or args.kill or args.center_runner or args.pane or args.once):
         _migrate_state(provider)

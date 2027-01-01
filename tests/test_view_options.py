@@ -137,7 +137,7 @@ class FullPathRenderTests(unittest.TestCase):
         plain = strip_ansi(render_pane("left", state, 40, 20))
         self.assertIn("  /home/u/work/app", plain)
         self.assertIn("  /home/u/play/app", plain)
-        self.assertIn("[x] Show full path", plain)
+        self.assertNotIn("Show full path", plain)  # the option is a settings row now, not a row of the box
         off = strip_ansi(render_pane("left", replace(state, show_full_path=False), 40, 20))
         self.assertNotIn("/home/u/work/app", off)  # the path is only on the dropdown when asked for
 
@@ -157,12 +157,11 @@ class FullPathRenderTests(unittest.TestCase):
         state = multi_state(workspaces=[ALL_WORKSPACES, "/w/one", "/w/two"], show_full_path=True, dropdown_open=True)
         render_pane("left", state, 32, 30)
         self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 1, pane="left").kind, "dropdown_edge")  # top border
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 2, pane="left"), Hit("dropdown", 0))  # full-path toggle
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 3, pane="left"), Hit("dropdown_search"))  # the search row
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left"), Hit("dropdown", 1))  # ALL, one row
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 5, pane="left"), Hit("dropdown", 2))  # one: name
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left"), Hit("dropdown", 2))  # one: path
-        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 7, pane="left"), Hit("dropdown", 3))  # two: name
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 2, pane="left"), Hit("dropdown_search"))  # the search row
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 3, pane="left"), Hit("dropdown", 0))  # ALL, one row
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left"), Hit("dropdown", 1))  # one: name
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 5, pane="left"), Hit("dropdown", 1))  # one: path
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left"), Hit("dropdown", 2))  # two: name
 
     def test_the_hidden_submenu_follows_the_option(self) -> None:
         state = multi_state(workspaces=[ALL_WORKSPACES], hidden_workspaces=("/w/old",), show_full_path=True,
@@ -172,8 +171,8 @@ class FullPathRenderTests(unittest.TestCase):
 
     def test_a_full_path_list_scrolls_by_rows_and_keeps_the_cursor_visible(self) -> None:
         many = [ALL_WORKSPACES] + [f"/w/proj{n:02d}" for n in range(20)]
-        # Entries: the full-path toggle 0, ALL 1, then proj00 at 2, so proj17 is entry 19.
-        state = multi_state(workspaces=many, show_full_path=True, dropdown_open=True, dropdown_cursor=19)
+        # Entries: ALL 0 (fixed), then proj00 at 1, so proj17 is entry 18.
+        state = multi_state(workspaces=many, show_full_path=True, dropdown_open=True, dropdown_cursor=18)
         frame = strip_ansi(render_screen(state, COLS, 20))
         self.assertIn("proj17", frame)
         self.assertGreater(state.dropdown_offset, 0)
@@ -251,39 +250,12 @@ class AgentsAppTests(unittest.TestCase):
         (self.config / desk_mod.CONFIG_FILE).write_text(json.dumps({"provider_filter": ["codex"]}), encoding="utf-8")
         self.assertEqual(self.make_app(self.profile).state.provider_filter, ())
 
-    def test_the_full_path_option_toggles_keeps_the_dropdown_open_and_is_saved(self) -> None:
+    def test_w_opens_on_the_current_workspace_and_the_box_has_no_full_path_row(self) -> None:
         app = self.app
         app._handle_key("w")
         self.assertEqual(app.state.dropdown_mode, "list")
-        self.assertEqual(app.state.dropdown_cursor, 1)  # opens on the current workspace (ALL), not on the toggle
-        app.state.dropdown_cursor = 0  # the full-path toggle is the first row
-        app._handle_key("\r")
-        self.assertTrue(app.state.show_full_path)
-        self.assertTrue(app.state.dropdown_open)
-        self.assertIs(self.saved()["show_full_path"], True)
-        again = self.make_app(self.profile)
-        self.assertTrue(again.state.show_full_path)
-
-    def test_the_full_path_option_keeps_the_other_saved_keys(self) -> None:
-        (self.config / desk_mod.CONFIG_FILE).write_text(json.dumps({"default_provider": "agy"}), encoding="utf-8")
-        app = self.make_app(self.profile)
-        app._handle_key("w")
-        app.state.dropdown_cursor = 0  # the full-path toggle
-        app._handle_key("\r")
-        self.assertEqual(self.saved(), {"default_provider": "agy", "show_full_path": True})
-
-    def test_a_single_provider_desk_gets_the_full_path_option_too(self) -> None:
-        single_profile = replace(desk_mod.single_desk(get_provider("claude")), config_dir=self.config)
-        app = self.make_app(single_profile)
-        app.state.workspaces = [ALL_WORKSPACES, "/w/one"]
-        app._handle_key("w")
-        app.state.dropdown_cursor = 0  # the full-path toggle
-        app._handle_key("\r")
-        self.assertTrue(app.state.show_full_path)
-        self.assertIs(self.saved()["show_full_path"], True)
-        app._handle_key("esc")
-        app._handle_key("f")  # no Agents dropdown on a single-provider desk
-        self.assertFalse(app.state.dropdown_open)
+        self.assertEqual(app.state.dropdown_cursor, 0)  # ALL is the current workspace, and the first row
+        self.assertNotIn("Show full path", strip_ansi(render_screen(app.state, COLS, ROWS)))
 
 
 class InlineSelectorRenderTests(unittest.TestCase):
@@ -296,12 +268,13 @@ class InlineSelectorRenderTests(unittest.TestCase):
         lines = self.lines(multi_state(dropdown_open=True, dropdown_mode="list"), 30)
         self.assertIn("Workspace:", lines[1])
         self.assertIn("┌", lines[2])
-        self.assertIn("[ ] Show full path", lines[3])  # the toggle is the first row of the box
-        self.assertIn("/ Search", lines[4])  # the search row sits under the toggle, above the workspaces
-        self.assertIn("└", lines[9])
-        self.assertIn("Agents:", lines[10])
-        self.assertIn("─", lines[11])  # the rule
-        self.assertIn("New Conversation", lines[12])
+        self.assertIn("/ Search", lines[3])  # the search row is the top of the box, with [+ Add] at its right end
+        self.assertIn("[+ Add]", lines[3])
+        self.assertIn("ALL workspaces", lines[4])  # ALL stays under it, above the workspaces that scroll
+        self.assertIn("└", lines[7])
+        self.assertIn("Agents:", lines[8])
+        self.assertIn("─", lines[9])  # the rule
+        self.assertIn("New Conversation", lines[10])
 
     def test_the_agents_box_hangs_from_the_agents_row_and_the_list_goes_on_below(self) -> None:
         lines = self.lines(multi_state(dropdown_open=True, dropdown_mode="agents", provider_filter=("claude",)), 30)
@@ -393,6 +366,23 @@ class InlineSelectorAppTests(unittest.TestCase):
     def wheel(self, screen_row: int, up: bool) -> None:
         self.app._handle_mouse(MouseEvent(64 if up else 65, 3, screen_row + 1, True))
 
+    def test_add_opens_the_folder_browser_in_tmux_and_refreshes(self) -> None:
+        app = self.app
+        app._tmux = mock.Mock()
+        with mock.patch.object(app_mod, "open_folder_browser") as popup, \
+                mock.patch.object(app, "refresh_data") as refresh:
+            app._open_add_box()
+        popup.assert_called_once()
+        refresh.assert_called_once()
+        self.assertNotEqual(app.state.dropdown_mode, "add")
+
+    def test_add_falls_back_to_the_path_box_when_the_popup_fails(self) -> None:
+        app = self.app
+        app._tmux = mock.Mock()
+        with mock.patch.object(app_mod, "open_folder_browser", side_effect=OSError("no popup")):
+            app._open_add_box()
+        self.assertEqual(app.state.dropdown_mode, "add")
+
     def test_one_selector_is_open_at_a_time_and_each_button_switches_or_closes(self) -> None:
         app = self.app
         app._handle_key("f")
@@ -430,26 +420,27 @@ class InlineSelectorAppTests(unittest.TestCase):
         self.app.state.conversations = [replace(conv(f"c{n:02d}", "/w/one", title=f"chat {n:02d}"), provider="claude")
                                         for n in range(20)]
         app = self.app
+        app.state.workspaces = [ALL_WORKSPACES, "/w/one"]
         app._handle_key("w")
         render_screen(app.state, COLS, ROWS)
         cursor, offset = app.state.dropdown_cursor, app.state.list_offset
-        self.wheel(self.row_of(Hit("dropdown", 2)), up=False)
+        self.wheel(self.row_of(Hit("dropdown", 1)), up=False)  # the /w/one row, under ALL
         self.assertEqual(app.state.dropdown_cursor, cursor + 1)
         self.assertEqual(app.state.list_offset, offset)
         self.wheel(self.row_of(Hit("item", 3)), up=False)
         self.assertEqual(app.state.list_offset, offset + 1)
         self.assertEqual(app.state.dropdown_cursor, cursor + 1)
 
-    def test_the_full_path_toggle_keeps_its_row_when_the_paths_appear(self) -> None:
+    def test_the_all_row_keeps_its_row_when_the_paths_appear(self) -> None:
         app = self.app
+        app.state.workspaces = [ALL_WORKSPACES, "/w/one"]
         app._handle_key("w")
-        toggle = self.row_of(Hit("dropdown", 0))
-        self.click(toggle)
-        self.assertTrue(app.state.show_full_path)
+        all_row = self.row_of(Hit("dropdown", 0))
+        app.state.show_full_path = True  # what the settings screen saves and _sync_settings applies, with the box open
         self.assertTrue(app.state.dropdown_open)
-        self.assertEqual(self.row_of(Hit("dropdown", 0)), toggle)  # it did not move down with the rows
+        self.assertEqual(self.row_of(Hit("dropdown", 0)), all_row)  # the fixed rows stay put while the paths appear below
 
-    def test_w_opens_on_the_current_workspace_not_on_the_toggle(self) -> None:
+    def test_w_opens_on_the_current_workspace(self) -> None:
         app = self.app
         app.state.workspaces = [ALL_WORKSPACES, "/w/one", "/w/two"]
         app.state.workspace_index = 2
@@ -508,7 +499,13 @@ class WorkspaceSearchTests(unittest.TestCase):
             self.app._handle_key(key)
 
     def names(self) -> list[str]:
-        return [entry.value for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
+        """The workspaces the search matches: ALL is not a match, it stays on top whatever the search is."""
+        return [entry.value for entry in ui_mod.dropdown_entries(self.app.state)
+                if entry.kind == "workspace" and entry.value != ALL_WORKSPACES]
+
+    def labels(self) -> list[str]:
+        return [entry.label for entry in ui_mod.dropdown_entries(self.app.state)
+                if entry.kind == "workspace" and entry.value != ALL_WORKSPACES]
 
     def lines(self) -> list[str]:
         return strip_ansi(render_pane("left", self.app.state, 32, 30)).split("\n")
@@ -521,32 +518,34 @@ class WorkspaceSearchTests(unittest.TestCase):
         self.keys(*"srv/")  # the full path counts too
         self.assertEqual(self.names(), ["/srv/work/app"])
 
-    def test_the_all_entry_is_listed_only_while_the_search_is_empty(self) -> None:
+    def test_the_all_entry_stays_on_top_while_the_search_filters_even_with_no_match(self) -> None:
         self.keys("w", "/", "a")
-        self.assertNotIn(ALL_WORKSPACES, self.names())
+        self.assertEqual(ui_mod.dropdown_entries(self.app.state)[0].value, ALL_WORKSPACES)
+        self.assertIn("ALL workspaces", self.lines()[4])  # the row under the search row, not in the list that scrolls
         self.keys("\x7f")
-        self.assertEqual(self.names()[0], ALL_WORKSPACES)
+        self.keys(*"zzz")
+        self.assertEqual(self.names(), [])
+        self.assertIn("ALL workspaces", self.lines()[4])
 
     def test_the_search_row_shows_the_text_with_a_cursor_while_typing(self) -> None:
         self.keys("w", "/", *"pr")
-        self.assertIn("/ pr_", self.lines()[4])  # the search row: under the Show full path row (3)
-        self.assertIn("Show full path", self.lines()[3])
+        self.assertIn("/ pr_", self.lines()[3])  # the top row of the box, with the [+ Add] button at its right end
+        self.assertIn("[+ Add]", self.lines()[3])
 
     def test_labels_keep_their_disambiguation_while_the_list_is_filtered(self) -> None:
         self.keys("w", "/", *"play")
-        labels = [entry.label for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
-        self.assertEqual(labels, ["app (play)"])
+        self.assertEqual(self.labels(), ["app (play)"])
         self.keys("\x7f", "\x7f", "\x7f", "\x7f", *"app")
-        labels = [entry.label for entry in ui_mod.dropdown_entries(self.app.state) if entry.kind == "workspace"]
-        self.assertEqual(labels, ["app (work)", "app (play)"])  # not plain "app"
+        self.assertEqual(self.labels(), ["app (work)", "app (play)"])  # not plain "app"
 
-    def test_a_search_with_no_match_shows_a_line_and_keeps_the_add_row(self) -> None:
+    def test_a_search_with_no_match_shows_a_line_and_keeps_the_add_button(self) -> None:
         self.keys("w", "/", *"zzz")
         self.assertEqual(self.names(), [])
-        self.assertIn("no match", self.lines()[5])
-        self.assertIn("+ Add workspace", "\n".join(self.lines()))
-        self.keys("\r")  # nothing to pick
+        self.assertIn("no match", self.lines()[5])  # the first scrolling row
+        self.assertIn("[+ Add]", self.lines()[3])
+        self.keys("\r")  # nothing to pick: ALL is not a match, so Enter does not take it
         self.assertTrue(self.app.state.dropdown_open)
+        self.assertEqual(self.app.state.workspace, ALL_WORKSPACES)
 
     def test_enter_picks_the_highlighted_match_and_closes_the_box_and_resets_the_search(self) -> None:
         self.keys("w", "/", *"beta", "\r")
@@ -571,7 +570,7 @@ class WorkspaceSearchTests(unittest.TestCase):
     def test_closing_the_box_resets_the_search(self) -> None:
         self.keys("w", "/", *"beta", "esc", "esc", "w")
         self.assertEqual((self.app.state.workspace_query, self.app.state.workspace_search), ("", False))
-        self.assertEqual(self.names(), self.PATHS)  # every workspace, the ALL entry too
+        self.assertEqual(self.names(), self.PATHS[1:])  # every workspace again, ALL on top as always
 
     def test_a_click_on_the_search_row_starts_typing(self) -> None:
         self.keys("w")
@@ -593,8 +592,9 @@ class WorkspaceSearchTests(unittest.TestCase):
         before = self.lines()
         self.app.state.dropdown_cursor = len(ui_mod.dropdown_entries(self.app.state)) - 1
         after = self.lines()
-        self.assertIn("Search", before[4])
-        self.assertIn("Search", after[4])  # the same row
+        self.assertIn("Search", before[3])
+        self.assertIn("Search", after[3])  # the same row: the search row is fixed at the top of the box
+        self.assertIn("ALL workspaces", after[4])  # and so is ALL, under it
         self.assertIn("proj29", "\n".join(after))  # the list scrolled to the last workspace
         self.assertNotIn("proj29", "\n".join(before))
 
@@ -629,7 +629,8 @@ class WorkspaceScrollbarTests(unittest.TestCase):
         for y in range(top, bottom + 1):
             self.assertEqual(display_width(lines[y]), 32, lines[y])
         self.assertTrue(all(lines[y][-1:] in self.BAR for y in range(top + 3, bottom)))  # every scrolling row has its bar cell
-        self.assertTrue(lines[top + 1].endswith("│"))  # the Show full path row keeps its border
+        self.assertTrue(lines[top + 1].endswith("│"))  # the search row keeps its border, and so does ALL below it
+        self.assertTrue(lines[top + 2].endswith("│"))
 
     def test_the_thumb_follows_the_cursor_to_the_top_and_the_bottom(self) -> None:
         state = self.state()
@@ -667,6 +668,79 @@ class WorkspaceScrollbarTests(unittest.TestCase):
             if kind == "entry":
                 self.assertIn(entries[index].label, lines[y])
 
+    def test_the_scrollbar_setting_off_draws_no_bar_and_keeps_the_borders(self) -> None:
+        state = self.state(scrollbar=False)
+        self.assertEqual(self.bar_rows(self.lines(state)), [])
+        lines = self.lines(state)
+        top = lines.index(next(line for line in lines if line.startswith("┌")))
+        self.assertTrue(lines[top + 3].endswith("│"))  # a scrolling row has its plain border
+
+
+def _conversations(count: int, workspace: str = "/w/one") -> list:
+    return [replace(conv(f"c{n:02d}", workspace, title=f"chat {n:02d}"), provider="claude") for n in range(count)]
+
+
+class ConversationScrollbarTests(unittest.TestCase):
+    """The conversation list's scrollbar: a column at the panel's right edge, drawn only while the list overflows."""
+
+    BAR = ("█", "░")
+    # The list gets 8 rows: the pane's 14 less the header (title, button, Agents row, rule) and the two footer lines
+    WIDTH, ROWS_SHOWN, LIST_ROWS = 32, 14, 8
+
+    def state(self, **overrides) -> ViewState:
+        base = dict(conversations=_conversations(12), workspaces=[ALL_WORKSPACES, "/w/one"])
+        base.update(overrides)
+        return multi_state(**base)
+
+    def lines(self, state: ViewState) -> list[str]:
+        return strip_ansi(render_pane("left", state, self.WIDTH, self.ROWS_SHOWN)).split("\n")
+
+    def list_lines(self, state: ViewState) -> list[str]:
+        return self.lines(state)[4:4 + self.LIST_ROWS]  # below the header, above the footer
+
+    def bar_of(self, state: ViewState) -> list[str]:
+        """The last character of each list row: the bar's cell, or the row's own text when there is no bar."""
+        return [line[-1:] for line in self.list_lines(state)]
+
+    def test_the_bar_is_drawn_only_while_the_list_overflows(self) -> None:
+        self.assertTrue(all(cell in self.BAR for cell in self.bar_of(self.state())))
+        few = self.state(conversations=_conversations(1))
+        self.assertFalse(any(cell in self.BAR for cell in self.bar_of(few)))
+
+    def test_every_line_keeps_the_panel_width_and_the_bar_is_in_the_last_column(self) -> None:
+        for line in self.lines(self.state()):
+            self.assertEqual(display_width(line), self.WIDTH, line)
+        self.assertTrue(all(line[-1:] in self.BAR for line in self.list_lines(self.state())))
+
+    def test_the_thumb_follows_the_selection_down_the_list(self) -> None:
+        state = self.state()
+        top = self.bar_of(state).index("█")
+        state.selected = len(ui_mod.visible_items(state)) - 1  # the last conversation
+        state.list_follow = True
+        self.assertGreater(self.bar_of(state).index("█"), top)  # the thumb moved down the track
+        self.assertIn("chat 11", "\n".join(self.list_lines(state)))  # and the list scrolled to it
+
+    def test_the_setting_off_draws_no_bar_and_the_rows_keep_the_full_width(self) -> None:
+        state = self.state(scrollbar=False)
+        self.assertFalse(any(cell in self.BAR for cell in self.bar_of(state)))
+        self.assertEqual(display_width(self.list_lines(state)[1]), self.WIDTH)
+
+    def test_the_bar_column_takes_no_click_but_the_rows_still_select(self) -> None:
+        state = self.state()
+        render_pane("left", state, self.WIDTH, self.ROWS_SHOWN)
+        self.assertEqual(hit_test(state, self.WIDTH, self.ROWS_SHOWN, self.WIDTH - 1, 6, pane="left"), Hit("list_bar"))
+        self.assertEqual(hit_test(state, self.WIDTH, self.ROWS_SHOWN, 2, 6, pane="left").kind, "item")  # the row's text
+
+    def test_korean_titles_and_a_search_snippet_keep_the_bar_in_its_column(self) -> None:
+        conversations = _conversations(8)
+        conversations[0] = replace(conversations[0], title="한글 제목이 아주 길어서 잘리는 대화 이름입니다")
+        state = self.state(conversations=conversations, body_hits={("claude", "c00"): "검색 결과 문장 한 줄"},
+                           body_query="검색")  # the first conversation is a three-row item, and it is in the window
+        lines = self.lines(state)
+        for line in lines:
+            self.assertEqual(display_width(line), self.WIDTH, line)
+        self.assertTrue(any("검색 결과" in line for line in lines))  # the three-row item shows its snippet
+        self.assertTrue(all(line[-1:] in self.BAR for line in self.list_lines(state)))
 
 
 class WorkspaceSortAppTests(unittest.TestCase):

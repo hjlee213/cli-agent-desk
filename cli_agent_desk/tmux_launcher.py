@@ -20,6 +20,7 @@ from pathlib import Path
 from .active_state import ActiveState, now_iso, read_active_state, write_active_state
 from .data import ConversationSummary, existing_dir, merge_conversations
 from .desk import BRAND_ACCENT, LAYOUT_BOTTOM, LAYOUT_COLUMNS, DeskProfile, desk_labels
+from .folder_browser import FOLDER_POPUP_SIZE
 from .layout_store import SavedLayout, clear_layout, read_layout, with_widths, write_layout
 from .pins import load_pins, pins_path
 from .providers import DEFAULT_PROVIDER, Provider, get_provider
@@ -134,6 +135,27 @@ def pane_shell_command(
     layout = [] if profile is None else ["--layout", profile.layout]  # the workspace's layout, fixed until its next start
     return shlex.join(["env", f"{names.in_tmux_env}=1", *self_command(provider, profile), *args, *layout,
                        *_provider_flags(provider, multi=multi, explicit=explicit_provider), *_socket_flags(names, socket)])
+
+
+def open_folder_browser(
+    tmux: Tmux,
+    provider: Provider,
+    profile: DeskProfile | None = None,
+    start: str | None = None,
+    workspaces_path: Path | None = None,
+) -> None:
+    """Open the folder browser (``--folder-browser``) in a tmux popup over the desk, as the settings screen is opened.
+
+    ``start`` is the folder it opens at when that is a folder, else HOME. ``workspaces_path`` is the workspaces.json
+    it adds to (the desk's own when None). The call returns when the popup closes, so the caller can refresh then.
+    Raises ``TmuxError`` or ``OSError``, as ``Tmux.run`` does.
+    """
+    args = ["--folder-browser", start or ""]
+    if workspaces_path is not None:
+        args += ["--workspaces-file", str(workspaces_path)]
+    command = pane_shell_command(args, provider=provider, socket=tmux.socket, profile=profile)
+    cols, rows = FOLDER_POPUP_SIZE
+    tmux.run("display-popup", "-E", "-w", str(cols), "-h", str(rows), "-T", " Add workspace ", command)
 
 
 def _with_layout_file(args: list[str], layout_path: Path | None) -> list[str]:

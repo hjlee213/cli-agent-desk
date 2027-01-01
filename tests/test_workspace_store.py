@@ -343,22 +343,19 @@ def dropdown_state(**overrides) -> ViewState:
 
 
 class DropdownEntriesTests(unittest.TestCase):
-    def test_list_mode_has_the_full_path_option_first_then_the_workspaces_and_add(self) -> None:
+    def test_list_mode_has_all_first_then_the_workspaces_and_no_add_or_full_path_row(self) -> None:
         entries = dropdown_entries(dropdown_state())
-        self.assertEqual([entry.kind for entry in entries], ["full_path", "workspace", "workspace", "workspace", "add"])
-        self.assertEqual(entries[0], DropdownEntry("full_path", "", "[ ] Show full path"))
-        self.assertEqual(entries[1].label, "ALL workspaces")
-        self.assertEqual(entries[2], DropdownEntry("workspace", "/w/one", "one"))
-        self.assertEqual(entries[4], DropdownEntry("add", "", "+ Add workspace…"))
-        on = dropdown_entries(dropdown_state(show_full_path=True))
-        self.assertEqual(on[0].label, "[x] Show full path")
+        self.assertEqual([entry.kind for entry in entries], ["workspace", "workspace", "workspace"])
+        self.assertEqual(entries[0], DropdownEntry("workspace", ALL_WORKSPACES, "ALL workspaces"))
+        self.assertEqual(entries[1], DropdownEntry("workspace", "/w/one", "one"))
+        self.assertEqual(entries[2], DropdownEntry("workspace", "/w/two", "two"))
 
     def test_hidden_menu_shows_only_when_something_is_hidden(self) -> None:
         self.assertNotIn("hidden_menu", [e.kind for e in dropdown_entries(dropdown_state())])
         entries = dropdown_entries(dropdown_state(hidden_workspaces=("/w/a", "/w/b")))
-        self.assertEqual(entries[-2], DropdownEntry("add", "", "+ Add workspace…"))
+        self.assertEqual(entries[-2], DropdownEntry("workspace", "/w/two", "two"))
         self.assertEqual(entries[-1], DropdownEntry("hidden_menu", "", "Hidden (2)…"))
-        self.assertEqual(entries[0].kind, "full_path")
+        self.assertEqual(entries[0].value, ALL_WORKSPACES)
 
     def test_hidden_mode_lists_back_then_the_hidden_workspaces(self) -> None:
         entries = dropdown_entries(dropdown_state(dropdown_mode="hidden", hidden_workspaces=("/w/one",)))
@@ -490,11 +487,12 @@ class DropdownHitTests(unittest.TestCase):
         self.assertEqual((first.kind, first.index), ("dropdown", 1))
         self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 5, pane="left").kind, "dropdown_edge")
 
-    def test_list_mode_add_row_is_a_dropdown_option(self) -> None:
+    def test_list_mode_has_the_search_row_then_all_under_the_top_edge(self) -> None:
         state = dropdown_state(workspaces=[ALL_WORKSPACES, "/w/one"])
         render_pane("left", state, 32, 30)
-        add = hit_test(state, 32, 30, 2, BUTTON_ROW + 6, pane="left")  # the toggle, the search row, ALL, one, then the add row
-        self.assertEqual((add.kind, add.index), ("dropdown", 3))
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 2, pane="left"), Hit("dropdown_search"))
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 3, pane="left"), Hit("dropdown", 0))  # ALL, fixed
+        self.assertEqual(hit_test(state, 32, 30, 2, BUTTON_ROW + 4, pane="left"), Hit("dropdown", 1))  # one
 
 
 # --------------------------------------------------------------------------
@@ -564,7 +562,7 @@ class WorkspaceAppHarness(unittest.TestCase):
         return wsp.read_workspace_prefs(self.prefs_path)
 
     def entry_index(self, kind: str, value: str = "") -> int:
-        """Row index of the open box's entry of ``kind`` (and ``value`` for a workspace): the full-path toggle comes first."""
+        """Row index of the open box's entry of ``kind`` (and ``value`` for a workspace): ALL comes first."""
         return next(i for i, e in enumerate(dropdown_entries(self.app.state)) if e.kind == kind and (not value or e.value == value))
 
     def select_in_dropdown(self, path: str) -> None:
@@ -574,15 +572,24 @@ class WorkspaceAppHarness(unittest.TestCase):
         """Screen row of the workspace button: the list panel starts under the top bar."""
         return compute_geometry(self.app.state, COLS, ROWS).body_y + BUTTON_ROW
 
+    def search_y(self) -> int:
+        """Screen row of the search row: the top edge is one row under the button, and the search row is under it."""
+        return self.button_y() + 2
+
+    def add_button_x(self) -> int:
+        """A column on the [+ Add] button: the list panel is the left column, and the button sits before its right border."""
+        width = compute_geometry(self.app.state, COLS, ROWS).columns[0][2]
+        return ui_mod._search_add_span(width)[0] + 1
+
     def option_y(self, index: int) -> int:
         """Screen row of dropdown row ``index`` in list or hidden mode: the top edge is one row under the button.
 
-        The list's head rows (the full-path toggle, the search row) stay above the scrolling rows, which start under them.
+        The list's head rows (the search row, then ALL) stay above the scrolling rows, which start under them.
         """
         self.render()
         state = self.app.state
         if state.dropdown_mode == "list" and index == 0:
-            return self.button_y() + 2  # the full-path toggle
+            return self.button_y() + 3  # ALL, under the search row
         return self.button_y() + 2 + len(ui_mod._box_head(state)) + index - state.dropdown_offset
 
 
@@ -607,7 +614,7 @@ class AddWorkspaceFlowTests(WorkspaceAppHarness):
         state = self.app.state
         self.assertTrue(state.dropdown_open)
         self.render()
-        self.click(2, self.option_y(self.entry_index("add")))  # the "+ Add workspace…" row follows the workspaces
+        self.click(self.add_button_x(), self.search_y())  # the [+ Add] button on the search row, above ALL
         self.assertEqual(state.dropdown_mode, "add")
         self.assertIn("Add workspace path:", strip_ansi(self.render()))
         self.type_text(str(self.extra))
@@ -723,7 +730,7 @@ class RemoveHideFlowTests(WorkspaceAppHarness):
         self.keys("esc", "w")
         self.select_in_dropdown("/w/two")
         self.keys("w")
-        self.app.state.dropdown_cursor = self.entry_index("add")
+        self.app.state.dropdown_cursor = self.entry_index("workspace", ALL_WORKSPACES)
         self.keys("d")
         self.assertEqual(self.app.state.message, "cannot remove this item")
 

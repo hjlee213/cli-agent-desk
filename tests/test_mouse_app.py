@@ -190,7 +190,7 @@ class DropdownTests(Harness):
     def test_button_click_opens_and_second_click_closes(self) -> None:
         self.open_by_click()
         self.assertTrue(self.app.state.dropdown_open)
-        self.assertEqual(self.app.state.dropdown_cursor, 1)  # the current workspace (ALL), not the full-path toggle at 0
+        self.assertEqual(self.app.state.dropdown_cursor, 0)  # the current workspace (ALL), the first row
         self.render()
         self.click(2, self.button_y())
         self.assertFalse(self.app.state.dropdown_open)
@@ -198,8 +198,8 @@ class DropdownTests(Harness):
     def test_clicking_an_option_applies_the_workspace_and_closes(self) -> None:
         self.open_by_click()
         self.render()
-        # Button row is B, top edge B+1, then the rows from B+2: the full-path toggle, the search row, ALL, then "/w/one" at B+5.
-        self.click(2, self.button_y() + 5)
+        # Button row is B, top edge B+1, then the search row at B+2, ALL at B+3 and "/w/one" at B+4.
+        self.click(2, self.button_y() + 4)
         self.assertFalse(self.app.state.dropdown_open)
         self.assertEqual(self.app.state.workspace, "/w/one")
         self.assertEqual(self.app.state.selected, 0)
@@ -215,7 +215,7 @@ class DropdownTests(Harness):
         self.open_by_click()
         self.render()
         self.wheel(2, self.button_y() + 3, up=False)  # over the ALL row: the box moves one entry down
-        self.assertEqual(self.app.state.dropdown_cursor, 2)  # from ALL (1) to "/w/one"
+        self.assertEqual(self.app.state.dropdown_cursor, 1)  # from ALL (0) to "/w/one"
         self.assertTrue(self.app.state.dropdown_open)
 
     def test_keyboard_navigation_apply_and_cancel(self) -> None:
@@ -223,7 +223,7 @@ class DropdownTests(Harness):
         self.assertTrue(self.app.state.dropdown_open)
         self.app._handle_key("j")
         self.app._handle_key("j")
-        self.assertEqual(self.app.state.dropdown_cursor, 3)  # ALL (1), "/w/one" (2), "/w/two" (3)
+        self.assertEqual(self.app.state.dropdown_cursor, 2)  # ALL (0), "/w/one" (1), "/w/two" (2)
         self.app._handle_key("k")
         self.app._handle_key("\r")
         self.assertFalse(self.app.state.dropdown_open)

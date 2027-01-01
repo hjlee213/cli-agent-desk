@@ -187,17 +187,19 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
 
     def test_the_frame_shows_each_value_and_the_highlight_at_two_sizes(self) -> None:
         self.save({"layout": "bottom", "interval": 120, "accent": "red", "default_provider": "claude"})
-        wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 14)).split("\n")
-        self.assertEqual(len(wide), 12)  # nine rows, a blank, the keys and the message
+        wide = ui.strip_ansi(settings_mod.render_settings(self.screen, 60, 16)).split("\n")
+        self.assertEqual(len(wide), 14)  # eleven rows, a blank, the keys and the message
         self.assertTrue(wide[0].startswith("Layout") and "bottom" in wide[0] and "next start" in wide[0])
         self.assertIn("120 s", wide[1])
         self.assertIn("■ red", wide[3])
         self.assertIn("claude", wide[4])
         self.assertTrue(wide[7].startswith("Pin lifetime") and "always" in wide[7] and "new pins only" in wide[7])
-        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 11)).split("\n")
-        self.assertEqual(len(narrow), 11)
+        self.assertTrue(wide[9].startswith("Show full path") and "off" in wide[9])
+        self.assertTrue(wide[10].startswith("Scrollbar") and "on" in wide[10])
+        narrow = ui.strip_ansi(settings_mod.render_settings(self.screen, 38, 13)).split("\n")
+        self.assertEqual(len(narrow), 13)
         self.assertTrue(all(len(line) <= 38 for line in narrow))
-        self.assertIn("Esc Close", narrow[10])  # the nine rows and the blank line come first
+        self.assertIn("Esc Close", narrow[12])  # the eleven rows and the blank line come first
 
     def test_the_pin_lifetime_row_toggles_between_always_and_while_running_and_is_saved(self) -> None:
         self.item("pin_lifetime")
@@ -224,6 +226,25 @@ class SettingsScreenTests(ConfigTempMixin, unittest.TestCase):
         self.assertEqual(self.saved(), {"workspace_sort": "created"})
         self.screen.change(1)
         self.assertEqual(self.saved(), {"workspace_sort": "recent"})
+
+    def test_the_full_path_and_scrollbar_rows_toggle_and_are_saved(self) -> None:
+        self.item("show_full_path")
+        self.assertEqual(self.screen.values()["show_full_path"], False)  # the default: off, nothing saved yet
+        self.screen.change(1)
+        self.assertIs(self.saved()["show_full_path"], True)
+        self.screen.change(1)
+        self.assertIs(self.saved()["show_full_path"], False)
+        self.item("scrollbar")
+        self.assertEqual(self.screen.values()["scrollbar"], True)  # the default: on
+        self.screen.change(1)
+        self.assertIs(self.saved()["scrollbar"], False)
+        self.assertEqual(self.screen.message, "Scrollbar: saved")
+        self.assertIs(desk_mod.read_settings(self.config_dir).scrollbar, False)
+
+    def test_a_scrollbar_value_that_is_not_a_boolean_reads_as_missing_and_stays_on(self) -> None:
+        self.save({"scrollbar": "no"})
+        self.assertIsNone(desk_mod.read_settings(self.config_dir).scrollbar)
+        self.assertEqual(self.screen.values()["scrollbar"], True)
 
     def test_a_workspace_sort_value_that_is_not_known_reads_as_recent(self) -> None:
         self.save({"workspace_sort": "size"})
@@ -315,6 +336,13 @@ class AppSettingsTests(ConfigTempMixin, unittest.TestCase):
         self.assertEqual(app.state.provider_labels["claude"].accent_sgr, "38;5;160")
         self.assertFalse(app.state.mascot)
         self.assertEqual((app.state.new_provider, app.provider.name), ("claude", "claude"))
+
+    def test_the_full_path_and_scrollbar_settings_reach_the_running_desk_at_once(self) -> None:
+        app = self.make_app()
+        self.assertEqual((app.state.show_full_path, app.state.scrollbar), (False, True))  # the defaults
+        self.save({"show_full_path": True, "scrollbar": False})
+        app._sync_settings()
+        self.assertEqual((app.state.show_full_path, app.state.scrollbar), (True, False))
 
     def test_nothing_is_read_again_until_the_file_changes(self) -> None:
         app = self.make_app()
@@ -425,7 +453,7 @@ class SettingsButtonTests(unittest.TestCase):
         popups = [argv for argv in calls if argv[3:4] == ["display-popup"]]
         self.assertEqual(len(popups), 2)  # the key and the click
         for argv in popups:
-            self.assertEqual(argv[4:11], ["-E", "-w", "40", "-h", "14", "-T", " Settings "])
+            self.assertEqual(argv[4:11], ["-E", "-w", "40", "-h", "16", "-T", " Settings "])  # the popup fits all eleven rows
             self.assertIn("--settings", argv[11])
 
     def test_standalone_desk_cli_only_says_where_settings_open(self) -> None:

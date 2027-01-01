@@ -145,13 +145,13 @@ class HitTestTests(unittest.TestCase):
         render_screen(s, 120, 35)
         self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW)).kind, "button")  # the button row toggles
         self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 1)).kind, "dropdown_edge")  # top border
-        # Rows from B+2: the full-path toggle, the search row, ALL, one, two, three, add; the bottom border is B+9.
-        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 3)).kind, "dropdown_search")
-        for offset, index in [(2, 0), (4, 1), (5, 2), (6, 3)]:
+        # Rows from B+2: the search row, ALL, one, two, three; the bottom border is B+7.
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 2)).kind, "dropdown_search")
+        for offset, index in [(3, 0), (4, 1), (5, 2), (6, 3)]:
             option = hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + offset))
             self.assertEqual((option.kind, option.index), ("dropdown", index))
-        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 9)).kind, "dropdown_edge")
-        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 10)).kind, "list_header")  # the rule: the list is below the box
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 7)).kind, "dropdown_edge")
+        self.assertEqual(hit_test(s, 120, 35, 2, screen_row(s, BUTTON_ROW + 8)).kind, "list_header")  # the rule: the list is below the box
         self.assertEqual(hit_test(s, 120, 35, 40, 3).kind, "center")  # hits go to the centre while open
 
 

@@ -138,6 +138,7 @@ class DeskSettings:
     pin_lifetime: str | None = None  # PIN_LIFETIMES: how long a conversation pinned from now on stays pinned
     show_full_path: bool | None = None  # the workspace dropdown shows each workspace's full path under its name
     workspace_sort: str | None = None  # WORKSPACE_SORTS: the order of the workspace selector
+    scrollbar: bool | None = None  # the scrollbars of the workspace selector and the conversation list; on unless false
 
 
 def read_config(config_dir: Path) -> dict[str, object]:
@@ -162,7 +163,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
     data = read_config(config_dir)
     layout, accent, provider = data.get("layout"), data.get("accent"), data.get("default_provider")
     mascot, lifetime, full_path = data.get("mascot"), data.get("pin_lifetime"), data.get("show_full_path")
-    sort = data.get("workspace_sort")
+    sort, scroll = data.get("workspace_sort"), data.get("scrollbar")
     return DeskSettings(
         layout=layout if layout in (LAYOUT_COLUMNS, LAYOUT_BOTTOM) else None,
         interval=_number(data, "interval", 1),
@@ -174,6 +175,7 @@ def read_settings(config_dir: Path) -> DeskSettings:
         pin_lifetime=lifetime if isinstance(lifetime, str) and lifetime in PIN_LIFETIMES else None,
         show_full_path=full_path if isinstance(full_path, bool) else None,
         workspace_sort=sort if isinstance(sort, str) and sort in WORKSPACE_SORTS else None,
+        scrollbar=scroll if isinstance(scroll, bool) else None,
     )
 
 

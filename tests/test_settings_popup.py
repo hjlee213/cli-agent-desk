@@ -85,7 +85,7 @@ class SettingsPopupTests(unittest.TestCase):
         config_dir = self.config_root / "cli-agent-desk" / "desk-cli"
         config_dir.mkdir(parents=True)
         (config_dir / "config.json").write_text(json.dumps({"default_provider": "claude", "other": 1}), encoding="utf-8")
-        popup = subprocess.Popen(["tmux", "-L", self.socket, "display-popup", "-E", "-w", "40", "-h", "12", "-T", " Settings ",
+        popup = subprocess.Popen(["tmux", "-L", self.socket, "display-popup", "-E", "-w", "40", "-h", "16", "-T", " Settings ",
                                   self.popup_command()], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(_reap, popup)
         time.sleep(3)  # the settings process starts and switches the terminal to raw mode before it reads keys

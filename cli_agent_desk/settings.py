@@ -50,6 +50,8 @@ ITEMS = (  # (config.json key, label), in screen order: every row of desk-cli, s
     ("idle_cap", "Idle cap"),
     ("pin_lifetime", "Pin lifetime"),
     ("workspace_sort", "Workspace sort"),
+    ("show_full_path", "Show full path"),
+    ("scrollbar", "Scrollbar"),
 )
 LAYOUTS = (LAYOUT_BOTTOM, LAYOUT_COLUMNS)
 INTERVALS = (15, 30, 60, 120, 300)  # seconds
@@ -76,6 +78,8 @@ def current_values(config_dir: Path, installed: Sequence[str], single: bool = Fa
         "idle_cap": IDLE_CAP if saved.idle_cap is None else saved.idle_cap,
         "pin_lifetime": saved.pin_lifetime or PIN_LIFETIME_ALWAYS,
         "workspace_sort": saved.workspace_sort or WORKSPACE_SORTS[0],
+        "show_full_path": saved.show_full_path is True,
+        "scrollbar": saved.scrollbar is not False,
     }
 
 
@@ -90,6 +94,8 @@ def _options(key: str, installed: Sequence[str], single: bool = False) -> tuple[
         "idle_cap": IDLE_CAPS,
         "pin_lifetime": (PIN_LIFETIME_ALWAYS, PIN_LIFETIME_RUNNING),
         "workspace_sort": WORKSPACE_SORTS,
+        "show_full_path": (True, False),
+        "scrollbar": (True, False),
     }[key]
 
 
@@ -98,7 +104,7 @@ def value_text(key: str, value: object) -> str:
         return "bottom" if value == LAYOUT_BOTTOM else "columns"
     if key == "interval":
         return f"{value:g} s"
-    if key == "mascot":
+    if key in ("mascot", "show_full_path", "scrollbar"):
         return "on" if value else "off"
     if key == "accent":
         return f"■ {value}"

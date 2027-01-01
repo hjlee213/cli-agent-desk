@@ -78,6 +78,7 @@ from .tmux_launcher import (
     Tmux,
     TmuxError,
     apply_saved_tmux_widths,
+    open_folder_browser,
     pane_shell_command,
     conv_has_pane,
     current_window_width,
@@ -99,6 +100,7 @@ from .ui import (
     layout_mode,
     render_pane,
     render_screen,
+    search_misses,
     selected_item,
     selected_providers,
     target_workspace,
@@ -123,7 +125,7 @@ __all__ = ["App", "build_pane_snapshot", "build_snapshot", "reload_state", "toke
 ENTER_SCREEN = "\x1b[?1049h\x1b[?25l"
 LEAVE_SCREEN = "\x1b[?25h\x1b[?1049l"
 REFRESH_SECONDS = 60.0
-SETTINGS_POPUP_SIZE = (40, 14)  # columns and rows of the settings popup (see _open_settings): nine rows, a blank, the hint, the message, and the border
+SETTINGS_POPUP_SIZE = (40, 16)  # columns and rows of the settings popup (see _open_settings): eleven rows, a blank, the hint, the message, and the border
 LIVE_REFRESH_GAP = 1.0  # minimum seconds between event-driven refreshes
 NOTICE_SECONDS = 4.0
 SEARCH_STOP_SECONDS = 5.0  # longest wait for a body search thread at exit (it stops at the next file)
@@ -206,10 +208,11 @@ def _new_view(interval: float, primary: Provider, providers: Mapping[str, Provid
     view = ViewState(interval=interval, refresh_in=math.ceil(interval), labels=desk_labels(primary.labels, accent),
                      bin_name=bin_name, new_provider=primary.name, desk_providers=tuple(providers) if len(providers) > 1 else (),
                      pinning=profile is not None, layout=layout, accent=accent)
-    if profile is not None:  # the Agents filter, the full-path option and the workspace order saved in config.json
+    if profile is not None:  # the Agents filter, the full-path option, the scrollbar and the workspace order saved in config.json
         saved = read_settings(profile.config_dir)
         view.provider_filter = read_provider_filter(profile.config_dir, view.desk_providers)
         view.show_full_path = saved.show_full_path is True
+        view.scrollbar = saved.scrollbar is not False
         view.workspace_sort = saved.workspace_sort or "recent"
     return view
 
@@ -721,6 +724,7 @@ class App:
                 self.bridge.idle_cap = self.idle_cap  # type: ignore[union-attr]
         state.mascot = saved.mascot is not False
         state.show_full_path = saved.show_full_path is True
+        state.scrollbar = saved.scrollbar is not False
         sort = saved.workspace_sort or "recent"
         if sort != state.workspace_sort:
             state.workspace_sort = sort
@@ -1079,8 +1083,7 @@ class App:
         elif key == "/":
             state.workspace_search = True
         elif key == "a":
-            state.dropdown_mode = "add"
-            state.workspace_input = ""
+            self._open_add_box()
         elif key in ("d", "x"):
             self._remove_highlighted()
         elif key == "h":
@@ -1100,7 +1103,7 @@ class App:
             self._move_dropdown_cursor(-1 if key == "up" else 1)
         elif key in ("\r", "\n"):
             entry = self._highlighted()
-            if entry is not None and entry.kind == "workspace":
+            if entry is not None and entry.kind == "workspace" and not search_misses(state):
                 self._activate_dropdown_entry(self._clamp_dropdown_cursor())
         elif key == "esc":  # the text is empty here (see _handle_dropdown_list_key): a second Esc closes the box
             self._close_dropdown()
@@ -1114,8 +1117,9 @@ class App:
         state = self.state
         state.workspace_query = query
         entries = dropdown_entries(state)
-        if query.strip():
-            state.dropdown_cursor = next((i for i, entry in enumerate(entries) if entry.kind == "workspace"), 0)
+        if query.strip():  # the first workspace that matches; ALL is not a match, it only stays on top
+            state.dropdown_cursor = next((i for i, entry in enumerate(entries)
+                                          if entry.kind == "workspace" and entry.value != ALL_WORKSPACES), 0)
         else:
             state.dropdown_cursor = next((i for i, entry in enumerate(entries)
                                           if entry.kind == "workspace" and entry.value == state.workspace), 0)
@@ -1297,10 +1301,22 @@ class App:
         self._save_view_setting({"provider_filter": list(state.provider_filter)})
         self._notify(f"agents: {', '.join(selected_providers(state)) or 'all'}")
 
-    def _toggle_full_path(self) -> None:
+    def _open_add_box(self) -> None:
+        """[+ Add] or ``a``: the folder browser in a tmux popup. Standalone, or when the popup cannot open, the add-path
+        box replaces the selector's rows until Esc or Enter."""
         state = self.state
-        state.show_full_path = not state.show_full_path
-        self._save_view_setting({"show_full_path": state.show_full_path})
+        state.workspace_search = False  # the add takes the keys, not the search text; the query still filters the list
+        if self._tmux is not None and self.profile is not None:
+            try:
+                open_folder_browser(self._tmux, self.provider, self.profile, start=state.workspace,
+                                    workspaces_path=self.workspaces_path)
+            except (TmuxError, OSError) as exc:
+                self._notify(f"folder browser: {exc}")  # e.g. a tmux without display-popup (3.2 or later)
+            else:
+                self.refresh_data()  # at once: a later save of the stale lists would drop the new folder
+                return
+        state.dropdown_mode = "add"
+        state.workspace_input = ""
 
     def _save_view_setting(self, changes: dict[str, object]) -> None:
         """Save a view option to config.json. The desk keeps the new value for this run even when the save fails."""
@@ -1360,10 +1376,6 @@ class App:
         entry = entries[index]
         if entry.kind == "workspace":
             self._apply_dropdown(state.workspaces.index(entry.value))  # entry rows are not workspace indexes any more
-        elif entry.kind == "add":
-            state.dropdown_mode = "add"
-            state.workspace_input = ""
-            state.workspace_search = False  # the add box takes the keys, not the search text; the query still filters the list
         elif entry.kind == "hidden_menu":
             state.workspace_search = False
             self._enter_hidden_mode()
@@ -1373,8 +1385,6 @@ class App:
             self._unhide(entry.value)
         elif entry.kind == "provider":
             self._toggle_agent(entry.value)
-        elif entry.kind == "full_path":
-            self._toggle_full_path()
 
     def _cycle_new_provider(self) -> None:
         """Step the New row's provider to the next installed one. Every step is saved to config.json at once, so it survives a restart."""
@@ -1862,6 +1872,9 @@ class App:
             if hit.kind == "dropdown_search":
                 state.workspace_search = True  # a click on the search row starts typing, as ``/`` does
                 return
+            if hit.kind == "dropdown_add":
+                self._open_add_box()  # the [+ Add] button, as ``a`` does
+                return
             if hit.kind == "dropdown_edge":
                 return  # the box's edges and the add box keep it open
             # The row that opened the box closes it; the other selector's row switches to it. Any other click closes
@@ -1906,7 +1919,7 @@ class App:
             self._toggle_pin(visible_items(state)[hit.index])
         elif hit.kind == "item":
             self._click_item(hit.index)
-        elif hit.kind in ("list_header", "list_blank"):
+        elif hit.kind in ("list_header", "list_blank", "list_bar"):  # the scrollbar has no action: a click only takes focus
             state.focus = "list"
         elif hit.kind == "center":
             state.focus = "center"
@@ -1945,7 +1958,7 @@ class App:
             return
         if kind == "center":
             self._scroll_transcript(-step * WHEEL_LINES)
-        elif kind in ("item", "item_marker", "list_header", "list_blank", "button", "agents") and self.mode != "right":
+        elif kind in ("item", "item_marker", "list_header", "list_blank", "list_bar", "button", "agents") and self.mode != "right":
             self._scroll_list(step)
 
     # ----- launching -------------------------------------------------------
