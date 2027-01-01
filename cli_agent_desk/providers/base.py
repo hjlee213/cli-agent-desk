@@ -64,7 +64,7 @@ class UiLabels:
         return f"Press Enter to start new {self.provider} session here, or o to open in new window."
 
 
-# The TUI reaches every provider through this shape. ``running_ids`` and ``transcript_stamp`` are not called by the app yet.
+# The TUI reaches every provider through this shape.
 # ``Conversation`` is the existing record under the survey's name. It differs from the proposed dataclass: it has
 # ``project_id`` and ``status`` and derives ``running`` from ``status`` (``is_running``), instead of storing a ``running`` field.
 Conversation = ConversationSummary
@@ -87,7 +87,6 @@ class Provider(Protocol):
     icon_name: str  # GTK host icon name
 
     def list_conversations(self, limit: int = 200) -> list[Conversation]: ...
-    def running_ids(self) -> set[str]: ...
     def live_states(self) -> dict[str, LiveSession]: ...  # conversation id -> run state, for live processes only
     def live_stamp(self) -> object | None:
         """Cheap value that moves when a live run state may have changed; None when there is no such signal."""

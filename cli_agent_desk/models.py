@@ -6,6 +6,7 @@ knows where a conversation came from.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -13,6 +14,17 @@ from datetime import datetime, timezone
 ALL_WORKSPACES = "ALL"
 DEFAULT_WINDOW = 1_000_000
 _TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$")
+
+
+def canonical_path(path: str) -> str:
+    """``path`` in one spelling: repeated slashes, ``.`` parts and a trailing slash dropped, ``..`` resolved.
+
+    ``/a//app/`` and ``/a/app`` name one folder. Empty text and the ``ALL_WORKSPACES`` sentinel come back unchanged.
+    """
+    if not path or path == ALL_WORKSPACES:
+        return path
+    normal = os.path.normpath(path)
+    return "/" + normal.lstrip("/") if normal.startswith("//") else normal  # POSIX keeps exactly two leading slashes
 
 
 @dataclass(frozen=True)

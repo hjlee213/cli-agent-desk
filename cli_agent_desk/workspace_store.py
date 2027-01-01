@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._storage import atomic_write_json
-from .data import ALL_WORKSPACES
+from .data import ALL_WORKSPACES, canonical_path
 from .providers import Provider, get_provider
 
 
@@ -51,9 +51,7 @@ def _clean_paths(raw: object) -> tuple[str, ...]:
     for item in raw:
         if not isinstance(item, str):
             continue
-        text = item.strip()
-        if len(text) > 1:
-            text = text.rstrip("/") or "/"
+        text = canonical_path(item.strip())  # before the duplicate check: "/a//app/" and "/a/app" are one folder
         if not text or text == ALL_WORKSPACES or text in cleaned:
             continue
         cleaned.append(text)

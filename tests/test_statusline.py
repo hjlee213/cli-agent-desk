@@ -71,6 +71,24 @@ class HookTests(unittest.TestCase):
         self.assertEqual(set(written["quota"]), {"gemini-5h", "gemini-weekly"})
         self.assertNotIn("reset_in_seconds", written["quota"]["gemini-5h"])
 
+    def test_a_window_the_payload_lacks_keeps_its_last_figures(self) -> None:
+        run_hook("claude", CLAUDE_PAYLOAD, self.quota)
+        run_hook("claude", {"rate_limits": {"five_hour": {"used_percentage": 10, "resets_at": NOW + 3600}}}, self.quota)
+        written = json.loads(self.quota.read_text(encoding="utf-8"))
+        self.assertEqual(written["five_hour"], {"used_pct": 10, "resets_at": NOW + 3600})
+        self.assertEqual(written["seven_day"], {"used_pct": 26, "resets_at": NOW + 86400})  # kept, not erased
+        quota = load_claude_quota(self.quota, now=NOW)
+        self.assertEqual((quota.five_hour_remaining_pct, quota.weekly_remaining_pct), (90.0, 74.0))
+
+    def test_an_agy_quota_the_payload_lacks_keeps_its_last_figures(self) -> None:
+        run_hook("agy", AGY_PAYLOAD, self.quota)
+        run_hook("agy", {"quota": {"gemini-5h": {"remaining_fraction": 0.75}}}, self.quota)
+        written = json.loads(self.quota.read_text(encoding="utf-8"))
+        self.assertEqual(written["quota"]["gemini-5h"], {"remaining_fraction": 0.75})
+        self.assertEqual(written["quota"]["gemini-weekly"]["remaining_fraction"], 0.5)  # kept, not erased
+        quota = load_agy_quota(self.quota)
+        self.assertEqual((quota.five_hour_remaining_pct, quota.weekly_remaining_pct), (75.0, 50.0))
+
     def test_payload_without_figures_keeps_the_last_cache(self) -> None:
         run_hook("claude", CLAUDE_PAYLOAD, self.quota)
         before = self.quota.read_text(encoding="utf-8")

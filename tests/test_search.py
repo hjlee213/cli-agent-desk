@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,6 +118,17 @@ class RawPrefilterTests(unittest.TestCase):
         self.assertTrue(self.matches("café"))
         self.assertTrue(self.matches("CAFÉ"))  # an upper-case query finds the lower-case escape
         self.assertFalse(self.matches("카페"))
+
+    def test_a_long_query_with_many_cased_letters_is_bounded_and_still_found(self) -> None:
+        query = "ÄöÜéÖüÅçÑøÆþÀáÂãÈêÌí"  # 20 cased letters: all their case spellings would be 2**20
+        started = time.perf_counter()
+        forms = byte_forms(query)
+        self.assertLess(time.perf_counter() - started, 1.0)
+        self.assertLessEqual(len(forms), 3 * search_mod.MAX_SPELLINGS)
+        for text in (json.dumps({"t": f"lead {query} tail"}, ensure_ascii=False), json.dumps({"t": query})):
+            with self.subTest(text=text):
+                self.write_text(text + "\n")
+                self.assertTrue(self.matches(query))  # the mixed case of the query is found as typed
 
     def test_a_needle_across_two_chunks_is_still_found(self) -> None:
         self.write_text("x" * 13 + "NEEDLE" + "y" * 13 + "\n")

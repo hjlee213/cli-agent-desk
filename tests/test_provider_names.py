@@ -74,9 +74,6 @@ class FakeProvider:
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
         return list(CONVS)
 
-    def running_ids(self) -> set[str]:
-        return {conv.conversation_id for conv in CONVS if conv.is_running}
-
     def live_states(self) -> dict:
         return {}  # reports no live processes
 

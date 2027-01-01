@@ -155,6 +155,19 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(result[3:], [str(project / "alpha"), str(project / "beta")])
             self.assertEqual(len(result), len(set(result)))
 
+    def test_spellings_of_one_folder_are_listed_once(self) -> None:
+        def conv(cid: str, ws: str) -> data.ConversationSummary:
+            return data.ConversationSummary(cid, "t", "", 0, None, ws, "", "", "")
+
+        convs = [conv("1", "/w/app/"), conv("2", "/w//gone/"), conv("3", "/w/./x")]
+        result = discover_workspaces(convs, project_root=Path("/definitely/not/here"), added=["/w//app", "/w/app/"],
+                                     hidden=["/w/gone/"])
+        self.assertEqual(result, [ALL_WORKSPACES, "/w/app", "/w/x"])
+
+    def test_conversation_paths_from_the_providers_are_canonical(self) -> None:
+        self.assertEqual(decode_workspace('["file:///a/app/"]'), "/a/app")
+        self.assertEqual(decode_workspace('["file:///a//app/."]'), "/a/app")
+
     def test_discover_survives_missing_project_root(self) -> None:
         result = discover_workspaces([], project_root=Path("/definitely/not/here"))
         self.assertEqual(result, [ALL_WORKSPACES])

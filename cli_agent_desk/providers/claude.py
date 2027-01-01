@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .._storage import APP_DIR, atomic_write_json, cache_dir, config_dir as user_config_dir
-from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
+from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, canonical_path, parse_time
 from .base import RUN_BACKGROUND, RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession, TmuxNames, UiLabels
 
 CLAUDE_TMUX = TmuxNames(
@@ -328,7 +328,7 @@ def _dominant_cwd(cwds: object) -> str:
     for cwd, count in cwds.items():
         if isinstance(count, int) and count > best_count:
             best, best_count = cwd, count
-    return best
+    return canonical_path(best)
 
 
 # ---- run state -----------------------------------------------------------------------------
@@ -389,11 +389,6 @@ def live_sessions(claude_dir: Path) -> dict[str, LiveSession]:
             pid=pid,
         )
     return live
-
-
-def busy_session_ids(claude_dir: Path) -> set[str]:
-    """Sessions Claude Code reports as ``busy`` in a live process: the RUNNING state."""
-    return {session_id for session_id, live in live_sessions(claude_dir).items() if live.status == RUN_BUSY}
 
 
 def live_stamp(claude_dir: Path) -> tuple:
@@ -767,9 +762,6 @@ class ClaudeProvider:
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
         return load_conversations(self.claude_dir, self.index_path, limit=limit)
-
-    def running_ids(self) -> set[str]:
-        return busy_session_ids(self.claude_dir)
 
     def live_states(self) -> dict[str, LiveSession]:
         return live_sessions(self.claude_dir)

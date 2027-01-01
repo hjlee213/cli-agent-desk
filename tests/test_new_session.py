@@ -1,7 +1,7 @@
 """New sessions for providers that name their own session id (``needs_discovery`` False), plus pane argv and CLI wiring.
 
 A new session gets its id up front (``--session-id``), becomes the active conversation at once, and is resumed
-(never given ``--session-id`` again) once the provider lists it. agy (``needs_discovery`` True) keeps its old flow.
+(never given ``--session-id`` again) once its transcript file exists. agy (``needs_discovery`` True) keeps its old flow.
 No real tmux server is started: the fake runner from test_provider_names records every argv.
 """
 
@@ -12,9 +12,11 @@ import os
 import runpy
 import shlex
 import sys
+import shutil
 import tempfile
 import unittest
 import uuid
+import weakref
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -40,12 +42,19 @@ setUpModule = skip_state_migration
 
 
 class SessionFake(FakeProvider):
-    """Claude-like: a new session starts under the id it is given; ``convs`` are the sessions written so far."""
+    """Claude-like: a new session starts under the id it is given; ``convs`` are the sessions written so far. ``persist``
+    also writes the session's transcript file, which is how ``_center_argv`` finds a conversation."""
 
     needs_discovery = False
 
     def __init__(self) -> None:
         self.convs: list[ConversationSummary] = []
+        self.root = Path(tempfile.mkdtemp(prefix="session-fake-"))
+        weakref.finalize(self, shutil.rmtree, str(self.root), True)
+
+    def transcript_path(self, conv_id: str) -> Path | None:
+        path = self.root / f"{conv_id}.jsonl"
+        return path if path.is_file() else None
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]:
         return list(self.convs)
@@ -54,6 +63,7 @@ class SessionFake(FakeProvider):
         return ["fake-cli", "--session-id", session_id] if session_id else ["fake-cli"]
 
     def persist(self, conv_id: str) -> None:
+        (self.root / f"{conv_id}.jsonl").write_text("{}\n", encoding="utf-8")
         self.convs.append(ConversationSummary(conv_id, "saved", "", 1, None, "/w/one", "", "IDLE", ""))
 
 

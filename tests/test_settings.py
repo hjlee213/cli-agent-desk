@@ -89,6 +89,16 @@ class ReadSettingsTests(ConfigTempMixin, unittest.TestCase):
         self.assertEqual(json.loads((self.config_dir / desk_mod.CONFIG_FILE).read_text(encoding="utf-8")),
                          {"other": {"nested": 1}, "interval": 30, "accent": "gray"})
 
+    def test_a_read_error_is_raised_and_the_file_is_not_moved_aside(self) -> None:
+        self.config_dir.mkdir(parents=True)
+        path = self.config_dir / desk_mod.CONFIG_FILE
+        path.write_text('{"mascot": false}', encoding="utf-8")
+        with mock.patch.object(Path, "read_text", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(OSError):
+                desk_mod.write_config(self.config_dir, {"mascot": True})
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"mascot": false}')  # the user's settings are kept
+        self.assertEqual([entry.name for entry in self.config_dir.iterdir()], [desk_mod.CONFIG_FILE])
+
     def test_saving_over_a_broken_file_moves_the_old_copy_aside(self) -> None:
         self.config_dir.mkdir(parents=True)
         (self.config_dir / desk_mod.CONFIG_FILE).write_text("{broken", encoding="utf-8")

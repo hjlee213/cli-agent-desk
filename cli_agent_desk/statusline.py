@@ -74,6 +74,26 @@ def _agy_cache(payload: dict) -> dict:
 _BUILDERS: dict[str, Callable[[dict], dict]] = {"claude": _claude_cache, "agy": _agy_cache}
 
 
+def _read_record(path: Path) -> dict:
+    """The cache record as a dict; empty when the file is missing, unreadable or not a JSON object."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _merged(name: str, old: dict, figures: dict) -> dict:
+    """``old`` with ``figures`` laid over it one window at a time: a window the payload lacks keeps its old figures."""
+    record = dict(old)
+    if name == "claude":
+        record.update(figures)
+    else:
+        quota = old.get("quota") if isinstance(old.get("quota"), dict) else {}
+        record["quota"] = {**quota, **figures["quota"]}
+    return record
+
+
 def run_hook(name: str, stdin: TextIO, stdout: TextIO, now: float | None = None) -> int:
     """Read one statusLine payload from ``stdin``, update the cache and print the status line. Never raises on bad input."""
     try:
@@ -86,9 +106,11 @@ def run_hook(name: str, stdin: TextIO, stdout: TextIO, now: float | None = None)
     stdout.write((model or name) + "\n")
     figures = _BUILDERS[name](payload)
     if figures:
-        record = {"updated_at": int(time.time() if now is None else now), "model": model, **figures}
+        path = get_provider(name).quota_path
+        record = _merged(name, _read_record(path), figures)
+        record.update({"updated_at": int(time.time() if now is None else now), "model": model})
         try:
-            atomic_write_json(get_provider(name).quota_path, record, prefix=f".{name}-")
+            atomic_write_json(path, record, prefix=f".{name}-")
         except OSError:
             pass  # a read-only cache directory must not break the CLI's status line
     return 0

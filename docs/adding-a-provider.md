@@ -63,7 +63,6 @@ class CodexProvider:
     reports_status_since = True  # True if live_states() sets status_since
 
     def list_conversations(self, limit: int = 200) -> list[ConversationSummary]: ...
-    def running_ids(self) -> set[str]: ...
     def live_states(self) -> dict[str, LiveSession]: ...
     def live_stamp(self) -> object | None: ...
     def load_transcript(self, conv_id: str, *, stats_only: bool = False) -> tuple[list[TranscriptMessage], ContextStats]: ...
@@ -104,11 +103,10 @@ Defined in `cli_agent_desk/providers/base.py`. `isinstance(obj, Provider)` check
 | Method | Returns | Purpose |
 |---|---|---|
 | `list_conversations(limit=200)` | `list[ConversationSummary]`, newest first | The left pane. |
-| `running_ids()` | `set[str]` | Running conversation ids. The app does not call it yet. |
 | `live_states()` | `dict[str, LiveSession]` | Run state of conversations whose process is alive. Used by idle reclaim in `tmux_launcher.py`. |
 | `live_stamp()` | any comparable value, or `None` | A cheap value that changes when a run state may have changed. The app refreshes the list when it changes. `None` means there is no such signal. |
 | `load_transcript(conv_id, *, stats_only=False)` | `(list[TranscriptMessage], ContextStats)` | The last messages and the context stats. `stats_only` skips the messages. |
-| `transcript_stamp(conv_id)` | `(mtime_ns, size)` or `None` | A change marker for a transcript. The app does not call it yet. |
+| `transcript_stamp(conv_id)` | `(mtime_ns, size)` or `None` | A change marker for a transcript. The app calls it to see whether to load the transcript again. |
 | `load_quota()` | `QuotaInfo` or `None` | The quota block. |
 | `new_argv(session_id)` | argv starting with `command` | Starts a session. `session_id` is `None` when `needs_discovery` is true. |
 | `resume_argv(conv_id)` | argv starting with `command` | Resumes a conversation. |
@@ -166,7 +164,7 @@ The CLI's `statusLine` hook writes the file. `bin/statusline-usage <name>` is th
 
 1. `main()` accepts only names in `_BUILDERS` (today `claude` and `agy`). Any other name prints a usage line and exits with status 2.
 2. The builder for the name turns the payload into quota figures. Claude's reads `rate_limits.five_hour` and `rate_limits.seven_day`. agy's keeps the `quota` entries that have a `remaining_fraction`.
-3. `run_hook()` writes `{"updated_at": ..., "model": ..., **figures}` atomically to `get_provider(name).quota_path`. A builder that returns no figures leaves the existing file alone.
+3. `run_hook()` merges the figures into the existing record one window at a time, sets `updated_at` and `model`, and writes it atomically to `get_provider(name).quota_path`. `_merged()` handles the merge; add a branch there if the new record nests its windows. A builder that returns no figures leaves the existing file alone.
 4. The hook prints the model name as the status line.
 
 `--install-statusline` prints the `statusLine` entry to add to the CLI's settings. It never edits the file. `settings_path()` knows two settings files: Claude's, and agy's for every other name. A new provider needs its own branch, or the printed instructions point at agy's `settings.json`.

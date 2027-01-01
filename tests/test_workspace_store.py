@@ -128,6 +128,12 @@ class ReadWorkspacePrefsTests(unittest.TestCase):
         self.assertEqual(prefs.added, ("/a", "/"))
         self.assertEqual(prefs.hidden, ("/h",))
 
+    def test_spellings_of_one_folder_are_kept_once(self) -> None:
+        self.write_raw(json.dumps({"added": ["/a//app/", "/a/app", "/a/./app", "./rel/"], "hidden": ["/h/", "/h//"]}))
+        prefs = wsp.read_workspace_prefs(self.path)
+        self.assertEqual(prefs.added, ("/a/app", "rel"))
+        self.assertEqual(prefs.hidden, ("/h",))
+
     def test_duplicates_are_removed_keeping_first_order(self) -> None:
         self.write_raw(json.dumps({"added": ["/b", "/a", "/b/", "/a"], "hidden": ["/x", "/x"]}))
         prefs = wsp.read_workspace_prefs(self.path)

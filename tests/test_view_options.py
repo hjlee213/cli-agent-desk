@@ -9,6 +9,7 @@ import os
 import pty
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -55,6 +56,23 @@ class LabelTests(unittest.TestCase):
     def test_a_root_level_folder_is_labelled_with_the_root(self) -> None:
         labels = workspace_labels(["/app", "/x/app"])
         self.assertEqual(labels, {"/app": "app (/)", "/x/app": "app (x)"})
+
+    def test_spellings_of_one_folder_terminate_and_keep_distinct_paths_apart(self) -> None:
+        # A label loop that never ends froze the UI; every input must return, with the full path as the last resort.
+        for paths in (["/a/app", "/a/app/"], ["/a//app", "/a/app"], ["/a/./app", "/a/app"], ["//a/app", "/a/app/"], ["./app", "/x/app"]):
+            with self.subTest(paths=paths):
+                result: dict[str, dict[str, str]] = {}
+                worker = threading.Thread(target=lambda: result.update(labels=workspace_labels(paths)), daemon=True)
+                worker.start()
+                worker.join(5)
+                self.assertFalse(worker.is_alive(), "workspace_labels did not return")
+                self.assertEqual(set(result["labels"]), set(paths))
+        result: dict[str, dict[str, str]] = {}
+        worker = threading.Thread(target=lambda: result.update(labels=workspace_labels(["/a/app", "/a/app/"])), daemon=True)
+        worker.start()
+        worker.join(5)
+        self.assertFalse(worker.is_alive(), "workspace_labels did not return")
+        self.assertEqual(result["labels"], {"/a/app": "/a/app", "/a/app/": "/a/app/"})
 
     def test_the_view_state_labels_clashing_workspaces_in_the_button_and_dropdown(self) -> None:
         state = ViewState(workspaces=[ALL_WORKSPACES, "/a/app", "/b/app"], workspace_index=1, dropdown_open=True)

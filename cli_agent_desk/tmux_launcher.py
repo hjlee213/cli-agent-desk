@@ -38,9 +38,6 @@ TMUX_SOCKET = AGY_TMUX.socket
 SESSION_NAME = AGY_TMUX.session
 
 
-PANE_ENV = AGY_TMUX.in_tmux_env
-
-
 LEFT_PCT = 26
 
 
@@ -193,6 +190,16 @@ def _provider_flags(provider: Provider, multi: bool = False, explicit: bool = Fa
 def _socket_flags(names: TmuxNames, socket: str | None) -> list[str]:
     """``--tmux-socket`` only for a socket other than the desk's own."""
     return [] if socket is None or socket == names.socket else ["--tmux-socket", socket]
+
+
+def _format_literal(text: str) -> str:
+    """``text`` for a tmux argument that tmux format-expands: ``-c`` start directories, ``-n`` window names and run-shell
+    commands. Each ``#`` is doubled, so ``#(cmd)`` and ``#{...}`` in a folder name or a path stay literal.
+
+    Not for a positional shell command (new-window, split-window, respawn-pane, display-popup) nor for an option value:
+    tmux does not expand those, so the doubled ``##`` would reach the shell.
+    """
+    return text.replace("#", "##")
 
 
 def pane_shell_command(
@@ -445,23 +452,27 @@ def reset_pane_widths(
     whatever their pane ids are. Left and right are set first so the centre
     absorbs the remainder and lands exactly on its target width. A given
     ``layout_path`` is cleared too, so the defaults stick on the next launch.
-    With the shell panel shown in the columns layout, the shell takes the right side at the default width.
+    With the shell panel shown in the columns layout, the shell takes the right side at the default width. A collapsed side
+    pane keeps the default for when it returns and is not resized.
     """
     session = tmux.names.session if session is None else session
     if _session_option(tmux, tmux.names.opt("layout")) == LAYOUT_BOTTOM:
         return _reset_bottom_widths(tmux, total_cols, layout_path)
     win = _session_option(tmux, tmux.names.opt("win"))
-    if win and _tool_pane_in(tmux, win):
+    if win:
         meta = read_workspace_meta(tmux)
         window_w = _window_width(tmux, meta.window) if total_cols is None else total_cols
         left_w, _centre_w, right_w = layout_widths(window_w)
         panes = _window_panes(tmux, meta.window)
+        shell = bool(_tool_pane_in(tmux, meta.window))
         widths = {"right": right_w}
         tmux.run("set-option", "-t", session, tmux.names.opt("right_w"), str(right_w))
         if meta.pane("left") in panes:
             widths["left"] = left_w
         else:  # collapsed: the default is kept for when it returns
             tmux.run("set-option", "-t", session, tmux.names.opt("left_w"), str(left_w))
+        if not shell and meta.pane("right") not in panes:  # a collapsed context pane is not resized either
+            del widths["right"]
         centre_w = _settle(tmux, meta, widths, window_w)
         if layout_path is not None:
             clear_layout(layout_path)
@@ -828,8 +839,11 @@ def _tool_pane_in(tmux: Tmux, window: str) -> str:
 
 
 def _tmux_quoted(text: str) -> str:
-    """``text`` as one double-quoted tmux command argument: a backslash and a double quote in it are escaped."""
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """``text`` as one double-quoted tmux command argument: a backslash, a double quote and a ``$`` in it are escaped.
+
+    tmux expands ``$NAME`` inside double quotes when it parses the command, so a ``$`` is written ``\\$``.
+    """
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
 
 
 def _collapse(tmux: Tmux, meta: WorkspaceMeta, side: str, panes: dict[str, PaneInfo], window_w: int) -> None:
@@ -1002,7 +1016,7 @@ def show_tool(tmux: Tmux, folder: str) -> str:
     if alive:
         pane_id = alive[0].pane_id
     else:
-        pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", TOOL_WINDOW, "-c", folder,
+        pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", TOOL_WINDOW, "-c", _format_literal(folder),
                            "-P", "-F", "#{pane_id}", shell_command())
         tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), TOOL_ROLE)
         tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("tool_dir"), folder)
@@ -1174,10 +1188,10 @@ def create_workspace(
         left_w, _center_w, right_w = layout_widths(cols, saved)
     home = str(Path.home())
     if window_only:  # the session holds agents: the desk gets a window of its own and the session is kept
-        left = tmux.run("new-window", "-d", "-t", tmux.names.session, "-c", home, "-P", "-F", "#{pane_id}")
+        left = tmux.run("new-window", "-d", "-t", tmux.names.session, "-c", _format_literal(home), "-P", "-F", "#{pane_id}")
     else:
         left = tmux.run("new-session", "-d", "-s", tmux.names.session, "-x", str(cols), "-y", str(rows),
-                        "-c", home, "-P", "-F", "#{pane_id}")
+                        "-c", _format_literal(home), "-P", "-F", "#{pane_id}")
     try:
         _configure_session(tmux, primary, accent)
 
@@ -1187,7 +1201,7 @@ def create_workspace(
                                             profile=profile, idle_cap=idle_cap, provider_given=provider_given)
         else:
             centre_command = center_command(conv_id, start, provider=provider, socket=tmux.socket, profile=profile)
-        center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", start,
+        center = tmux.run("split-window", "-h", "-t", left, "-l", str(cols - left_w - 1), "-c", _format_literal(start),
                           "-P", "-F", "#{pane_id}", centre_command)
         if viewer:  # no conversation and no last_used stamp: the viewer is never a conversation pane
             tmux.run("set-option", "-p", "-t", center, tmux.names.opt("role"), VIEWER_ROLE)
@@ -1198,14 +1212,14 @@ def create_workspace(
         _configure_center_pane(tmux, center)
         # The bottom layout's context pane is a full-width strip (-f), and its -l is a height.
         right_split = ["split-window", "-v", "-f"] if layout == LAYOUT_BOTTOM else ["split-window", "-h"]
-        right = tmux.run(*right_split, "-t", center, "-l", str(right_w), "-c", home,
+        right = tmux.run(*right_split, "-t", center, "-l", str(right_w), "-c", _format_literal(home),
                          "-P", "-F", "#{pane_id}",
                          pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
                                             provider=provider, socket=tmux.socket, profile=profile))
         _record_workspace(tmux, left, center, right, left_w, right_w, win_w=cols, layout=layout)
         if layout == LAYOUT_BOTTOM:
             _record_tool_wanted(tmux, saved)
-        tmux.run("respawn-pane", "-k", "-t", left, "-c", home,
+        tmux.run("respawn-pane", "-k", "-t", left, "-c", _format_literal(home),
                  pane_shell_command(sidebar_args(state_path, center, interval, layout_path, workspaces_path, idle_cap),
                                     provider=primary, socket=tmux.socket, profile=profile,
                                     explicit_provider=multi and provider_given))
@@ -1267,11 +1281,11 @@ def toggle_command(
     provider: Provider | None = None,
     profile: DeskProfile | None = None,
 ) -> str:
-    """Shell command a tmux binding runs to collapse or expand a pane."""
+    """Shell command a tmux binding runs to collapse or expand a pane. It is a run-shell command, so tmux expands its formats."""
     provider = get_provider() if provider is None else provider
     multi = profile is not None and profile.multi
-    return shlex.join([*self_command(provider, profile), "--toggle-pane", target, "--tmux-socket", socket,
-                       *_provider_flags(provider, multi=multi)])
+    return _format_literal(shlex.join([*self_command(provider, profile), "--toggle-pane", target, "--tmux-socket", socket,
+                                       *_provider_flags(provider, multi=multi)]))
 
 
 def _configure_status_bar(tmux: Tmux) -> None:
@@ -1327,12 +1341,16 @@ def tool_command_line(
     state_path: Path | None = None,
     layout_path: Path | None = None,
 ) -> str:
-    """Shell command that runs the desk's shell panel action ``args`` (``--tool-panel``) on ``socket``."""
+    """Shell command that runs the desk's shell panel action ``args`` (``--tool-panel``) on ``socket``.
+
+    It is a run-shell command (a binding, the pane-exited hook or the [>_] button), so tmux expands its formats and the
+    paths and socket name in it are format-escaped.
+    """
     provider = get_provider() if provider is None else provider
     multi = profile is not None and profile.multi
     state = [] if state_path is None else ["--state-file", str(state_path)]
-    return shlex.join([*self_command(provider, profile), *args, "--tmux-socket", socket,
-                       *_provider_flags(provider, multi=multi), *state, *_layout_args(layout_path)])
+    return _format_literal(shlex.join([*self_command(provider, profile), *args, "--tmux-socket", socket,
+                                       *_provider_flags(provider, multi=multi), *state, *_layout_args(layout_path)]))
 
 
 def _layout_args(layout_path: Path | None) -> list[str]:
@@ -1528,22 +1546,12 @@ def load_conversations(limit: int = 200, *, provider: Provider | None = None) ->
     return (get_provider() if provider is None else provider).list_conversations(limit=limit)
 
 
-def initial_target(
-    conversations: list[ConversationSummary], new_title: str = NEW_TITLE,
-) -> tuple[str | None, str, str]:
-    """Most recent conversation (or a fresh session in home): (conversation_id, workspace, title)."""
-    if not conversations:
-        return None, str(Path.home()), new_title
-    newest = conversations[0]
-    return newest.conversation_id, newest.workspace_path, newest.title
-
-
 def initial_pick(
     conversations: list[ConversationSummary], default_provider: str, new_title: str = NEW_TITLE,
 ) -> tuple[str | None, str, str, str]:
     """Most recent conversation with its provider, or a fresh session of ``default_provider`` in home.
 
-    Returns ``(conversation_id, workspace, title, provider)``; ``initial_target`` is the same without the provider.
+    Returns ``(conversation_id, workspace, title, provider)``.
     """
     if not conversations:
         return None, str(Path.home()), new_title, default_provider
@@ -1677,7 +1685,7 @@ def restore_desk_panes(
         else:
             command = pane_shell_command(right_args(state_path, interval, layout_path, idle_ttl, idle_cap),
                                          provider=provider, socket=tmux.socket, profile=profile)
-        ids[side] = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", f"hidden-{side}", "-c", home,
+        ids[side] = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", f"hidden-{side}", "-c", _format_literal(home),
                              "-P", "-F", "#{pane_id}", command)
     _record_workspace(tmux, ids["left"], centre, ids["right"], left_w, right_w, win_w=window_w, layout=layout,
                       window=meta.window)
@@ -2098,13 +2106,19 @@ def reclaim_centre_pane(
     if (getattr(owner, "name", ""), pane.conv_id) in load_pins(pins_path() if pins_file is None else pins_file):
         return False
     candidate = HiddenPane(center, RUN_IDLE, float(pane.last_used), state.status_since, age_rule=owner.reports_status_since)
-    if not reclaim([candidate], time.time(), idle_ttl * 60, idle_cap=0):
+    if not _centre_due(candidate, owner, idle_ttl, time.time()):
         return False
     snapshot = (pane.conv_id, pane.last_used, getattr(owner, "name", ""))
     if not _still_centre(tmux, center, snapshot, owner, idle_ttl, pins_file, children):
         return False
     _kill_pane(tmux, center)
     return True
+
+
+def _centre_due(candidate: HiddenPane, owner: Provider, idle_ttl: float, now: float) -> bool:
+    """The age rule for the centre: its provider reports status times, and it has been idle and out of view for ``idle_ttl``
+    minutes, timed from the later of the two. A provider without status times is never reclaimed from the centre."""
+    return owner.reports_status_since and now - _parked_since(candidate) >= idle_ttl * 60
 
 
 def _still_centre(
@@ -2117,7 +2131,8 @@ def _still_centre(
     children: Callable[[], ProcessTable | None] | None,
 ) -> bool:
     """Read the centre again just before ``reclaim_centre_pane`` kills it. False unless it is still the same idle
-    conversation in the same pane, not pinned, with no client input within ``idle_ttl`` and an input box seen empty.
+    conversation in the same pane, past the age rule, not pinned, with no client input within ``idle_ttl`` and an input box
+    seen empty.
     """
     conv_id, last_used, owner_name = snapshot
     if _session_option(tmux, tmux.names.opt("center")) != center:
@@ -2132,7 +2147,11 @@ def _still_centre(
         return False  # unsent text, or a box this code cannot read
     if (owner_name, conv_id) in load_pins(pins_path() if pins_file is None else pins_file):
         return False  # pinned since the first look
-    return _centre_idle(owner, conv_id, children) is not None
+    state = _centre_idle(owner, conv_id, children)
+    if state is None:
+        return False
+    candidate = HiddenPane(center, RUN_IDLE, float(last_used), state.status_since, age_rule=owner.reports_status_since)
+    return _centre_due(candidate, owner, idle_ttl, now)  # still past the TTL at the kill, not only at the first look
 
 
 def auto_exit_due(now: float, idle_since: float, timeout: float = AUTO_EXIT_SECONDS) -> bool:
@@ -2153,7 +2172,7 @@ def ensure_viewer(tmux: Tmux, command: str) -> str:
     live = _live_viewer(tmux)
     if live is not None:
         return live
-    pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", VIEWER_WINDOW, "-c", str(Path.home()),
+    pane_id = tmux.run("new-window", "-d", "-t", tmux.names.session, "-n", VIEWER_WINDOW, "-c", _format_literal(str(Path.home())),
                        "-P", "-F", "#{pane_id}", command)
     tmux.run("set-option", "-p", "-t", pane_id, tmux.names.opt("role"), VIEWER_ROLE)
     _configure_center_pane(tmux, pane_id)
@@ -2208,7 +2227,7 @@ def restore_centre(tmux: Tmux, command: str, layout_path: Path | None = None) ->
         if anchor == "right":  # the viewer goes to the left of the right pane
             argv.append("-b")
         argv += ["-t", meta.pane(anchor)]
-    argv += ["-c", str(Path.home()), "-P", "-F", "#{pane_id}", command]
+    argv += ["-c", _format_literal(str(Path.home())), "-P", "-F", "#{pane_id}", command]
     centre = tmux.run(*argv)
     for stale in _session_panes(tmux):  # a parked viewer is stateless: the new one replaces every other
         if stale.viewer and stale.pane_id != centre:
@@ -2504,7 +2523,8 @@ class TmuxBridge:
 
     def _start_background_pane(self, conv_id: str | None, cwd: str, now_ts: str, provider: Provider) -> str:
         bg_name = f"conv-{conv_id[:8]}" if conv_id else "conv-new"
-        pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", bg_name, "-c", cwd,
+        pane_id = self.tmux.run("new-window", "-d", "-t", self.tmux.names.session, "-n", _format_literal(bg_name),
+                                "-c", _format_literal(cwd),
                                 "-P", "-F", "#{pane_id}",
                                 center_command(conv_id, cwd, provider=provider, socket=self.tmux.socket,
                                                profile=self.profile))
@@ -2520,14 +2540,16 @@ def _center_argv(provider: Provider, conv_id: str | None) -> list[str]:
     """argv for one centre run, decided at each start: resume a known conversation, or start a new one under its id.
 
     A provider with its own session id (``needs_discovery`` False) gets ``new_argv(conv_id)`` only while the
-    conversation is unknown to it, because reusing a session id is refused once the session exists.
+    conversation has no transcript file, because reusing a session id is refused once the session exists. The file is
+    looked up by id, so an old conversation outside the provider's recent list still resumes.
     """
     if not conv_id:
         return provider.new_argv(None)
     if provider.needs_discovery:
         return provider.resume_argv(conv_id)
-    known = {conv.conversation_id for conv in provider.list_conversations()}
-    return provider.resume_argv(conv_id) if conv_id in known else provider.new_argv(conv_id)
+    transcript = provider.transcript_path(conv_id)
+    known = transcript is not None and transcript.is_file()
+    return provider.resume_argv(conv_id) if known else provider.new_argv(conv_id)
 
 
 def run_center_runner(

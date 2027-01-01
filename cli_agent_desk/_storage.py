@@ -33,11 +33,12 @@ def atomic_write_json(
 ) -> None:
     """Replace ``path`` with ``payload`` as indented JSON; the temp file is removed on any error.
 
+    A symlink (for example from dotfiles) is written through: its target file is replaced and the link is kept.
     ``replace_fn`` is the final rename. Callers that want the rename looked up at call
     time (for example so a test can patch ``os.replace``) pass ``os.replace`` explicitly.
     ``mode``, when given, is the permission bits of the new file (a temp file starts as 0600).
     """
-    target = Path(path)
+    target = Path(path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=prefix, suffix=".tmp")
     try:

@@ -200,7 +200,8 @@ def read_provider_filter(config_dir: Path, installed: Sequence[str]) -> tuple[st
 def write_config(config_dir: Path, changes: Mapping[str, object]) -> Path | None:
     """Save ``changes`` into config.json, keeping every other key. The file is replaced atomically.
 
-    A file that is not a JSON object is moved aside to ``config.json.broken-<time>`` before the write, never overwritten.
+    A file whose content is not a JSON object is moved aside to ``config.json.broken-<time>`` before the write, never
+    overwritten. A file that cannot be read raises OSError and is left as it is.
     Returns that path, or None when nothing was moved.
     """
     path = config_dir / CONFIG_FILE
@@ -209,7 +210,7 @@ def write_config(config_dir: Path, changes: Mapping[str, object]) -> Path | None
     if path.exists():
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except ValueError:  # not JSON, or not UTF-8 text: invalid content
             loaded = None
         if isinstance(loaded, dict):
             data = loaded

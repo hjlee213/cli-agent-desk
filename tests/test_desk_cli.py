@@ -332,7 +332,6 @@ class InitialPickTests(unittest.TestCase):
         conversation_id, workspace, _title, provider = tl.initial_pick([], "claude", "new")
         self.assertIsNone(conversation_id)
         self.assertEqual(provider, "claude")
-        self.assertEqual(tl.initial_target([])[0], None)  # the three-value helper is unchanged
 
 
 class QuotaAndLabelsTests(unittest.TestCase):

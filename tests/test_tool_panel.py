@@ -101,6 +101,14 @@ class TmuxQuotingTests(unittest.TestCase):
     def test_a_backslash_and_a_double_quote_are_escaped(self) -> None:
         self.assertEqual(tl._tmux_quoted('a"b\\c'), '"a\\"b\\\\c"')
 
+    def test_a_dollar_is_escaped_because_tmux_expands_it_inside_double_quotes(self) -> None:
+        self.assertEqual(tl._tmux_quoted("a$HOMEb"), '"a\\$HOMEb"')
+
+    def test_a_hash_is_doubled_for_a_format_expanded_argument_only(self) -> None:
+        self.assertEqual(tl._format_literal("x#(touch PWNED)"), "x##(touch PWNED)")
+        self.assertEqual(tl._format_literal("a#{pane_id}b"), "a##{pane_id}b")
+        self.assertEqual(tl._format_literal("plain"), "plain")
+
     def test_a_command_line_names_the_action_the_socket_and_the_state_file(self) -> None:
         profile = desk_cli_profile(which=lambda name: "/bin/x")
         line = tl.tool_command_line(["--tool-panel", "toggle"], "sock-1", profile=profile, state_path=Path("/s/active.json"))
@@ -108,6 +116,16 @@ class TmuxQuotingTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--tool-panel") + 1], "toggle")
         self.assertEqual(argv[argv.index("--tmux-socket") + 1], "sock-1")
         self.assertEqual(argv[argv.index("--state-file") + 1], "/s/active.json")
+
+    def test_a_run_shell_command_line_keeps_its_paths_literal_under_format_expansion(self) -> None:
+        profile = desk_cli_profile(which=lambda name: "/bin/x")
+        line = tl.tool_command_line(["--tool-panel", "toggle"], "sock#{pane_id}", profile=profile,
+                                    state_path=Path("/s/x#(touch PWNED)/active.json"))
+        expanded = line.replace("##", "#")  # what run-shell's format expansion hands to the shell
+        argv = shlex.split(expanded)
+        self.assertEqual(argv[argv.index("--state-file") + 1], "/s/x#(touch PWNED)/active.json")
+        self.assertEqual(argv[argv.index("--tmux-socket") + 1], "sock#{pane_id}")
+        self.assertIn("##(touch PWNED)", line)
 
 
 class EntryPointTests(unittest.TestCase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -49,6 +50,62 @@ class FakeTmux:
 
     def commands(self) -> list[list[str]]:
         return [argv[3:] for argv in self.calls]
+
+
+WORKSPACE = {"@agy_win": "@0", "@agy_left": "%0", "@agy_center": "%1", "@agy_right": "%2",
+             "@agy_left_w": "31", "@agy_right_w": "31"}
+
+
+class WorkspaceFake(FakeTmux):
+    """A FakeTmux for a built desk: its workspace options, and the panes of the main window (``panes``, as list-panes
+    prints them with pane id, width and active flag). No shell panel is shown."""
+
+    def __init__(self, panes: str, options: dict[str, str] | None = None, width: str = "120") -> None:
+        super().__init__(panes=panes, width=width)
+        self.options = dict(WORKSPACE if options is None else options)
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess:
+        command, fmt = argv[3], argv[-1]
+        if command == "show-options":
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, self.options.get(fmt, "") + "\n", "")
+        if command == "display-message" and "#{@" in fmt:  # read_workspace_meta's one call
+            self.calls.append(argv)
+            names = re.findall(r"#\{(@[^}]+)\}", fmt)
+            return subprocess.CompletedProcess(argv, 0, "\t".join(self.options.get(name, "") for name in names) + "\n", "")
+        if command == "list-panes" and "#{pane_width}" not in fmt:  # the shell panel's pane lookup: none is shown
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().__call__(argv)
+
+
+class ResetWithWorkspaceTests(unittest.TestCase):
+    def test_all_three_panes_are_set_by_identity(self) -> None:
+        fake = WorkspaceFake(panes="%0 31 0\n%1 56 1\n%2 31 0\n")
+        self.assertEqual(tl.reset_pane_widths(tl.Tmux(runner=fake), total_cols=120), (31, 56, 31))
+        self.assertEqual([c for c in fake.commands() if c[0] == "resize-pane"], [
+            ["resize-pane", "-t", "%0", "-x", "31"],
+            ["resize-pane", "-t", "%2", "-x", "31"],
+            ["resize-pane", "-t", "%1", "-x", "56"],
+        ])
+
+    def test_a_collapsed_sidebar_is_skipped_and_keeps_the_default_for_its_return(self) -> None:
+        fake = WorkspaceFake(panes="%1 88 1\n%2 31 0\n")  # the sidebar %0 waits in its hidden window
+        self.assertEqual(tl.reset_pane_widths(tl.Tmux(runner=fake), total_cols=120), (31, 88, 31))
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_left_w", "31"], fake.commands())
+        self.assertEqual([c for c in fake.commands() if c[0] == "resize-pane"], [
+            ["resize-pane", "-t", "%2", "-x", "31"],
+            ["resize-pane", "-t", "%1", "-x", "88"],
+        ])
+
+    def test_a_collapsed_context_pane_is_skipped_and_keeps_its_default(self) -> None:
+        fake = WorkspaceFake(panes="%0 31 0\n%1 88 1\n")
+        self.assertEqual(tl.reset_pane_widths(tl.Tmux(runner=fake), total_cols=120), (31, 88, 31))
+        self.assertIn(["set-option", "-t", tl.SESSION_NAME, "@agy_right_w", "31"], fake.commands())
+        self.assertEqual([c for c in fake.commands() if c[0] == "resize-pane"], [
+            ["resize-pane", "-t", "%0", "-x", "31"],
+            ["resize-pane", "-t", "%1", "-x", "88"],
+        ])
 
 
 class ThreeColumnClampingTests(unittest.TestCase):

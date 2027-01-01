@@ -17,7 +17,7 @@ from pathlib import Path
 from .models import TranscriptMessage
 
 CHUNK_BYTES = 4 * 1024 * 1024  # the prefilter reads a transcript in chunks of this size
-MAX_SPELLINGS = 16  # more case spellings than this (many cased non-ASCII letters) are cut to the whole-word cases
+MAX_SPELLINGS = 16  # most case spellings built for one query; a longer query is cut to its leading part (see byte_forms)
 SNIPPET_LEAD = 6  # characters shown before the match in a result line, so a narrow sidebar still shows it
 SNIPPET_WIDTH = 100  # longest result line, in characters
 SENTENCE_BREAK = re.compile(r"[.!?](?=\s|$)|[。！？\n]")  # a full stop counts only before a space, so "parser.py" is one sentence
@@ -33,13 +33,16 @@ def byte_forms(query: str) -> set[bytes]:
     A message is stored as UTF-8 or with JSON escapes (quotes, backslashes, control characters, ``\\uXXXX`` for
     non-ASCII), so each spelling is tried both ways. ASCII letters match without regard to case because the file is
     lower-cased; a cased non-ASCII letter keeps its case in the bytes, so both of its cases are tried.
+
+    The spellings are counted before they are built. Past MAX_SPELLINGS only the leading part of the query that fits is
+    used: a match of the whole query contains that part too, so the prefilter may say "maybe" but never miss a match.
     """
     spellings = {""}
     for char in query:
         options = {char} if char.isascii() else {char.lower(), char.upper()}
+        if len(spellings) * len(options) > MAX_SPELLINGS:
+            break
         spellings = {done + option for done in spellings for option in options}
-    if len(spellings) > MAX_SPELLINGS:
-        spellings = {query.lower(), query.upper()}  # a rare, accepted gap: mixed case in such a long non-ASCII query
     forms: set[bytes] = set()
     for text in spellings:
         for spelled in (text, json.dumps(text, ensure_ascii=False)[1:-1], json.dumps(text)[1:-1]):

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -19,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cli_agent_desk import __main__ as cli  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.active_state import ActiveState, now_iso, read_active_state, write_active_state  # noqa: E402
+from cli_agent_desk.providers.agy import AGY_TMUX  # noqa: E402
+from cli_agent_desk.providers.claude import ClaudeProvider  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
 from helpers import conv, skip_state_migration  # noqa: E402
 
@@ -123,7 +126,7 @@ class CommandBuilderTests(unittest.TestCase):
         command = tl.pane_shell_command(["--pane", "right"])
         words = shlex.split(command)
         self.assertEqual(words[0], "env")
-        self.assertIn(f"{tl.PANE_ENV}=1", words)
+        self.assertIn(f"{AGY_TMUX.in_tmux_env}=1", words)
         self.assertTrue(words[-3].endswith("desk-agy") or any(w.endswith("bin/desk-agy") for w in words))
         self.assertEqual(words[-2:], ["--pane", "right"])
 
@@ -443,10 +446,10 @@ class EnsureWorkspaceTests(unittest.TestCase):
         self.assertEqual(state.title, tl.NEW_TITLE)
         self.assertEqual(state.workspace_path, str(Path.home()))
 
-    def test_initial_target_helper(self) -> None:
-        self.assertEqual(tl.initial_target([])[0], None)
-        cid, workspace, title = tl.initial_target([conv("x", "/does/not/exist", "T")])
-        self.assertEqual((cid, title), ("x", "T"))
+    def test_initial_pick_helper(self) -> None:
+        self.assertEqual(tl.initial_pick([], "claude")[0], None)
+        cid, workspace, title, provider = tl.initial_pick([conv("x", "/does/not/exist", "T")], "claude")
+        self.assertEqual((cid, title, provider), ("x", "T", "claude"))
         self.assertEqual(workspace, "/does/not/exist")  # recorded as-is; the tmux cwd falls back to home
 
 
@@ -739,7 +742,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "kill_workspace", side_effect=lambda tmux: order.append("kill")), \
                 mock.patch.object(cli, "launch_tmux_workspace", side_effect=lambda args, profile=None: order.append("launch") or True), \
                 mock.patch.dict(os.environ, {}, clear=False), redirect_stdout(out):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             code = cli.main(["--restart", "--tmux-socket", "my-sock"])
         self.assertEqual(code, 0)
         self.assertEqual(order, ["stop", "launch"])  # the server is not killed while agents run
@@ -756,7 +759,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "kill_workspace") as kill_fn, \
                 mock.patch.object(cli.sys, "stderr", err), \
                 mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             code = cli.main(["--restart", "--tmux-socket", "my-sock"])
         self.assertEqual(code, 1)
         kill_fn.assert_not_called()
@@ -768,7 +771,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "App") as app, \
                 mock.patch.object(cli, "_stdin_is_tty", return_value=True), \
                 mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             self.assertEqual(cli.main([]), 0)
         launch.assert_called_once()
         app.assert_not_called()
@@ -785,7 +788,7 @@ class CliRoutingTests(unittest.TestCase):
         with mock.patch.object(cli, "tmux_available", return_value=True), \
                 mock.patch.object(cli, "launch_tmux_workspace") as launch, \
                 mock.patch.object(cli, "App") as app, \
-                mock.patch.dict(os.environ, {tl.PANE_ENV: "1"}):
+                mock.patch.dict(os.environ, {AGY_TMUX.in_tmux_env: "1"}):
             cli.main([])
         launch.assert_not_called()
         app.assert_called_once()
@@ -795,7 +798,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "launch_tmux_workspace") as launch, \
                 mock.patch.object(cli, "App") as app, \
                 mock.patch.object(cli, "_stdin_is_tty", return_value=True):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             cli.main([])
         launch.assert_not_called()
         app.assert_called_once()
@@ -876,7 +879,7 @@ class CliRoutingTests(unittest.TestCase):
                 mock.patch.object(cli, "kill_workspace", side_effect=fake_kill), \
                 mock.patch.object(cli, "launch_tmux_workspace", side_effect=fake_launch), \
                 mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             code = cli.main(["--restart", "--tmux-socket", "my-sock"])
         self.assertEqual(code, 0)
         self.assertEqual(order, ["kill:my-sock", "launch:my-sock"])
@@ -885,7 +888,7 @@ class CliRoutingTests(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(cli, "kill_workspace") as kill_fn, \
                 mock.patch.object(cli.sys, "stderr", err), \
-                mock.patch.dict(os.environ, {tl.PANE_ENV: "1"}):
+                mock.patch.dict(os.environ, {AGY_TMUX.in_tmux_env: "1"}):
             code = cli.main(["--restart"])
         self.assertEqual(code, 1)
         kill_fn.assert_not_called()
@@ -895,7 +898,7 @@ class CliRoutingTests(unittest.TestCase):
         with mock.patch.object(cli, "tmux_available", return_value=False), \
                 mock.patch.object(cli.sys, "stderr", err), \
                 mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(tl.PANE_ENV, None)
+            os.environ.pop(AGY_TMUX.in_tmux_env, None)
             self.assertEqual(cli.main(["--restart"]), 1)
         self.assertIn("requires tmux", err.getvalue())
 
@@ -966,7 +969,7 @@ class CreateWorkspaceCleanupTests(unittest.TestCase):
 class GtkHostCliTests(unittest.TestCase):
     def test_gtk_flag_refuses_to_run_inside_workspace(self) -> None:
         err = io.StringIO()
-        with mock.patch.dict(os.environ, {tl.PANE_ENV: "1"}), mock.patch.object(sys, "stderr", err):
+        with mock.patch.dict(os.environ, {AGY_TMUX.in_tmux_env: "1"}), mock.patch.object(sys, "stderr", err):
             code = cli.main(["--gtk"])
         self.assertEqual(code, 1)
         self.assertIn("--gtk", err.getvalue())
@@ -1037,6 +1040,37 @@ class CollapsedPaneBridgeTests(unittest.TestCase):
         self.assertEqual(kills, [["kill-pane", "-t", f"%{pane}"] for pane in (10, 11, 12, 13)])
         self.assertNotIn(["kill-pane", "-t", "%0"], kills)
         self.assertNotIn(["swap-pane", "-d", "-s", "%0", "-t", "%1"], fake.commands())
+
+
+class CenterArgvTests(unittest.TestCase):
+    """A centre run resumes a Claude conversation by its transcript file, not by the provider's recent list."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def provider(self) -> ClaudeProvider:
+        return ClaudeProvider(claude_dir=self.root, state_dir=self.root / "state", quota_path=self.root / "quota.json")
+
+    def test_an_old_conversation_outside_the_recent_list_resumes(self) -> None:
+        conv = str(uuid.uuid4())
+        transcript = self.root / "projects" / "-work" / f"{conv}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n", encoding="utf-8")
+        provider = self.provider()
+        with mock.patch.object(provider, "list_conversations", return_value=[]):  # the newest 200 do not include it
+            self.assertEqual(tl._center_argv(provider, conv), provider.resume_argv(conv))
+
+    def test_a_conversation_without_a_transcript_starts_under_its_id(self) -> None:
+        conv = str(uuid.uuid4())
+        provider = self.provider()
+        with mock.patch.object(provider, "list_conversations", return_value=[]):
+            self.assertEqual(tl._center_argv(provider, conv), provider.new_argv(conv))
+
+    def test_no_conversation_starts_a_new_session(self) -> None:
+        self.assertEqual(tl._center_argv(self.provider(), None), self.provider().new_argv(None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -405,19 +405,16 @@ class RunningStateTests(ProviderTestCase):
         conv = self.provider.list_conversations()[0]
         self.assertTrue(conv.is_running)
         self.assertIn("RUNNING", conv.status)
-        self.assertEqual(self.provider.running_ids(), {SID})
 
     def test_idle_marker_with_a_live_pid_is_not_running(self) -> None:
         write_session(self.root, [user_line("work")])
         write_marker(self.root, os.getpid(), SID, "idle")
         self.assertFalse(self.provider.list_conversations()[0].is_running)
-        self.assertEqual(self.provider.running_ids(), set())
 
     def test_busy_marker_with_a_dead_pid_is_not_running(self) -> None:
         write_session(self.root, [user_line("work")])
         write_marker(self.root, dead_pid(), SID, "busy")
         self.assertFalse(self.provider.list_conversations()[0].is_running)
-        self.assertEqual(self.provider.running_ids(), set())
 
     def test_a_shell_marker_is_a_background_run_state_not_busy_or_waiting(self) -> None:
         write_session(self.root, [user_line("work")])
@@ -429,7 +426,6 @@ class RunningStateTests(ProviderTestCase):
         self.assertFalse(conv.is_waiting)
         self.assertEqual(conv.status, "CLAUDE_RUN_STATUS_BACKGROUND")
         self.assertIsNone(conv.waiting_for)
-        self.assertEqual(self.provider.running_ids(), set())
         self.assertEqual(self.provider.live_states()[SID].status, RUN_BACKGROUND)
 
     def test_an_idle_marker_is_not_a_background_run_state(self) -> None:
@@ -443,7 +439,6 @@ class RunningStateTests(ProviderTestCase):
     def test_missing_marker_is_not_running(self) -> None:
         write_session(self.root, [user_line("work")])
         self.assertFalse(self.provider.list_conversations()[0].is_running)
-        self.assertEqual(self.provider.running_ids(), set())
 
     def test_pid_alive_rules(self) -> None:
         self.assertTrue(claude_mod.pid_alive(os.getpid()))
@@ -493,13 +488,6 @@ class LiveSessionTests(ProviderTestCase):
             json.dumps({"pid": os.getpid(), "status": "idle"}), encoding="utf-8")
         write_live(self.root, "dead", "busy", pid=dead_pid(), sid="dead")
         self.assertEqual(claude_mod.live_sessions(self.root), {})
-
-    def test_busy_session_ids_still_lists_only_the_busy_ones(self) -> None:
-        write_live(self.root, "b", "busy", sid=SID)
-        write_live(self.root, "w", "waiting", sid=SID2)
-        write_live(self.root, "i", "idle", sid=SID3)
-        self.assertEqual(claude_mod.busy_session_ids(self.root), {SID})
-        self.assertEqual(self.provider.running_ids(), {SID})
 
     def test_a_waiting_session_lists_as_waiting_and_not_running(self) -> None:
         write_session(self.root, [user_line("work")])

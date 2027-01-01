@@ -25,7 +25,7 @@ except ImportError:  # no flock here: no session can be seen as open, so none is
     fcntl = None
 
 from .._storage import APP_DIR, cache_dir, config_dir as user_config_dir
-from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, parse_time
+from ..models import DEFAULT_WINDOW, ContextStats, ConversationSummary, QuotaInfo, TranscriptMessage, canonical_path, parse_time
 from .base import RUN_BUSY, RUN_IDLE, LiveSession, TmuxNames, UiLabels
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ def decode_workspace(raw: object) -> str:
         if not isinstance(uri, str) or not uri:
             continue
         path = uri[len("file://"):] if uri.startswith("file://") else uri
-        return urllib.parse.unquote(path)
+        return canonical_path(urllib.parse.unquote(path))
     return ""
 
 
@@ -152,7 +152,10 @@ def _conversations_dir(db_path: Path, conversations_dir: Path | None) -> Path:
 
 
 def has_active_step(conv_id: str, conversations_dir: Path = CONVERSATIONS_DIR) -> bool:
-    """True when ``conversations/<conv_id>.db`` has a pending, running (including background task) or generating step."""
+    """True when ``conversations/<conv_id>.db`` has a pending, running (including background task) or generating step.
+
+    A DB that exists but cannot be read now (locked, busy, corrupt) also counts as True: its session is not shown idle.
+    """
     if not conv_id or "/" in conv_id or conv_id in (".", ".."):
         return False
     db_file = Path(conversations_dir) / f"{conv_id}.db"
@@ -167,6 +170,22 @@ def has_active_step(conv_id: str, conversations_dir: Path = CONVERSATIONS_DIR) -
             _ACTIVE_STEP_STATUSES,
         ).fetchone()
         return row is not None
+    except sqlite3.Error:
+        return True  # unknown, so busy: an open session must not look idle and be reclaimed
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def summary_readable(db_path: Path) -> bool:
+    """False when the summary DB exists but cannot be read now (locked, busy or unreadable). A missing DB is readable."""
+    if not Path(db_path).is_file():
+        return True
+    conn = None
+    try:
+        conn = sqlite3.connect(_sqlite_ro_uri(Path(db_path)), uri=True, timeout=0.5)
+        conn.execute("SELECT 1 FROM conversation_summaries LIMIT 1").fetchall()
+        return True
     except sqlite3.Error:
         return False
     finally:
@@ -601,9 +620,6 @@ class AgyProvider:
             conversations_dir=self.conversations_dir,
         )
 
-    def running_ids(self) -> set[str]:
-        return {conv.conversation_id for conv in self.list_conversations() if conv.is_running}
-
     def live_states(self) -> dict[str, LiveSession]:
         conversations = self.list_conversations()
         locked = live_lock_ids(self.presence_dir)
@@ -618,8 +634,10 @@ class AgyProvider:
             elif conv_id in locked:
                 states[conv_id] = LiveSession(RUN_IDLE, status_since=since, pid=pids.get(conv_id))
         conv_dir = _conversations_dir(self.db_path, self.conversations_dir)
-        for conv_id in locked.difference(states):  # an open session older than the listed conversations
-            run_state = RUN_BUSY if has_active_step(conv_id, conv_dir) else RUN_IDLE
+        unlisted = locked.difference(states)  # open sessions missing from the listing: older, or the summary DB is locked
+        readable = not unlisted or summary_readable(self.db_path)  # unreadable summary: background tasks unknown, so busy
+        for conv_id in unlisted:
+            run_state = RUN_BUSY if not readable or has_active_step(conv_id, conv_dir) else RUN_IDLE
             states[conv_id] = LiveSession(run_state, pid=pids.get(conv_id))
         return states
 

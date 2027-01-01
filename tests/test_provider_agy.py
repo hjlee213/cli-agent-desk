@@ -291,9 +291,22 @@ class BackgroundTaskDetectionTests(PresenceFixture):
         self.assertTrue(has_active_step("bg", conv_dir))
         self.assertTrue(has_active_step("gen", conv_dir))
         self.assertFalse(has_active_step("done", conv_dir))
-        self.assertFalse(has_active_step("corrupt", conv_dir))
+        self.assertTrue(has_active_step("corrupt", conv_dir))  # unreadable: busy, so the session is never reclaimed as idle
         self.assertFalse(has_active_step("missing", conv_dir))
         self.assertFalse(has_active_step("../escape", conv_dir))
+
+    def test_a_locked_conversation_db_counts_as_busy_until_it_can_be_read(self) -> None:
+        conv_dir = self.base / "conversations"
+        db_file = make_conv_db(conv_dir, "held", [3, 4])  # terminal steps only: idle while the DB can be read
+        self.assertFalse(has_active_step("held", conv_dir))
+        locker = sqlite3.connect(db_file)
+        try:
+            locker.execute("BEGIN EXCLUSIVE")
+            self.assertTrue(has_active_step("held", conv_dir))
+        finally:
+            locker.rollback()
+            locker.close()
+        self.assertFalse(has_active_step("held", conv_dir))
 
     def test_not_fully_idle_marks_an_idle_summary_as_running_and_alive(self) -> None:
         db = self.base / "conversation_summaries.db"
@@ -329,7 +342,6 @@ class BackgroundTaskDetectionTests(PresenceFixture):
         with held_lock(self.presence / "open_bg.lock"), held_lock(self.presence / "open_idle.lock"):
             convs = {c.conversation_id: c for c in provider.list_conversations()}
             states = provider.live_states()
-            running = provider.running_ids()
 
         self.assertTrue(convs["open_bg"].is_running)
         self.assertTrue(convs["open_bg"].is_alive)
@@ -337,7 +349,6 @@ class BackgroundTaskDetectionTests(PresenceFixture):
         self.assertTrue(convs["open_idle"].is_alive)
         self.assertFalse(convs["closed_stale"].is_running)
         self.assertFalse(convs["closed_stale"].is_alive)
-        self.assertEqual(running, {"open_bg"})
         self.assertEqual(states, {
             "open_bg": LiveSession(RUN_BUSY, status_since=STAMP.timestamp(), pid=4242),
             "open_idle": LiveSession(RUN_IDLE, status_since=STAMP.timestamp(), pid=4343),
@@ -373,6 +384,26 @@ class BackgroundTaskDetectionTests(PresenceFixture):
             {cid: convs[cid].is_running for cid in ("p_step", "p_nfi", "p_done")},
             {"p_step": True, "p_nfi": True, "p_done": False},
         )
+
+    @requires_flock
+    def test_open_session_is_busy_while_the_summary_db_is_locked(self) -> None:
+        db = self.base / "locked_summaries.db"
+        make_full_db(db, [("open", "CASCADE_RUN_STATUS_IDLE", 0, "", 0)])
+        make_conv_db(self.base / "conversations", "open", [3, 6])  # its own steps are all terminal
+        give_fd(self.proc, 4242, "3", self.presence / "open.lock")
+        provider = AgyProvider()
+        provider.db_path = db
+        provider.presence_dir = self.presence
+        provider.proc_root = self.proc
+        locker = sqlite3.connect(db)
+        try:
+            locker.execute("BEGIN EXCLUSIVE")
+            with held_lock(self.presence / "open.lock"):
+                states = provider.live_states()
+        finally:
+            locker.rollback()
+            locker.close()
+        self.assertEqual(states, {"open": LiveSession(RUN_BUSY, pid=4242)})
 
     @requires_flock
     def test_unlisted_open_session_with_active_step_is_reported_busy(self) -> None:

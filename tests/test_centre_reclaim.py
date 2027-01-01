@@ -21,7 +21,7 @@ from cli_agent_desk import pins as pins_mod  # noqa: E402
 from cli_agent_desk import tmux_launcher as tl  # noqa: E402
 from cli_agent_desk.input_box import input_box_empty  # noqa: E402
 from cli_agent_desk.providers.base import RUN_BACKGROUND, RUN_BUSY, RUN_IDLE, RUN_WAITING, LiveSession  # noqa: E402
-from test_reclaim import NOW, StubProvider, isolated_pins  # noqa: E402
+from test_reclaim import NOW, NOW_INT, StubProvider, isolated_pins  # noqa: E402
 from test_tmux import WORKSPACE_OPTIONS, FakeTmux, pane_row  # noqa: E402
 from helpers import skip_state_migration  # noqa: E402
 
@@ -96,8 +96,9 @@ class ScreenRunner(FakeTmux):
 
 def centre_row(conv: str = "cur", last_used: int = 100, provider: str = "", dead: str = "0", role: str = "",
                pid: int = 0) -> tuple[str, ...]:
-    """The centre pane row of ``list-panes -s`` (the full eight fields, as ``_session_panes`` reads them)."""
-    return ("%1", "@0", dead, conv, str(last_used), provider, role, str(pid))
+    """The centre pane row of ``list-panes -s`` (the full eight fields, as ``_session_panes`` reads them). ``last_used`` is
+    epoch seconds; a float would be read as 0 by ``_session_panes``, which wants digits."""
+    return ("%1", "@0", dead, conv, str(int(last_used)), provider, role, str(pid))
 
 
 def table(centre: tuple[str, ...]) -> list[tuple[str, ...]]:
@@ -141,10 +142,21 @@ class CentreReclaimTests(unittest.TestCase):
         self.assertEqual([argv[-1] for argv in self.killed(fake)], ["%1"])
 
     def test_the_age_is_timed_from_the_later_of_the_status_change_and_the_time_in_view(self) -> None:
-        recent_view = centre_row(last_used=NOW - 60)
+        recent_view = centre_row(last_used=NOW_INT - 60)
         self.assertFalse(self.run_centre(table(recent_view), provider=self.provider(idle_live(NOW - 600)))[0])
-        recent_status = centre_row(last_used=NOW - 600)
+        recent_status = centre_row(last_used=NOW_INT - 600)
         self.assertFalse(self.run_centre(table(recent_status), provider=self.provider(idle_live(NOW - 60)))[0])
+
+    def test_a_provider_without_status_times_never_has_its_centre_reclaimed(self) -> None:
+        stub = self.provider(idle_live(NOW - 3600))
+        stub.reports_status_since = False
+        self.assertFalse(self.run_centre(table(centre_row(last_used=NOW_INT - 3600)), stub)[0])
+
+    def test_a_centre_one_minute_short_of_the_ttl_is_kept(self) -> None:
+        # Only the age rule can doom the centre, so one minute short of the TTL it stays.
+        done, fake = self.run_centre(table(centre_row(last_used=NOW_INT - 240)), self.provider(idle_live(NOW - 240)))
+        self.assertFalse(done)
+        self.assertEqual(self.killed(fake), [])
 
     def test_ttl_zero_turns_the_centre_reclaim_off(self) -> None:
         self.assertFalse(self.run_centre(table(centre_row()), idle_ttl=0)[0])
@@ -191,8 +203,23 @@ class CentreReclaimTests(unittest.TestCase):
 
     def test_the_recheck_refuses_when_the_centre_was_used_meanwhile(self) -> None:
         first = table(centre_row(last_used=100))
-        second = table(centre_row(last_used=NOW - 10))  # a switch stamped it again between the two reads
+        second = table(centre_row(last_used=NOW_INT - 10))  # a switch stamped it again between the two reads
         done, fake = self.run_centre(first, tables=[first, second])
+        self.assertFalse(done)
+        self.assertEqual(self.killed(fake), [])
+
+    def test_the_recheck_refuses_a_centre_that_is_no_longer_past_the_ttl(self) -> None:
+        class ChangingProvider(StubProvider):
+            """Idle for long at the first look; its status began a minute ago by the second."""
+
+            def live_states(self) -> dict[str, LiveSession]:
+                self.asked += 1
+                return idle_live(NOW - 600) if self.asked == 1 else idle_live(NOW - 60)
+
+        changing = ChangingProvider()
+        changing.name = "claude"  # the box is read only for claude
+        first = table(centre_row(last_used=NOW_INT - 600))
+        done, fake = self.run_centre(first, provider=changing, tables=[first])
         self.assertFalse(done)
         self.assertEqual(self.killed(fake), [])
 
@@ -216,6 +243,40 @@ class CentreReclaimTests(unittest.TestCase):
         done = tl.reclaim_centre_pane(tl.Tmux(runner=fake), self.provider(), 5.0, pins_file=pins_file)
         self.assertFalse(done)
         self.assertEqual(self.killed(fake), [])
+
+
+class InputBoxColourTests(unittest.TestCase):
+    """The 2 inside colour operands is not the dim attribute; only a standalone 2 sets dim, and 0 or 22 clear it."""
+
+    def test_a_truecolour_prompt_with_an_unsent_draft_is_not_empty(self) -> None:
+        screen = f"{RULE}\n\x1b[38;2;215;119;87m❯\x1b[39m my unsent draft\n{RULE}\n"
+        self.assertFalse(input_box_empty(screen, "claude"))
+
+    def test_a_256_colour_prompt_with_an_unsent_draft_is_not_empty(self) -> None:
+        screen = f"{RULE}\n\x1b[38;5;2m❯\x1b[39m my unsent draft\n{RULE}\n"
+        self.assertFalse(input_box_empty(screen, "claude"))
+
+    def test_background_and_underline_colour_operands_are_not_dim_either(self) -> None:
+        for code in ("48;2;2;2;2", "58;2;2;2;2", "48;5;2", "58;5;2"):
+            screen = f"{RULE}\n\x1b[{code}m> draft\x1b[0m\n{RULE}\n"
+            self.assertFalse(input_box_empty(screen, "claude"), code)
+
+    def test_colon_colour_forms_are_not_dim(self) -> None:
+        for code in ("38:2:215:119:87", "38:5:2", "48:2::2:2:2", "58:5:2"):
+            screen = f"{RULE}\n\x1b[{code}m> draft\x1b[0m\n{RULE}\n"
+            self.assertFalse(input_box_empty(screen, "claude"), code)
+
+    def test_a_standalone_two_is_dim_even_with_colour_before_it(self) -> None:
+        screen = f"{RULE}\n\x1b[38;2;215;119;87;2m> Try\x1b[0m\n{RULE}\n"
+        self.assertTrue(input_box_empty(screen, "claude"))
+
+    def test_typed_text_in_colour_is_a_draft_and_22_or_0_end_the_dim(self) -> None:
+        coloured_draft = f"{RULE}\n> \x1b[38;5;2mhello\x1b[39m\n{RULE}\n"
+        self.assertFalse(input_box_empty(coloured_draft, "claude"))
+        draft_after_22 = f"{RULE}\n\x1b[2m> \x1b[22mhello\n{RULE}\n"
+        self.assertFalse(input_box_empty(draft_after_22, "claude"))
+        draft_after_0 = f"{RULE}\n\x1b[2m>\x1b[0m hello\n{RULE}\n"
+        self.assertFalse(input_box_empty(draft_after_0, "claude"))
 
 
 class LastInputTimeTests(unittest.TestCase):

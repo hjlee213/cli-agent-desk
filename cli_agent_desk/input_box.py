@@ -16,10 +16,35 @@ RULE = re.compile(r"[\s╭╮╰╯]*─{10,}[\s╭╮╰╯─]*")  # a full-wi
 ESCAPE = re.compile(r"\x1b\[([0-9;:?]*)[ -/]*([@-~])")  # a CSI sequence; an SGR one ends in "m"
 EMPTY_PROVIDERS = ("claude",)  # the only CLI whose input box is read
 MAX_BODY_LINES = 12  # a longer region between the rules is not an input box
+COLOUR_CODES = ("38", "48", "58")  # foreground, background and underline colour: their operands are not attributes
+
+
+def _dim_after(params: str, dim: bool) -> bool:
+    """The dim state after one SGR sequence's parameters, read in order: a standalone 2 sets it, 0 and 22 clear it.
+
+    The operands of a colour are skipped, so the 2 in ``38;2;r;g;b`` and ``38;5;n`` is not dim. A colon form
+    (``38:2:r:g:b``) is one parameter whose first field is the code.
+    """
+    codes = params.split(";")
+    index = 0
+    while index < len(codes):
+        code = codes[index]
+        if ":" in code:
+            code = code.split(":", 1)[0]  # one parameter: its subparameters follow the code in the same field
+        elif code in COLOUR_CODES:
+            kind = codes[index + 1] if index + 1 < len(codes) else ""
+            index += 1 + {"5": 2, "2": 4}.get(kind, 0)  # 5;n or 2;r;g;b
+            continue
+        if code in ("", "0", "22"):
+            dim = False
+        elif code == "2":
+            dim = True
+        index += 1
+    return dim
 
 
 def _cells(line: str) -> list[tuple[str, bool]]:
-    """The visible characters of one captured line, each with whether it is drawn dim (SGR 2, ended by 22 or 0)."""
+    """The visible characters of one captured line, each with whether it is drawn dim (see ``_dim_after``)."""
     cells: list[tuple[str, bool]] = []
     dim = False
     pos = 0
@@ -27,11 +52,7 @@ def _cells(line: str) -> list[tuple[str, bool]]:
         cells += [(ch, dim) for ch in line[pos:match.start()]]
         pos = match.end()
         if match.group(2) == "m":
-            for code in (match.group(1) or "0").split(";"):
-                if code in ("", "0", "22"):
-                    dim = False
-                elif code == "2":
-                    dim = True
+            dim = _dim_after(match.group(1), dim)
     cells += [(ch, dim) for ch in line[pos:]]
     return cells
 

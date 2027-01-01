@@ -19,6 +19,7 @@ from .models import (  # noqa: F401  (re-exported)
     ConversationSummary,
     QuotaInfo,
     TranscriptMessage,
+    canonical_path,
     parse_time,
 )
 from .providers.agy import (  # noqa: F401  (re-exported)
@@ -26,7 +27,6 @@ from .providers.agy import (  # noqa: F401  (re-exported)
     AI_USAGE_CACHE,
     BRAIN_DIR,
     DB_PATH,
-    MODEL_WINDOWS,
     agy_env,
     clean_user_text,
     decode_workspace,
@@ -71,17 +71,22 @@ def _parent_tail(path: str, depth: int) -> str:
 
 def workspace_labels(paths: Iterable[str]) -> dict[str, str]:
     """Label of each workspace path: its folder name. Paths that share a name get their parent folders added
-    (``app (work)``), as many as it takes for the labels to differ (``app (a/work)``)."""
+    (``app (work)``), as many as it takes for the labels to differ (``app (a/work)``). When even the full path
+    does not tell two of them apart, each is labelled by its full path."""
     groups: dict[str, list[str]] = {}
     for path in set(paths):
         if path and path != ALL_WORKSPACES:
             groups.setdefault(Path(path).name or path, []).append(path)
     labels: dict[str, str] = {}
     for name, group in groups.items():
-        depth = 0  # parent folders added to the name; the full parent path always tells two different folders apart
+        depth = 0  # parent folders added to the name
+        deepest = max(len(Path(path).parent.parts) for path in group)
         tails = {path: name for path in group}
         while len(set(tails.values())) < len(group):
             depth += 1
+            if depth > deepest:  # every parent folder is already in the label: the full path is the label
+                tails = {path: path for path in group}
+                break
             tails = {path: f"{name} ({_parent_tail(path, depth)})" for path in group}
         labels.update(tails)
     return labels
@@ -101,12 +106,16 @@ def discover_workspaces(
 
     Paths in ``hidden`` are left out of every group; ``ALL`` itself is never hidden. ``order`` (WORKSPACE_SORTS) re-sorts
     the folders after ``ALL``: "name" by shown name, "created" by the earliest known conversation, newest first.
+    Every path is put in ``canonical_path`` form before it is listed, so two spellings of one folder give one entry.
     """
+    added = [canonical_path(path) for path in added]
+    hidden = [canonical_path(path) for path in hidden]
     hidden_set = {path for path in hidden if path and path != ALL_WORKSPACES}
     result = [ALL_WORKSPACES]
     seen = {ALL_WORKSPACES}
 
-    def consider(path: str) -> None:
+    def consider(raw: str) -> None:
+        path = canonical_path(raw)
         if path and path not in seen and path not in hidden_set:
             seen.add(path)
             result.append(path)
@@ -140,9 +149,9 @@ def _sort_workspaces(listed: list[str], conversations: list[ConversationSummary]
     elif order == "created":
         earliest: dict[str, datetime] = {}
         for conv in conversations:
-            when = conv.last_modified_time
-            if when is not None and (conv.workspace_path not in earliest or when < earliest[conv.workspace_path]):
-                earliest[conv.workspace_path] = when
+            when, key = conv.last_modified_time, canonical_path(conv.workspace_path)
+            if when is not None and (key not in earliest or when < earliest[key]):
+                earliest[key] = when
         dated = sorted((path for path in paths if path in earliest), key=lambda path: earliest[path], reverse=True)
         undated = [path for path in paths if path not in earliest]
         added_set = set(added)

@@ -25,12 +25,8 @@ from pathlib import Path
 from .providers import Provider, get_provider
 from .tmux_launcher import self_command
 
-_DEFAULT_PROVIDER = get_provider()
-DEFAULT_TITLE = _DEFAULT_PROVIDER.window_title
 DEFAULT_BG = "#ffffff"
 DEFAULT_FG = "#000000"
-DEFAULT_ICON = _DEFAULT_PROVIDER.icon_name
-DEFAULT_WM_CLASS = _DEFAULT_PROVIDER.wm_class
 DEFAULT_FONT = "monospace 12"
 TERMINALRC_PATH = Path.home() / ".config" / "xfce4" / "terminal" / "terminalrc"
 
